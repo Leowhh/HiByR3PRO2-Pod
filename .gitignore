@@ -1,0 +1,52 @@
+# 构建产物与依赖缓存
+**/target/
+/r3rust/tmp/*
+!/r3rust/tmp/*.sh
+/r3rust/out/
+/r3rust/out_hello
+/r3dev/out/*
+!/r3dev/out/build-info.txt
+!/r3dev/out/r3proii_md5.txt
+/r3tool/out/
+/r3player/out/
+/r3dev/sdcard/hello
+/r3dev/sdcard/r3player
+/r3dev/sdcard/.r3dev/no_ui
+/r3dev/sdcard/.r3dev/rust_run
+/r3dev/sdcard/.r3dev/*.bak
+/r3dev/overlay/usr/bin/r3player
+/r3rust/tools/systest
+/r3rust/tools/*.so
+/r3rust/tools/*.so.*
+
+# 原厂固件：保留烧写配置与 OTA 脚本，排除文件系统、内核和镜像
+/*.zip
+/firmware/HiBy_R3PROII_1.6/rootfs/
+/firmware/HiBy_R3PROII_1.6/rootfs2/
+/firmware/HiBy_R3PROII_1.6/kernel/
+/firmware/HiBy_R3PROII_1.6/_logs/
+/firmware/HiBy_R3PROII_1.6/burn/images/
+/firmware/HiBy_R3PROII_1.6/burn/firmwares/**/*.bin
+/firmware/HiBy_R3PROII_1.6/burn/security/
+/firmware/HiBy_R3PROII_1.6/outer/*
+!/firmware/HiBy_R3PROII_1.6/outer/r3proii_md5.txt
+/firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.[0-9]*
+/firmware/HiBy_R3PROII_1.6/upt/ota_v0/xImage.[0-9]*
+/firmware/out/
+
+# q2-pod 是带独立 .git 的第三方仓库，按需改用 submodule 管理
+/q2-pod/
+
+# 真机截图、帧缓冲转储与日志
+/.screenshots/
+*.log
+*.raw
+!/r3rust/tools/fb_now.raw
+*.ppm
+
+# 备份与本机临时文件
+*.bak
+*.tmp
+*.swp
+.DS_Store
+Thumbs.db

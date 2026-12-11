@@ -1,0 +1,21 @@
+#!/bin/sh
+# X1600 UPT entry called by both old and new recoveryd before compatibility
+# checks/flashing. Install the callback only; this is not upgrade success.
+set -eu
+
+method=/etc/ota_bin/ota_local_method.sh
+hook=/data/autoupdate/autoupdate/boot_guard_ota.sh
+tag='# hiby-post-upgrade-guard-v1'
+
+test -f "$method"
+test -f "$hook"
+if ! grep -Fq "$tag" "$method"; then
+    temporary=$(mktemp /tmp/hiby-ota-method.XXXXXX)
+    trap 'rm -f "$temporary"' EXIT
+    cp -p "$method" "$temporary"
+    printf '\n%s\n. "%s"\n' "$tag" "$hook" >> "$temporary"
+    # Recovery may run from read-only SquashFS. Overlay just this file in RAM;
+    # do not remount or modify the installed Recovery filesystem.
+    mount --bind "$temporary" "$method"
+fi
+exit 0

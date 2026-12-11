@@ -1,0 +1,12 @@
+ota_version=0
+
+img_type=kernel
+img_name=xImage
+img_size=3768384
+img_md5=a4ce11afdb804b3c79e9007c28f4d241
+
+img_type=rootfs
+img_name=rootfs.squashfs
+img_size=34324480
+img_md5=98715dee25b297c18ae787b53441dd40
+

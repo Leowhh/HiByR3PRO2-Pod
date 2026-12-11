@@ -1,0 +1,56 @@
+#!/bin/sh
+# Runs .r3dev/init.sh from the SD card as root when a card holding it is mounted.
+# Writes r3dev-boot.txt at the card root and .r3dev/init.log next to the script.
+
+r3dev_find() {
+    # .r3dev may sit at the card root or inside a folder copied as a whole.
+    for d in "$1/.r3dev" "$1"/*/.r3dev; do
+        if [ -f "$d/init.sh" ]; then
+            echo "$d"
+            return 0
+        fi
+    done
+    return 1
+}
+
+r3dev_watch() {
+    seen=
+    while :; do
+        hit=
+        while read -r dev mnt fstype rest; do
+            case "$dev" in
+                /dev/mmcblk*|/dev/block/*|/dev/disk/*) ;;
+                *) case "$fstype" in vfat|exfat|ntfs) ;; *) continue ;; esac ;;
+            esac
+            hit=$(r3dev_find "$mnt") && break
+        done < /proc/mounts
+        if [ -n "$hit" ]; then
+            card=${hit%/.r3dev}
+            if [ "$hit" != "$seen" ]; then
+                seen=$hit
+                {
+                    echo "r3dev: card mounted at $mnt ($dev $fstype) $(date)"
+                    echo "--- /proc/mounts ---"
+                    cat /proc/mounts
+                    echo "--- card root ---"
+                    ls -la "$card"
+                } >> "$card/r3dev-boot.txt" 2>/dev/null
+                sh "$hit/init.sh" > "$hit/init.log" 2>&1
+                sync
+                [ -f "$hit/init.log" ] || seen=
+            fi
+        else
+            seen=
+        fi
+        sleep 3
+    done
+}
+
+case "$1" in
+    start)
+        echo "r3dev: watcher started $(date)" >> /data/r3dev-boot.log 2>/dev/null
+        r3dev_watch >/dev/null 2>&1 &
+        ;;
+esac
+
+exit 0

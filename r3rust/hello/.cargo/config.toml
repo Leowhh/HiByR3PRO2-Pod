@@ -1,0 +1,3 @@
+[target.mipsel-unknown-linux-musl]
+linker = "mipsel-linux-muslsf-gcc"
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-self-contained=no", "-C", "strip=symbols", "-C", "relocation-model=static", "-C", "link-arg=-no-pie"]

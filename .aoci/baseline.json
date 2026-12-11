@@ -1,0 +1,1592 @@
+{
+  "version": 1,
+  "created_at": "2026-12-10T14:42:46Z",
+  "updated_at": "2026-12-11T09:21:32Z",
+  "files": {
+    ".gitattributes": {
+      "role": "index",
+      "sha256": "21fa16a2122e2b0360b47502c577428b645437e08e9e87ffba661f84853cb476",
+      "size": 291,
+      "normalized_sha256": "21fa16a2122e2b0360b47502c577428b645437e08e9e87ffba661f84853cb476"
+    },
+    ".gitignore": {
+      "role": "index",
+      "sha256": "9adac2b3417e69b72208e3963cae2f859f6f32f170cab94b323ec60265f4c91b",
+      "size": 1263,
+      "normalized_sha256": "9adac2b3417e69b72208e3963cae2f859f6f32f170cab94b323ec60265f4c91b"
+    },
+    "AGENTS.md": {
+      "role": "index",
+      "sha256": "dfd49ae761d093449cceef8eaeb49c4f9df60c83e8006e7ed8bf662245d7771d",
+      "size": 15436,
+      "normalized_sha256": "dfd49ae761d093449cceef8eaeb49c4f9df60c83e8006e7ed8bf662245d7771d"
+    },
+    "HiBy_R3PROII_1.6_202611191824.zip": {
+      "role": "index",
+      "sha256": "6d82d92518361ebcc82d6df00ca89449b7de8ee6badd2c60a88bb5534f59b00f",
+      "size": 83346340
+    },
+    "aoci.code.txt": {
+      "role": "index",
+      "sha256": "0bda69f5af0d3559092c0799a8c476c4800d771ecb12ea5cd83026b0f2bf95c9",
+      "size": 55124,
+      "normalized_sha256": "0bda69f5af0d3559092c0799a8c476c4800d771ecb12ea5cd83026b0f2bf95c9"
+    },
+    "aoci.meta.txt": {
+      "role": "index",
+      "sha256": "5ccd06dd2198435423141174e4f3eaed7e7645644070e0b5cc2e20dbc889172a",
+      "size": 2187,
+      "normalized_sha256": "5ccd06dd2198435423141174e4f3eaed7e7645644070e0b5cc2e20dbc889172a"
+    },
+    "aoci.txt": {
+      "role": "index",
+      "sha256": "daece89d36a78e81c71350c5323ece8d1b1add4fbd27f7cd6a9fe323525e3b00",
+      "size": 295,
+      "normalized_sha256": "daece89d36a78e81c71350c5323ece8d1b1add4fbd27f7cd6a9fe323525e3b00"
+    },
+    "docs/DEV-BOARD.md": {
+      "role": "index",
+      "sha256": "dc2074b22264e1b8973933bafd4f1fb52ddf69f20e62697059670c8d394464bd",
+      "size": 13726,
+      "normalized_sha256": "dc2074b22264e1b8973933bafd4f1fb52ddf69f20e62697059670c8d394464bd"
+    },
+    "docs/PRD-播放器-功能与迭代计划.md": {
+      "role": "index",
+      "sha256": "1a09c7e404e8c8e4f00792f746417eef7a2d857c268f2c3c22d9dcec87ca67fd",
+      "size": 21522,
+      "normalized_sha256": "1a09c7e404e8c8e4f00792f746417eef7a2d857c268f2c3c22d9dcec87ca67fd"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/configs/mac_device.cfg": {
+      "role": "index",
+      "sha256": "e6bb9a4c11330881777a2bbbdc32ba1f7520a797671fce154e80f36c427ac7fb",
+      "size": 91,
+      "normalized_sha256": "e6bb9a4c11330881777a2bbbdc32ba1f7520a797671fce154e80f36c427ac7fb"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/configs/nandinfo.cfg": {
+      "role": "index",
+      "sha256": "c1fd294e2897afc5d7b7ebc53b49065292fdb0e86388634c08c12204e7f5aa9f",
+      "size": 2035,
+      "normalized_sha256": "c1fd294e2897afc5d7b7ebc53b49065292fdb0e86388634c08c12204e7f5aa9f"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/configs/platforms.cfg": {
+      "role": "index",
+      "sha256": "c38108960a67e8ecf3929cdefddc0eb956c5d97203da5cf188db537b370ba425",
+      "size": 521,
+      "normalized_sha256": "4e2cc486896d357fdd2819b0a5f32e3b6c34f3fed1081bced53fdc467c5b3552"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/configs/rules.cfg": {
+      "role": "index",
+      "sha256": "73c51aa18111872e0ffb56870ea0a2a4083c858376376bc210931cd31fbef722",
+      "size": 202,
+      "normalized_sha256": "1e39b9e9480623d518117693e1a6afa790ad7b974b3129e43229c937c48d3744"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/configs/sn_device.cfg": {
+      "role": "index",
+      "sha256": "5418aa4310b15fced176007d5442ac414187f8b863fe0245f9cce7d0481bb2ae",
+      "size": 106,
+      "normalized_sha256": "5418aa4310b15fced176007d5442ac414187f8b863fe0245f9cce7d0481bb2ae"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/configs/spiflashinfo.cfg": {
+      "role": "index",
+      "sha256": "bcd4149f5def704d84965d0afc2fd516fd12c9cec19c10f431bdb73f84dba838",
+      "size": 13897,
+      "normalized_sha256": "a23fea27df802556f420d2add416e6e847e694bd6c904b3883f246969d47425e"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/configs/x1600/slt_x1600_sfc_nor_lpddr2_linux.cfg": {
+      "role": "index",
+      "sha256": "9da5670766964086f59712aa8612315b9bbb828b3135d6b2e946e96ad07c6a47",
+      "size": 1567,
+      "normalized_sha256": "9da5670766964086f59712aa8612315b9bbb828b3135d6b2e946e96ad07c6a47"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/configs/x1600/slt_x1600e_sfc_nor_lpddr2_linux.cfg": {
+      "role": "index",
+      "sha256": "603fe919bf10be50e8667fb153d6709fd6564f2b4f3d4c730fea067848a8321e",
+      "size": 1560,
+      "normalized_sha256": "603fe919bf10be50e8667fb153d6709fd6564f2b4f3d4c730fea067848a8321e"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/configs/x1600/slt_x1600en_sfc_nor_ddr2_linux.cfg": {
+      "role": "index",
+      "sha256": "a9e668004273fa4801cd3379ca84b289708a6e2b642c0871368ef145894a5812",
+      "size": 1556,
+      "normalized_sha256": "a9e668004273fa4801cd3379ca84b289708a6e2b642c0871368ef145894a5812"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/configs/x1600/slt_x1600hn_sfc_nor_ddr2_linux.cfg": {
+      "role": "index",
+      "sha256": "0c10a4bbfb29369c02ad58bb65f0396115525b1cc4aa84ff2ceba2f7b1ad6301",
+      "size": 1552,
+      "normalized_sha256": "0c10a4bbfb29369c02ad58bb65f0396115525b1cc4aa84ff2ceba2f7b1ad6301"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/configs/x1600/slt_x1600mn_sfc_nor_ddr2_linux.cfg": {
+      "role": "index",
+      "sha256": "c32a2259a2fb1915dd72553d45c09d8ded338362474bfab959389720891986e0",
+      "size": 1564,
+      "normalized_sha256": "c32a2259a2fb1915dd72553d45c09d8ded338362474bfab959389720891986e0"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/configs/x1600/slt_x1600mn_sfc_nor_ddr2_rtos.cfg": {
+      "role": "index",
+      "sha256": "55896a7aec4201eaa327f15be3a8f677ee08ae6bba34247379675b06268819ef",
+      "size": 1614,
+      "normalized_sha256": "55896a7aec4201eaa327f15be3a8f677ee08ae6bba34247379675b06268819ef"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/configs/x1600/slt_x1660_sfc_nor_lpddr2_linux.cfg": {
+      "role": "index",
+      "sha256": "ae91314a5f64fd1a36b720e642d11b1b29eb73e0415e2d2e18c67d050b7a9de1",
+      "size": 1567,
+      "normalized_sha256": "ae91314a5f64fd1a36b720e642d11b1b29eb73e0415e2d2e18c67d050b7a9de1"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/configs/x1600/slt_x1660l_sfc_nor_lvddr_rtos.cfg": {
+      "role": "index",
+      "sha256": "99631b568db8db830ef99a12c596ed1498ba1769f697d330de880838ab908b95",
+      "size": 1474,
+      "normalized_sha256": "99631b568db8db830ef99a12c596ed1498ba1769f697d330de880838ab908b95"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/configs/x1600/x1600e_en_hn_r1_sfc_nand_linux.cfg": {
+      "role": "index",
+      "sha256": "173d68c265c9536f1127de7c818e66a618c530bc376305e0edf2dc11d1fe0874",
+      "size": 2657,
+      "normalized_sha256": "9804b9158f4a27ae194c9874b447ba03cb90ebc0127dd23eeeddf41f590868ae"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/configs/x1600/x1670en_sfc_nand_linux.cfg": {
+      "role": "index",
+      "sha256": "270ea5208cb78db8821ac735bc16d11f6f69ad77802af5231e11b059cd0ae68e",
+      "size": 1834,
+      "normalized_sha256": "1cbfa2360f70c9698df2b8cb5875371fb38881a297bbe9ca94e059fd922e59ec"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/configs/x1600/x1670en_sfc_nor_linux.cfg": {
+      "role": "index",
+      "sha256": "c1f167283ef20cad9d459ff407e842cc774fd1511b760b94a4cf083133779438",
+      "size": 1520,
+      "normalized_sha256": "c1f167283ef20cad9d459ff407e842cc774fd1511b760b94a4cf083133779438"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/configs/x1600/x16xx_mmc0_linux.cfg": {
+      "role": "index",
+      "sha256": "843e893b716064b52e78c1d2bffc7357577b11cf93dfe8998874bfcc75bc112b",
+      "size": 1327,
+      "normalized_sha256": "843e893b716064b52e78c1d2bffc7357577b11cf93dfe8998874bfcc75bc112b"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/configs/x1600/x16xx_mmc1_linux.cfg": {
+      "role": "index",
+      "sha256": "f38fcb5dc4b377ea9039de1c2de1dfb54ade1fa9c0b88c31c785886c94c6da31",
+      "size": 1537,
+      "normalized_sha256": "89fd293365b3b80581b8bbb846e64f50039965711f53a7fa17d067f8451120a0"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/configs/x1600/x16xx_mmc1_ota_linux.cfg": {
+      "role": "index",
+      "sha256": "842a9bf20544217bdb99f602078316e5b2bc651d8e32dde002d4966a5bb8be50",
+      "size": 1727,
+      "normalized_sha256": "842a9bf20544217bdb99f602078316e5b2bc651d8e32dde002d4966a5bb8be50"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/configs/x1600/x16xx_r1_sfc_nand_linux.cfg": {
+      "role": "index",
+      "sha256": "51d211596c0d64289599c8156e48776af5f6ee208fc512f9332e7b674cb95b8d",
+      "size": 2657,
+      "normalized_sha256": "a457d8da0e7a02a79ca251c97cbb8c3b3e41fbb1fedc3d8c8e89dfe870e9a86a"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/configs/x1600/x16xx_r3ii_sfc_nand_linux.cfg": {
+      "role": "index",
+      "sha256": "37b347bbc4ffaf3ba82b2b2ffa6a1b97be684c2acbb48e51dcec3cebeb42858d",
+      "size": 2645,
+      "normalized_sha256": "87414db3e3d447cce69981f959c563cae2a9abea99cf8e6c1bf27334ae0e540b"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/configs/x1600/x16xx_r3iii_sfc_nand_linux.cfg": {
+      "role": "index",
+      "sha256": "6af94e107da060b76e2ad7e75274fe3b34fda73b6b1d25c5b9f8962590edc26f",
+      "size": 2677,
+      "normalized_sha256": "be6a86258ebd33bdc81e5a77524639b535c51445f6bfd0e3b88ea006b6d2297f"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/configs/x1600/x16xx_r3proii_sfc_nand_linux.cfg": {
+      "role": "index",
+      "sha256": "05bce4b617843312ab3a5910f1f619aa0ea0986dcf6e4c3d12ea39a9b3df3091",
+      "size": 2689,
+      "normalized_sha256": "223cab4b94123e43960e5c7358de84c19b4e29e754ca2a88e2c42818ae3fa3c8"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/configs/x1600/x16xx_sfc_nand_linux.cfg": {
+      "role": "index",
+      "sha256": "1c0c0d0c9868afe1b32b651735349aba37b310aa319319b8e75100b70c1984af",
+      "size": 1580,
+      "normalized_sha256": "1c0c0d0c9868afe1b32b651735349aba37b310aa319319b8e75100b70c1984af"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/configs/x1600/x16xx_sfc_nor_linux.cfg": {
+      "role": "index",
+      "sha256": "96a886926c0497f623ab2ba657d8a94a88e6a5957ba54f42b23f3228394c3c5a",
+      "size": 1520,
+      "normalized_sha256": "96a886926c0497f623ab2ba657d8a94a88e6a5957ba54f42b23f3228394c3c5a"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/configs/x1600/x16xx_v1_sfc_nand_linux.cfg": {
+      "role": "index",
+      "sha256": "12cc1771619e9e00c5135e8787754ab0afcfd4deab2c6c297029c7b912129c26",
+      "size": 2643,
+      "normalized_sha256": "1673af72a767871fc8387a50419b216597cfb9558cc49fcd3124dfbf884cb38d"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/configs/x1600/x16xx_v3aii_sfc_nand_linux.cfg": {
+      "role": "index",
+      "sha256": "28d2aeb4b33a033a88042f8712e7e00de9aa427fdde477031e6f91156b71ac19",
+      "size": 2671,
+      "normalized_sha256": "2c8141c541414fd4626298322ddef4a3080eee70632e9be508b0d7a190390b87"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/configs/x1600/x16xx_v3d_sfc_nand_linux.cfg": {
+      "role": "index",
+      "sha256": "5e7e147f7e22082e59bbcdf4c35fdb502580ede6d704403c4eb7095405b10285",
+      "size": 2675,
+      "normalized_sha256": "684bfb36110811eea4325e8186eb8a01199113cd11f584985b0c183bc7b2a308"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/configs/x1600/x16xx_v3dii_sfc_nand_linux.cfg": {
+      "role": "index",
+      "sha256": "2980a7212464f591d7f4170d3894b15b4da51dd4e3634a577f05593928c934fb",
+      "size": 2677,
+      "normalized_sha256": "ce07b8cfe35c5440d3141ea1c95adff1ec2ba7a3e85970ecd3c0205c87f5f441"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/DDR2/A3L28E40BGD-LVDDR2.cfg": {
+      "role": "index",
+      "sha256": "6bfbb587e1b45f490d8fc45bc6ffcdfaf5127aacc3117063c457875f78bfb512",
+      "size": 504,
+      "normalized_sha256": "fcdf0d2b82fbcef00177eb6446ce83351216d6015cbbeaef714c7c66da5dc176"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/DDR2/DDR2_W971GV6NG.cfg": {
+      "role": "index",
+      "sha256": "394b86c837f91468f800c3d41696d50851dd4c1fed7d316524fcdf1c367cbebe",
+      "size": 460,
+      "normalized_sha256": "394b86c837f91468f800c3d41696d50851dd4c1fed7d316524fcdf1c367cbebe"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/DDR2/DDR2_W975116NG18I.cfg": {
+      "role": "index",
+      "sha256": "f9518d668f40baa2b00ff6b290d71d55a9bec86c9ce905440510b42ad3e193bc",
+      "size": 501,
+      "normalized_sha256": "29794a8d8dbba453185f529e3cfbb4bded97b3d1f8695abb63963910c1c4ea05"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/DDR2/DDR2_W9751V6NG.cfg": {
+      "role": "index",
+      "sha256": "403f7c66b7552f8eedeaea87430fc8c2092f954a9f184d3bd8ea4c39f3a8693a",
+      "size": 469,
+      "normalized_sha256": "403f7c66b7552f8eedeaea87430fc8c2092f954a9f184d3bd8ea4c39f3a8693a"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/DDR2/LVDDR_W9464L6KH-5I.cfg": {
+      "role": "index",
+      "sha256": "eaae2b95bcfdb4f58c84b929eb5438a31d46737a4abe86a647cadc4de67baec9",
+      "size": 384,
+      "normalized_sha256": "eaae2b95bcfdb4f58c84b929eb5438a31d46737a4abe86a647cadc4de67baec9"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/DDR2/M14D1G1664A_DDR2.cfg": {
+      "role": "index",
+      "sha256": "78feb257129bac7b7175aa91623dd3d4f1cff1350e2f0b3982dd1577f998d2e1",
+      "size": 463,
+      "normalized_sha256": "78feb257129bac7b7175aa91623dd3d4f1cff1350e2f0b3982dd1577f998d2e1"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/DDR2/M14D2561616A_DDR2.cfg": {
+      "role": "index",
+      "sha256": "2530bc37db7fb49d989cde5fbf5bc6c9000da01405f15b6549a16aa41c0564aa",
+      "size": 380,
+      "normalized_sha256": "2530bc37db7fb49d989cde5fbf5bc6c9000da01405f15b6549a16aa41c0564aa"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/DDR2/M14D5121632A_DDR2.cfg": {
+      "role": "index",
+      "sha256": "1bafa41267ea762eb4e6515010ededfa71f5b9e2d7122fbde808d9397caa4235",
+      "size": 463,
+      "normalized_sha256": "1bafa41267ea762eb4e6515010ededfa71f5b9e2d7122fbde808d9397caa4235"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/DDR2/SCB18T2G160AF-25DI_DDR2.cfg": {
+      "role": "index",
+      "sha256": "716e06fc25688ced0c654d086749a19a4193e8725212bf8b73ac5ec7bf68294b",
+      "size": 481,
+      "normalized_sha256": "716e06fc25688ced0c654d086749a19a4193e8725212bf8b73ac5ec7bf68294b"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/DDR2/default.cfg": {
+      "role": "index",
+      "sha256": "318b284f54d6f43781fa9fabdb66593b1a2b88505ad29cf549acf8ea1fef86a5",
+      "size": 451,
+      "normalized_sha256": "318b284f54d6f43781fa9fabdb66593b1a2b88505ad29cf549acf8ea1fef86a5"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/DDR3/DDR3L_W632GU6QG-11.cfg": {
+      "role": "index",
+      "sha256": "37d8f9ca009b86485b279eb4cf438a082b291f75edefd6ee12cf439449f28b60",
+      "size": 502,
+      "normalized_sha256": "37d8f9ca009b86485b279eb4cf438a082b291f75edefd6ee12cf439449f28b60"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/DDR3/DDR3L_W634GU6QB-11.cfg": {
+      "role": "index",
+      "sha256": "3eaf91b487f2258f3926f808b469c1bff44ee2c0a44a9ae724e42764a77d42d0",
+      "size": 502,
+      "normalized_sha256": "3eaf91b487f2258f3926f808b469c1bff44ee2c0a44a9ae724e42764a77d42d0"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/DDR3/DDR3L_W634GU6QG-11.cfg": {
+      "role": "index",
+      "sha256": "5f23a09c86df71576d7dbb81600c6cb2744f1fc60da733150f5be5b357717300",
+      "size": 502,
+      "normalized_sha256": "5f23a09c86df71576d7dbb81600c6cb2744f1fc60da733150f5be5b357717300"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/DDR3/DDR3L_W634GU6RG-09.cfg": {
+      "role": "index",
+      "sha256": "eb513e557d1e709e153041a94d4291bda7767d3b5fcd9ff45b3be06c0dbaa3cb",
+      "size": 503,
+      "normalized_sha256": "eb513e557d1e709e153041a94d4291bda7767d3b5fcd9ff45b3be06c0dbaa3cb"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/DDR3/DDR3_FM38D16SAB-8KFD1.cfg": {
+      "role": "index",
+      "sha256": "36dbb3cf7dae9d306d08b199fddee6a23ed5ce5b6f8f6006b59734e5d3d114aa",
+      "size": 491,
+      "normalized_sha256": "36dbb3cf7dae9d306d08b199fddee6a23ed5ce5b6f8f6006b59734e5d3d114aa"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/DDR3/DDR3_H5TQ1G83DFR_H9C.cfg": {
+      "role": "index",
+      "sha256": "ac8e115957e3bd163570984eb11271a422104855b8f392b4c8a9bc25d5307991",
+      "size": 381,
+      "normalized_sha256": "ac8e115957e3bd163570984eb11271a422104855b8f392b4c8a9bc25d5307991"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/DDR3/DDR3_H5TQ2G83CFR_H9C.cfg": {
+      "role": "index",
+      "sha256": "b9ced6e14899dc6e3a327e1b7e30a944ad26e0fb33cfab015068b530630e3f29",
+      "size": 379,
+      "normalized_sha256": "b9ced6e14899dc6e3a327e1b7e30a944ad26e0fb33cfab015068b530630e3f29"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/DDR3/DDR3_M15T1G1664A_2C.cfg": {
+      "role": "index",
+      "sha256": "0619ff2e6395b70ac75877fe7026da87ff1d762972cabcbfa1bb90ab1b70358b",
+      "size": 440,
+      "normalized_sha256": "0619ff2e6395b70ac75877fe7026da87ff1d762972cabcbfa1bb90ab1b70358b"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/DDR3/DDR3_M15T2G16128A_2R.cfg": {
+      "role": "index",
+      "sha256": "a86b99602a4a0651df6d03b9e02e8e2547325c062c7520f70510a2d3ab95b67c",
+      "size": 451,
+      "normalized_sha256": "a86b99602a4a0651df6d03b9e02e8e2547325c062c7520f70510a2d3ab95b67c"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/DDR3/DDR3_NK5CC128M8HKX.cfg": {
+      "role": "index",
+      "sha256": "9784df830ea941c539178c9d10f309796312ebddfb6a74c6b44d43fce9ddf2d3",
+      "size": 500,
+      "normalized_sha256": "9784df830ea941c539178c9d10f309796312ebddfb6a74c6b44d43fce9ddf2d3"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/DDR3/DDR3_W631GU6NG.cfg": {
+      "role": "index",
+      "sha256": "558ecab9d1e2a2d805338a1b634b89c320ddd48456c60b5fdb9455983985f955",
+      "size": 502,
+      "normalized_sha256": "558ecab9d1e2a2d805338a1b634b89c320ddd48456c60b5fdb9455983985f955"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/DDR3/DDR3_W632GU6NG.cfg": {
+      "role": "index",
+      "sha256": "85657791290d21965a2f127d2c7315a19284898c69b66749139815eba065b74e",
+      "size": 502,
+      "normalized_sha256": "85657791290d21965a2f127d2c7315a19284898c69b66749139815eba065b74e"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/DDR3/default.cfg": {
+      "role": "index",
+      "sha256": "42e87c4b3888465a23a31fc9f8b501779172c4a60fef91d670e77edb7b557d94",
+      "size": 445,
+      "normalized_sha256": "42e87c4b3888465a23a31fc9f8b501779172c4a60fef91d670e77edb7b557d94"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/LPDDR/JEDEC_32M.cfg": {
+      "role": "index",
+      "sha256": "43ee4b4931116fa009788af9457e83803cff50d0f392a2b80845f40f3d8f8dae",
+      "size": 371,
+      "normalized_sha256": "43ee4b4931116fa009788af9457e83803cff50d0f392a2b80845f40f3d8f8dae"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/LPDDR/LPDDR_KMS5U000JM_B308.cfg": {
+      "role": "index",
+      "sha256": "898bf110fd7a38635a7c96321c82ad8da4a58ee6fb497f6ce5be59265c0849ca",
+      "size": 283,
+      "normalized_sha256": "898bf110fd7a38635a7c96321c82ad8da4a58ee6fb497f6ce5be59265c0849ca"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/LPDDR/LPDDR_PMD606416A_8M.cfg": {
+      "role": "index",
+      "sha256": "7ecaaae65f46c02dd191257d29825821ed019e70f1b5c55aca14ab0f07cc77fc",
+      "size": 280,
+      "normalized_sha256": "7ecaaae65f46c02dd191257d29825821ed019e70f1b5c55aca14ab0f07cc77fc"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/LPDDR/LVDDR_W9464L6KH-5I.cfg": {
+      "role": "index",
+      "sha256": "37dcedd0577f11ed26e5cccb951b45404965434437d5b01825fa7b74e6422eb6",
+      "size": 284,
+      "normalized_sha256": "37dcedd0577f11ed26e5cccb951b45404965434437d5b01825fa7b74e6422eb6"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/LPDDR/MDDR_W94AD6KB-HX51.cfg": {
+      "role": "index",
+      "sha256": "3fbce5cbe3aaa883de2142507cb0e07b6bf64e64a9e8c0ca9ce1c5138c71482b",
+      "size": 286,
+      "normalized_sha256": "3fbce5cbe3aaa883de2142507cb0e07b6bf64e64a9e8c0ca9ce1c5138c71482b"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/LPDDR/default.cfg": {
+      "role": "index",
+      "sha256": "e21b77e4d1a96de7037ce02a676d37e48ad204a39f7e058512cac7b13aac13b1",
+      "size": 256,
+      "normalized_sha256": "e21b77e4d1a96de7037ce02a676d37e48ad204a39f7e058512cac7b13aac13b1"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/LPDDR2/EDB1332BD_LPDDR2.cfg": {
+      "role": "index",
+      "sha256": "a9ed3625c909879e22c60fd466ea0207bc7a34d03ff7abe859174a9170111e7e",
+      "size": 339,
+      "normalized_sha256": "a9ed3625c909879e22c60fd466ea0207bc7a34d03ff7abe859174a9170111e7e"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/LPDDR2/EDBA232B2PB_1DF_LPDDR2.cfg": {
+      "role": "index",
+      "sha256": "c803708506b2f79528f2498b61d190de3c9d80e9ee6d1a8f71e1ad2ee5763096",
+      "size": 399,
+      "normalized_sha256": "c803708506b2f79528f2498b61d190de3c9d80e9ee6d1a8f71e1ad2ee5763096"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/LPDDR2/M54D5121632A_LPDDR2.cfg": {
+      "role": "index",
+      "sha256": "a329a4b2b8de7f99a4460fa35f660207454dba3b0ae9ad41cba27cc43c3bd2a3",
+      "size": 356,
+      "normalized_sha256": "a329a4b2b8de7f99a4460fa35f660207454dba3b0ae9ad41cba27cc43c3bd2a3"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/LPDDR2/MCP_H9TP32A8JDMC_PRKGM_LPDDR2.cfg": {
+      "role": "index",
+      "sha256": "1b25024dfa5993f1711e3d4dad76d516fee270069b67ae3e77b26810fc494642",
+      "size": 339,
+      "normalized_sha256": "1b25024dfa5993f1711e3d4dad76d516fee270069b67ae3e77b26810fc494642"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/LPDDR2/MCP_SAMSUNG_KMN5X000ZM_LPDDR2.cfg": {
+      "role": "index",
+      "sha256": "87a9d73a5356bf30dac4226f65e53f8aab8a644ae6b984ebf87e1cae45152c8c",
+      "size": 343,
+      "normalized_sha256": "87a9d73a5356bf30dac4226f65e53f8aab8a644ae6b984ebf87e1cae45152c8c"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/LPDDR2/SCB4BL256160AFL19GI_LPDDR2.cfg": {
+      "role": "index",
+      "sha256": "ee6c53a37e589a5709f71ad5bc5d542f8fed1788312a9da6c074127d78b3bb0d",
+      "size": 384,
+      "normalized_sha256": "2c121a2977f94e81fba2cc0fad680d2eb00b2baf247cd76203df267203990f23"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/LPDDR2/W97AHXKB_LPDDR2.cfg": {
+      "role": "index",
+      "sha256": "65cbb565ea9c7090d976042381dff902979120c238fd03cdea1d6a2367f5e3bb",
+      "size": 338,
+      "normalized_sha256": "65cbb565ea9c7090d976042381dff902979120c238fd03cdea1d6a2367f5e3bb"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/LPDDR2/W97BV6MK_LPDDR2.cfg": {
+      "role": "index",
+      "sha256": "80669f76158f0760defc87df66cb9a3e7f9423451620ccd3d73f3664bbce0da1",
+      "size": 358,
+      "normalized_sha256": "80669f76158f0760defc87df66cb9a3e7f9423451620ccd3d73f3664bbce0da1"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/LPDDR2/default.cfg": {
+      "role": "index",
+      "sha256": "e21b77e4d1a96de7037ce02a676d37e48ad204a39f7e058512cac7b13aac13b1",
+      "size": 256,
+      "normalized_sha256": "e21b77e4d1a96de7037ce02a676d37e48ad204a39f7e058512cac7b13aac13b1"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/LPDDR3/LPDDR3_NK6CL256M16DKX-H1.cfg": {
+      "role": "index",
+      "sha256": "f4ff5bd277e62e77a51094d008a43f2c13378c5bbd09d33a52ffb71deece959d",
+      "size": 359,
+      "normalized_sha256": "f4ff5bd277e62e77a51094d008a43f2c13378c5bbd09d33a52ffb71deece959d"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/LPDDR3/LPDDR3_W63AH6NKB-BI.cfg": {
+      "role": "index",
+      "sha256": "52f6f3ecd2aa2ebc07c857bc1170732fe4a551f3db1b4d476f66533a8972c7a1",
+      "size": 390,
+      "normalized_sha256": "52f6f3ecd2aa2ebc07c857bc1170732fe4a551f3db1b4d476f66533a8972c7a1"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/LPDDR3/LPDDR3_W63CH2MBVABE.cfg": {
+      "role": "index",
+      "sha256": "3726ff9d620420b4aabf7a693db8b5bfb1f5b2fc64314fab75195265bd0dec41",
+      "size": 342,
+      "normalized_sha256": "3726ff9d620420b4aabf7a693db8b5bfb1f5b2fc64314fab75195265bd0dec41"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/LPDDR3/MCP_H9CKNNN8GTMPLR_NUH_LPDDR3.cfg": {
+      "role": "index",
+      "sha256": "4a7a6bc47ec4ce4386249110504a14fac79a2e933ce58fcd58e6838b8e88c64e",
+      "size": 427,
+      "normalized_sha256": "4a7a6bc47ec4ce4386249110504a14fac79a2e933ce58fcd58e6838b8e88c64e"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/LPDDR3/default.cfg": {
+      "role": "index",
+      "sha256": "e21b77e4d1a96de7037ce02a676d37e48ad204a39f7e058512cac7b13aac13b1",
+      "size": 256,
+      "normalized_sha256": "e21b77e4d1a96de7037ce02a676d37e48ad204a39f7e058512cac7b13aac13b1"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/ddrs/ddr.cfg": {
+      "role": "index",
+      "sha256": "884033ffd7d4841c81a7f2f6b0e5108e97ac6d401fb829220b4afa96c69d9979",
+      "size": 62,
+      "normalized_sha256": "884033ffd7d4841c81a7f2f6b0e5108e97ac6d401fb829220b4afa96c69d9979"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/firmwares/x1600/config.cfg": {
+      "role": "index",
+      "sha256": "e42687b7ad37cf6e53db921b47c4e050d683f3a04a463d270e4eaa4230d7c769",
+      "size": 1016,
+      "normalized_sha256": "e42687b7ad37cf6e53db921b47c4e050d683f3a04a463d270e4eaa4230d7c769"
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/firmwares/x1600/spl.bin": {
+      "role": "index",
+      "sha256": "92d744b531b20a60619f014282b1f9562c72872883fd8b1b34e6dd651068c77f",
+      "size": 14288
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/firmwares/x1600/uboot.bin": {
+      "role": "index",
+      "sha256": "4d3416c2fa8fdf6d0ffc769ac535c5f121c3f0d94fbcc3774f29fdea178b52c8",
+      "size": 320596
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/images/kernel.bin": {
+      "role": "index",
+      "sha256": "1f8be8ff8e0a92f24006a80ac28d7b498bf4045100e57cfd25e6382cb1727065",
+      "size": 3768384
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/images/kernel2.bin": {
+      "role": "index",
+      "sha256": "1f8be8ff8e0a92f24006a80ac28d7b498bf4045100e57cfd25e6382cb1727065",
+      "size": 3768384
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/images/rootfs.squashfs": {
+      "role": "index",
+      "sha256": "705065554eeee1f84d3da5f66b2f3ae8ff4c474a62bb3110a8b461d872e59a77",
+      "size": 34324480
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/images/rootfs2.squashfs": {
+      "role": "index",
+      "sha256": "53897be8b622202dafcf3426896efbe9d15ed697e79edf3697e02dfb5aef6eec",
+      "size": 10104832
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/images/u-boot.bin": {
+      "role": "index",
+      "sha256": "3b35e80a28dbc8025df74e3a2272fa7dbd442430aabad8a51927ec8129640bbd",
+      "size": 26624
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/security/x1000/key.bin": {
+      "role": "index",
+      "sha256": "dbb9d45edf8efdd50f88ebaeb9eabef7e0f36a3e577e7bb1af8f155b1348ff73",
+      "size": 220
+    },
+    "firmware/HiBy_R3PROII_1.6/burn/security/x2000/key.bin": {
+      "role": "index",
+      "sha256": "188e91f2ebd57e3f7e98c99f17014615f3f1e2dec9f638e0b6c3c93aa9cfa489",
+      "size": 588
+    },
+    "firmware/HiBy_R3PROII_1.6/kernel/device.dtb": {
+      "role": "index",
+      "sha256": "6a7f3b2b947e08209335cf351e91ec99e58ab862c5125e8af4b5740ed0d1b24e",
+      "size": 15784
+    },
+    "firmware/HiBy_R3PROII_1.6/kernel/vmlinux.bin": {
+      "role": "index",
+      "sha256": "ddb8153b1fbf190950794d67c4563b880f198e6516e5bdf26793e719e7ddd778",
+      "size": 8225420
+    },
+    "firmware/HiBy_R3PROII_1.6/outer/HiBy_R3PROII_1.6_202611191824_burn.zip": {
+      "role": "index",
+      "sha256": "b0a1194c4e761969089926f07f17f16fccad48cec336ef2ac0a1b2f9fa8953df",
+      "size": 48141098
+    },
+    "firmware/HiBy_R3PROII_1.6/outer/r3proii.upt": {
+      "role": "index",
+      "sha256": "5efce4c9401f480c62d65e26b6f46d88d770f3d050ce0a7a439494ec99cddfc3",
+      "size": 38508544
+    },
+    "firmware/HiBy_R3PROII_1.6/outer/r3proii_md5.txt": {
+      "role": "index",
+      "sha256": "369d647853820b6ec407fbfec20a47385d96542d743e1c14cdc89c1233b3b156",
+      "size": 68,
+      "normalized_sha256": "369d647853820b6ec407fbfec20a47385d96542d743e1c14cdc89c1233b3b156"
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/boot_guard_ota.sh": {
+      "role": "index",
+      "sha256": "b2b8f626f3ae87583621b26ab13e5eae0f2e8fe2bbc8b00a55ff6a1393b563a8",
+      "size": 1426,
+      "normalized_sha256": "b2b8f626f3ae87583621b26ab13e5eae0f2e8fe2bbc8b00a55ff6a1393b563a8"
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_config.in": {
+      "role": "index",
+      "sha256": "20266af687a9534f1a7df45ec735702b26b7417f3c02ab559641f3e4b72434f7",
+      "size": 18,
+      "normalized_sha256": "20266af687a9534f1a7df45ec735702b26b7417f3c02ab559641f3e4b72434f7"
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/ota_md5_rootfs.squashfs.98715dee25b297c18ae787b53441dd40": {
+      "role": "index",
+      "sha256": "7b13024cef7b7b291b5fa3b79685520555dcac6ade518e677843d14c75cb505d",
+      "size": 2178,
+      "normalized_sha256": "7b13024cef7b7b291b5fa3b79685520555dcac6ade518e677843d14c75cb505d"
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/ota_md5_xImage.a4ce11afdb804b3c79e9007c28f4d241": {
+      "role": "index",
+      "sha256": "04ef8a26e9a57d9b1ab27d9f6576d4535aab428d2d821895a8e3277d9663eab8",
+      "size": 264,
+      "normalized_sha256": "04ef8a26e9a57d9b1ab27d9f6576d4535aab428d2d821895a8e3277d9663eab8"
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/ota_update.in": {
+      "role": "index",
+      "sha256": "4b12aef46240d5e64238aee503a7cbd9bb8173b2729e1557fe463baffe7e19fd",
+      "size": 207,
+      "normalized_sha256": "4b12aef46240d5e64238aee503a7cbd9bb8173b2729e1557fe463baffe7e19fd"
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/ota_v0.ok": {
+      "role": "index",
+      "sha256": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
+      "size": 1,
+      "normalized_sha256": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b"
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0000.98715dee25b297c18ae787b53441dd40": {
+      "role": "index",
+      "sha256": "206ad1d0c1d43f7f91c543a02f1141421b9a9bb31db8dc3c5c26ebf4b249a8c1",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0001.0a12d900b37c0ccccca065bfc9bc4175": {
+      "role": "index",
+      "sha256": "8a56358f3f0d35aba6f5d56951cedd4b8d5eb97175b964fbff59360f88204702",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0002.69364640bff3223690cf070c740557f0": {
+      "role": "index",
+      "sha256": "7062a58eade4c820dacea4a2d9f05700dc270484dc449a71a2140cc65d621e7b",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0003.d8c95fe7fbe397550ea0671d3e0f5ab5": {
+      "role": "index",
+      "sha256": "f77493e4e8a923d5adc0dfbd419fb11e8c0e4f98df4a19bfd417b77e7dfc2532",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0004.f9bdcb2771ee33484602ef82c6f83576": {
+      "role": "index",
+      "sha256": "63e11c9f159bed2a94fa5470fd62389e373b93f88c047fa34adb2d4e43efe8c4",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0005.0a4384e68ca9576db377949f442a55f2": {
+      "role": "index",
+      "sha256": "816808fb84afdfbdf6b9708fde142faf806c873536558dd1bd6b6be5958a30a5",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0006.a5e4735dc63f443a6381629fa10ea8d9": {
+      "role": "index",
+      "sha256": "d23d50828c77cfeecbbbc66c0d4a7b1d53d9d460ee0f6ee388ab0c85ae592d71",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0007.abc29c2d34dd90b2494e0db20bfa2a58": {
+      "role": "index",
+      "sha256": "39027796a2cf44c17a82c4f7e96ef7e4b369fce5259c278343b3f22ab76ad120",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0008.82c99e7719ecab243bec4d81a03c5daf": {
+      "role": "index",
+      "sha256": "bbda4c3dea7f7ddd194ab34980b4cf0e0290d0235055dd623ce2ebf4c4e4cb5d",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0009.703b09c2a5e31ae0caa25e2293133493": {
+      "role": "index",
+      "sha256": "e2fb109466c024ac7495eb37ce701586e321402898329ab5fd1b9e8ae2a95424",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0010.9a34498324c78d39bf9117dad6f88a64": {
+      "role": "index",
+      "sha256": "259c562960bc11a3f74c9cc17d5f9254102a24ebafda682e5bec510c901e2a2d",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0011.476c2a4540456e27f86a6b56412a859f": {
+      "role": "index",
+      "sha256": "fbd30491b89eab95eecea33e88a56bce5204bd7af97ce5bddedddb594ea11ad1",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0012.0e79fca1f0cdf4f3a76ca31f5870ae77": {
+      "role": "index",
+      "sha256": "ac71a13c432e8133501542132c650867b81c9b77569d677ad4875b295c300242",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0013.bc5ad6a45e851718408bb6a3c349aad6": {
+      "role": "index",
+      "sha256": "c669b0ad9c6b9432aaf66b569561fd2b5fb49e68bbf0466872161ef1acac75cc",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0014.11644912509ae096299a12dcb75f058d": {
+      "role": "index",
+      "sha256": "f73816fcfedd5648031edb416812d857d4682e306c34d09ba8c73bb100de5f1a",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0015.a3f28b41d2926244049e927ea1521fd7": {
+      "role": "index",
+      "sha256": "8de7cab14d9eb66019b053524abcb399712d7e375e7c19134766a2be0b595dc1",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0016.9505f7ca1628b1400bccdb9430e76e2b": {
+      "role": "index",
+      "sha256": "9ef0383295579eaa4267d54d999bbfc51e09c8747ae7074d32ae8346cab3fb76",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0017.20c3df270bd8d64ca46045eeff9bfa6e": {
+      "role": "index",
+      "sha256": "332c76d450fe0c54690cd29eecce23918afa14f742ab6b892e7a0fabe13ecc18",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0018.fc4a19e22535add71909f8e778132d73": {
+      "role": "index",
+      "sha256": "836bf2a6da3409f95a959111583f3216f1f9cfec31a44ebd7ae13655c0b44052",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0019.1aa0e26405a0fd0abaa5404f531c227d": {
+      "role": "index",
+      "sha256": "5da3786f14ab991ed72f41438ca6e4cc775902afd4a18523bded3e4b293978d8",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0020.50e3913f4be76ab3457e6ee7674e92f1": {
+      "role": "index",
+      "sha256": "c5aeb7a7617af8368bb746d54515242c6a99f8b4052dbf1f8490e3a80d7743e3",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0021.964c9cf47339dbedf7d870a67bce0486": {
+      "role": "index",
+      "sha256": "9c98a81366b1fbc460ec631fa935927a65e64016af6de86b6ba04d4947fce538",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0022.205a31e801fa68ca6fcdb29995637c98": {
+      "role": "index",
+      "sha256": "cb3194b728a4eca6e92defac606f0f31e1e72e5b75b69433036c40d86c676d2c",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0023.55462e946444bbb48c4ae9d5c01ec3e5": {
+      "role": "index",
+      "sha256": "0a15afb8623b9905d4c7fe43e35eb668dbf6a7f5e73d56a765d859dc1d66cb67",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0024.2e9ecc23256b029558884eb9ad5e9d99": {
+      "role": "index",
+      "sha256": "b57f56f310dee6bc0530559e6c676d863aebe1f60ccd0f1b6e9ad3becb8efa32",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0025.92811f7a487288a3267c8fdee118c9a0": {
+      "role": "index",
+      "sha256": "f71ae97db4a6b212fe556fd99b11914d8a91c3ea1d08beb24c59bc711698eaab",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0026.4fd10316b4f9e2edc5ea914ae5796006": {
+      "role": "index",
+      "sha256": "a222ef782cb71e0d302c5d1f19005b0ff231cdb4d23df102004b60c6c4a158cf",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0027.2020e9cf25c479a8794120598fb7e025": {
+      "role": "index",
+      "sha256": "dbcfb2efb1d46b5bf3b8f9a5483fe08c048915582d44ddb8166216d0d8625c75",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0028.07aa4f99acc2d4887e755bc4e6363548": {
+      "role": "index",
+      "sha256": "99a7b2beceaad811414be4bb7d9069619620535bf19f6ed366f3a15a3ac29b78",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0029.178f710e91aadd9c2daba1f3d4371977": {
+      "role": "index",
+      "sha256": "daef2d252a120f3c19fe352379d3240e0a0d13d5654b581d0200d3a537481e19",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0030.a7d51a37171a0c15a016a2c97b57d27d": {
+      "role": "index",
+      "sha256": "7c94a70a239b25a7a97fe3ba90a6ec4243130abf79f175a0d8917c3a258f2c49",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0031.978baf52efe47f7bfae2fe9baba98462": {
+      "role": "index",
+      "sha256": "952d882fa72bdfe2d9527c73e0e046e13fda00390fdd37fa40102975f94bd518",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0032.f932302176ae7744d009e7b8e2cebdf5": {
+      "role": "index",
+      "sha256": "41e1830eadd1fdc78c3017b33a574c012a9800fbc985f2210b1fcbeb32f5fbfc",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0033.ceba0b1bbbee31c3dcc61f4167dcea63": {
+      "role": "index",
+      "sha256": "2946c83779e78f94bbe9da56a9fcb8100479bf1173a5bed5ce2b18922c3174e2",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0034.c83ca47bf7bb954c87d877143280ea38": {
+      "role": "index",
+      "sha256": "55a764f759f4985bb478e768bfa2f45e02b5af35d47468df49cf1fffef55eed5",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0035.aea1a8e450ea116b1eea4aa8b19d62e1": {
+      "role": "index",
+      "sha256": "524d97c5d2d31fc3439eaf6c17da42ddce6012b601465c2cb96d2033eff90287",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0036.4faee4c5821ee0cd0de47789341bf1ff": {
+      "role": "index",
+      "sha256": "9142dba928c907c6d8dc9e0a092bbf5eb1db650e9c3430ba8ac72d1248a4a5c6",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0037.62feef1c27a158236c55b4acd119de9e": {
+      "role": "index",
+      "sha256": "5cfb73a28b49e18073437c3bf040c4ffce5b0f50faaa3e71aeb465b427e0542d",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0038.e78e8268ae2e5b8157bbc124f5447b95": {
+      "role": "index",
+      "sha256": "9996cad00667d82b2f5bf065d6830151793613cb2b1ce41025a93ee91502cf68",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0039.7560aa83ad7531f6123a09713f69474f": {
+      "role": "index",
+      "sha256": "262697fcd23f4d087529d9ee215ccb6d463eb0698410826acd6e0fb9855869df",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0040.a674d04e91354ab2c8c32a74eeeb6c04": {
+      "role": "index",
+      "sha256": "a9a04734a11fe4c0bbad4c61fd0fe940389a2a3313274d01bbc9e215b3792328",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0041.0731a94e09ea68734df2a604215cf08e": {
+      "role": "index",
+      "sha256": "b2ba2e25ad21abb179a8e38ce0e7a88ea4611b72b8388652553a3266fee82593",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0042.b4e0535ad31bee6e564648bf72cc75f7": {
+      "role": "index",
+      "sha256": "84a06f322dd6a49a8984334ae3e36d3991759f669d85459c97d5ada1f1bc550f",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0043.7d573361036ee7d7905fe66ca5e6cb54": {
+      "role": "index",
+      "sha256": "a3ee5d76bd4931290af0559124b8590445cd65172b4b5629411221183c3cee2c",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0044.ca867620a9fbee986a7f2b8c31fe20f0": {
+      "role": "index",
+      "sha256": "4fcb5776a24a3dcf89e6fd865c5420cf7ef05ed954ead435f5b0b162197a5765",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0045.68d5584b592152a099ac8ef36fc1fa4f": {
+      "role": "index",
+      "sha256": "98bf67fa9b928b88f6cfbab368a7a03c01e3d4332abed76c6bf5e71fbec37e36",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0046.62e1202aaa3d6834b94720d8c3e7da27": {
+      "role": "index",
+      "sha256": "825f60236405fc3c6a359f898c0b6e7d8dc5639f2d760f8e26538ee2fa311ad8",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0047.5d53d4e350e92a0df6b47c18b19b9b27": {
+      "role": "index",
+      "sha256": "611de51743efafaff19e114eb1b0621af8f41a3f390557629c517298a93a1b90",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0048.99a05e0325ac3c22c0a030ec747b484e": {
+      "role": "index",
+      "sha256": "307fe4db8309e55f94179b4f5d04f676fecfbfb9e789ecde07ad1f73719457d4",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0049.e5164515819b7a499e3b933560185ac3": {
+      "role": "index",
+      "sha256": "cf06778667577ff1161ccd601d11f35f766fa7f85334b0bf3acbebbf7a236a21",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0050.46651478222deaee32a16173f70549cd": {
+      "role": "index",
+      "sha256": "2f32fc999f37f9c4387ff0b28030a075d060f663a12eae41c9c90bf256259f87",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0051.c1fae4d3a99c506bf5a183951f6e711f": {
+      "role": "index",
+      "sha256": "b8430674132b3c37a67b9fdae75be8e671e952850fb90e7060bfbc07ae9f93d8",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0052.277132d7b44d2704def1086ad203830d": {
+      "role": "index",
+      "sha256": "54aeecd076671647d869fd703b5aaf92f43d8a6ad6f6ff2c97d037700020b156",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0053.4b08c4f60dad561de50adc56ea10d647": {
+      "role": "index",
+      "sha256": "0542fb45bb9a46f8e339c07f40a3ee513fcd3e3466bf39f98daefb28409f132c",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0054.555d77ecde1e160cafb5f724df3f54c7": {
+      "role": "index",
+      "sha256": "b0ddbda4779a899704b2f6afdee6d1583c565b0a6b383e82d4dbe0f4812ae9c4",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0055.30bdec6f2c5a84364b10e04643a24175": {
+      "role": "index",
+      "sha256": "df0aec613bb950b61eca79a4bc8bf22fac99d0b734b73b497e78f5fd91fc9cee",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0056.f378718180c582ee3e8254264dd09194": {
+      "role": "index",
+      "sha256": "3d7612dd26ad0d710d7a4c7fce1ee38fcf09a4777f5c572d97b8a57546aeba4d",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0057.8a437f5537f81f31aaf5d65fba36e29e": {
+      "role": "index",
+      "sha256": "2959d5b66e8da0409e0b336559c5b1569b995ad608404d49cd85f285ab548dee",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0058.0f597821d324d2496d0ac9726f4d280e": {
+      "role": "index",
+      "sha256": "3102f02781b39a75aaaa1dd0856dbab27ffb989f31df594cad1d6e144a7056e4",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0059.a532e7e70800df9f7f31290bc8307e2b": {
+      "role": "index",
+      "sha256": "b4d5b27a7b349d4ee7fb648b77451f082318ce7a7b8fa7e0c8c059bcb937f569",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0060.8f4c6160287a375f609fafec2c24f516": {
+      "role": "index",
+      "sha256": "723cdc8d9ead32d909e1c28cdc2a3492f9322e652b018eaafba7887c25e566a6",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0061.95a681bc71f0b30e15c699ba7cbe28c5": {
+      "role": "index",
+      "sha256": "35d1bf343309cc92b57b4080495049bbc76c8fa73c15f830e2ba0dbf9c048164",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0062.a4d419c728c0b19af0a6c15130eab553": {
+      "role": "index",
+      "sha256": "e5eafc3e68ebbd0e2aea06e5ae149570a212b67428c304fead4a169b04e5a9eb",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0063.9d638b964cd64b3680d15b9fc2fd5eaf": {
+      "role": "index",
+      "sha256": "088e859fdad8d9ff0abb8fff442c53216316f97e8d32232cdbe78cd691e877c5",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0064.d7d4cbfbcb19b92d44e07d254f2f9253": {
+      "role": "index",
+      "sha256": "68889a69ba83f729d1e43d1f12696c7d6cd3f54f7121cf68652cffe1cb64c92c",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/rootfs.squashfs.0065.4ce50a61004ec1d9205a0fef384b2e25": {
+      "role": "index",
+      "sha256": "d690a76fda6b8f9655e1e01c5745b25bfd8d5f4371b4f5e329999fdd894b9f76",
+      "size": 245760
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/xImage.0000.a4ce11afdb804b3c79e9007c28f4d241": {
+      "role": "index",
+      "sha256": "7b4c547c9ffff0a74164c06f8e7602d0d7a245a263caef0d3cb264146b9463e0",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/xImage.0001.6632ee7ac6d1f70646c861bbfd288230": {
+      "role": "index",
+      "sha256": "ef2d0ebac20b24dc4c6ace731ac116e36609afdff52477f1bd8c8bdaf2c17a87",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/xImage.0002.a8c48dc6d5de4a41e0913d304272d648": {
+      "role": "index",
+      "sha256": "ec571b377cbce4b2096f219c75c0b7704b62f7ff6f2994def64015b6caea2088",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/xImage.0003.3b65f9e18e6efe5a49f32283c477b90e": {
+      "role": "index",
+      "sha256": "4eed39d3f8d5e6ce4e03912ac537f314cf4c3297b9160bca90b2c7f886ee28cb",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/xImage.0004.fa014c2d40b958ad283ef3ea3641fe30": {
+      "role": "index",
+      "sha256": "86dd9ef8b89670221796e7b4ab6def2d0d9871c36ab5d3b504f3ab70ea988258",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/xImage.0005.c71b14b96422b5535ea2aa0c91e209bc": {
+      "role": "index",
+      "sha256": "1d30c3b783a25f99618912a62159f952463990f196d714c2dd540ef355355210",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/xImage.0006.8909fe78589a9340ac169c78ba98e16f": {
+      "role": "index",
+      "sha256": "3a1ee95db98d4638e69e3f80cd152ecfac67fd9ee8a3c4033e89f1c474ca7a04",
+      "size": 524288
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/ota_v0/xImage.0007.8e74f50b42613333aeadad2a2b520ba7": {
+      "role": "index",
+      "sha256": "934b7d483190101e081d4359356962071967380bcfdd64cd86b1a128e79c33ee",
+      "size": 98368
+    },
+    "firmware/HiBy_R3PROII_1.6/upt/recovery": {
+      "role": "index",
+      "sha256": "d53f191d621ade1ebc011887d954f6f271f27544dcf161b408555b9756bf4ad6",
+      "size": 742,
+      "normalized_sha256": "d53f191d621ade1ebc011887d954f6f271f27544dcf161b408555b9756bf4ad6"
+    },
+    "firmware/_scripts/fwtool.py": {
+      "role": "index",
+      "sha256": "a3aaa73a0dd68e34a04bc43d904268e6683acc39b0824109d8d582b13b44f253",
+      "size": 14152,
+      "normalized_sha256": "a3aaa73a0dd68e34a04bc43d904268e6683acc39b0824109d8d582b13b44f253"
+    },
+    "r3dev/Dockerfile": {
+      "role": "index",
+      "sha256": "c0de512c67ec08cc3fa60768cabf4a716ee2e04273876c171f56f5ee08c4f4c0",
+      "size": 81,
+      "normalized_sha256": "c0de512c67ec08cc3fa60768cabf4a716ee2e04273876c171f56f5ee08c4f4c0"
+    },
+    "r3dev/build.sh": {
+      "role": "index",
+      "sha256": "f5f10ce0221d7103c74ffaf1e93661ab13674502793eb1b29983e343209b1b23",
+      "size": 6393,
+      "normalized_sha256": "f5f10ce0221d7103c74ffaf1e93661ab13674502793eb1b29983e343209b1b23"
+    },
+    "r3dev/out/build-info.txt": {
+      "role": "index",
+      "sha256": "1772453cc6bb06bb467584ab7a064c5d2796e1744e52f560d4f9fb176e2ce126",
+      "size": 464,
+      "normalized_sha256": "1772453cc6bb06bb467584ab7a064c5d2796e1744e52f560d4f9fb176e2ce126"
+    },
+    "r3dev/out/dev-base.upt": {
+      "role": "index",
+      "sha256": "2e554396896605338946878d7859c31bcfd2eeddd95e3a16156aabbd69aa96cf",
+      "size": 38504448
+    },
+    "r3dev/out/r3proii.upt": {
+      "role": "index",
+      "sha256": "da83146125f453984e90b6485caccde467f9dd50ab8cde32cfc013b59e701f39",
+      "size": 39204864
+    },
+    "r3dev/out/r3proii_md5.txt": {
+      "role": "index",
+      "sha256": "da5a2d8c07accc44e8300915580b9e4c0e16b7a82c79ee3b4bcaf16597468a2c",
+      "size": 68,
+      "normalized_sha256": "da5a2d8c07accc44e8300915580b9e4c0e16b7a82c79ee3b4bcaf16597468a2c"
+    },
+    "r3dev/out/rootfs.squashfs": {
+      "role": "index",
+      "sha256": "293192e3fec612a42abb81b43850202a4a950a4c3b4ae30003ca08fc766d0d1f",
+      "size": 35028992
+    },
+    "r3dev/overlay/etc/init.d/S91r3dev": {
+      "role": "index",
+      "sha256": "a97c73471c7e8852689371bbeb61102c1e679d74bd7586681d8ad5235500499c",
+      "size": 1609,
+      "normalized_sha256": "a97c73471c7e8852689371bbeb61102c1e679d74bd7586681d8ad5235500499c"
+    },
+    "r3dev/overlay/usr/bin/hiby_player.sh": {
+      "role": "index",
+      "sha256": "75d98b993c93d9946631bd0b213e4c797c404e649daa37c71d9a25de37aad50a",
+      "size": 1878,
+      "normalized_sha256": "75d98b993c93d9946631bd0b213e4c797c404e649daa37c71d9a25de37aad50a"
+    },
+    "r3dev/overlay/usr/bin/r3player": {
+      "role": "index",
+      "sha256": "f9ec9671a7d67e9e27017f52440193f5a2c7b4cc65643008d7d957c080ba170e",
+      "size": 1440892
+    },
+    "r3dev/rehearse.sh": {
+      "role": "index",
+      "sha256": "a39194e2cdffc42214398c70151341631d8b61a9ec08c0254d7f52583d81611e",
+      "size": 6563,
+      "normalized_sha256": "a39194e2cdffc42214398c70151341631d8b61a9ec08c0254d7f52583d81611e"
+    },
+    "r3dev/sdcard/.r3dev/init.sh": {
+      "role": "index",
+      "sha256": "392ad6931d8d4e0851c1055b48f6a926a0c06f2fbe576f86eab90de87e3cc72f",
+      "size": 2382,
+      "normalized_sha256": "392ad6931d8d4e0851c1055b48f6a926a0c06f2fbe576f86eab90de87e3cc72f"
+    },
+    "r3dev/sdcard/.r3dev/no_ui": {
+      "role": "index",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "normalized_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "r3dev/sdcard/.r3dev/rust_run": {
+      "role": "index",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "normalized_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "r3dev/sdcard/hello": {
+      "role": "index",
+      "sha256": "325aa6ca19fa1e1349639256e29d43a02f9a8e82fee815564d64a2a7cf441400",
+      "size": 384052
+    },
+    "r3dev/sdcard/r3player": {
+      "role": "index",
+      "sha256": "f017a7cfab7707bb10c8fd8696f2115a5fb35341bb0b8e26ad98e8c9aaab6e91",
+      "size": 1207344
+    },
+    "r3dev/usbtest-hook.sh": {
+      "role": "index",
+      "sha256": "6813c6a9c5c93b701977dd313ffc190609a332d6986a22409c0c147cc00e579d",
+      "size": 363,
+      "normalized_sha256": "6813c6a9c5c93b701977dd313ffc190609a332d6986a22409c0c147cc00e579d"
+    },
+    "r3dev/usbtest.sh": {
+      "role": "index",
+      "sha256": "5b3f35cac8ca66d792c31abc3a342bdf1463cb74f1c98884a78a5f5524874683",
+      "size": 1109,
+      "normalized_sha256": "5b3f35cac8ca66d792c31abc3a342bdf1463cb74f1c98884a78a5f5524874683"
+    },
+    "r3player/build.sh": {
+      "role": "index",
+      "sha256": "6adeaaef3760b88ff7da1dee81ba768e391a2ad967a1334b6a4f84ea241c5a71",
+      "size": 556,
+      "normalized_sha256": "6adeaaef3760b88ff7da1dee81ba768e391a2ad967a1334b6a4f84ea241c5a71"
+    },
+    "r3player/main.c": {
+      "role": "index",
+      "sha256": "c56ab2a727917fc5f02560f3fef71c3b14b417e98af20ac83270890433e4058b",
+      "size": 10582,
+      "normalized_sha256": "c56ab2a727917fc5f02560f3fef71c3b14b417e98af20ac83270890433e4058b"
+    },
+    "r3rust/.dockerignore": {
+      "role": "index",
+      "sha256": "4fce3cb2f4e6cd1760ad8514465d2e012c813a8892e925de9e3e208d8b515713",
+      "size": 52,
+      "normalized_sha256": "4fce3cb2f4e6cd1760ad8514465d2e012c813a8892e925de9e3e208d8b515713"
+    },
+    "r3rust/Dockerfile": {
+      "role": "index",
+      "sha256": "bf0ff6eb761af1702ca5367f81cab04723d10b8c111271e077e2e761af1fa518",
+      "size": 3094,
+      "normalized_sha256": "bf0ff6eb761af1702ca5367f81cab04723d10b8c111271e077e2e761af1fa518"
+    },
+    "r3rust/build.sh": {
+      "role": "index",
+      "sha256": "e2932182e330438e6ec4745e78ab5ca1b944e722a14a0dff74011ffa421d667a",
+      "size": 670,
+      "normalized_sha256": "e2932182e330438e6ec4745e78ab5ca1b944e722a14a0dff74011ffa421d667a"
+    },
+    "r3rust/deploy.sh": {
+      "role": "index",
+      "sha256": "1baec0e9259dc97664ed0679c5ec386ad4585567fc386c9c71c8de1b410e2e74",
+      "size": 1121,
+      "normalized_sha256": "1baec0e9259dc97664ed0679c5ec386ad4585567fc386c9c71c8de1b410e2e74"
+    },
+    "r3rust/hello/.cargo/config.toml": {
+      "role": "index",
+      "sha256": "21ada74f8dc3f297d7c7c0f557235eeef9970cf49f137dccd2d6e833f045fa3b",
+      "size": 233,
+      "normalized_sha256": "21ada74f8dc3f297d7c7c0f557235eeef9970cf49f137dccd2d6e833f045fa3b"
+    },
+    "r3rust/hello/Cargo.lock": {
+      "role": "observe",
+      "sha256": "a4ae0f88938ed23bddb5c2bd02d6e516c5626eb9f3bc69194710507cebfb1a36",
+      "size": 149,
+      "normalized_sha256": "a4ae0f88938ed23bddb5c2bd02d6e516c5626eb9f3bc69194710507cebfb1a36"
+    },
+    "r3rust/hello/Cargo.toml": {
+      "role": "index",
+      "sha256": "253043fccda1311f17ebb9bc1bbca4c15bd3a9174f4ddeac2d6790ca57fac776",
+      "size": 122,
+      "normalized_sha256": "253043fccda1311f17ebb9bc1bbca4c15bd3a9174f4ddeac2d6790ca57fac776"
+    },
+    "r3rust/hello/src/main.rs": {
+      "role": "index",
+      "sha256": "d5829952e8045d8f04034725fab9427bda4301542d7521a944e13adeebde0752",
+      "size": 264,
+      "normalized_sha256": "d5829952e8045d8f04034725fab9427bda4301542d7521a944e13adeebde0752"
+    },
+    "r3rust/ioctlv.c": {
+      "role": "index",
+      "sha256": "6e342187b09451ec2d6160b8f940fad666b472f9cbad40fec0dcaba6234f76e2",
+      "size": 173,
+      "normalized_sha256": "6e342187b09451ec2d6160b8f940fad666b472f9cbad40fec0dcaba6234f76e2"
+    },
+    "r3rust/out_hello": {
+      "role": "index",
+      "sha256": "e0dfe80df2be2ba13d48b58d7904be79df8b8bb26fee1fab9ff0b46a0ab84ab2",
+      "size": 531468
+    },
+    "r3rust/player/.cargo/config.toml": {
+      "role": "index",
+      "sha256": "ad7c216dbe5c86e2af0d2c123e5a98481864ab4410a981e9b2f5d0c2493392ec",
+      "size": 339,
+      "normalized_sha256": "ad7c216dbe5c86e2af0d2c123e5a98481864ab4410a981e9b2f5d0c2493392ec"
+    },
+    "r3rust/player/Cargo.lock": {
+      "role": "observe",
+      "sha256": "753c7b895109a9316f5e09c710a6fdbb8932ae4f7ca7374fd08ec0f872ac4240",
+      "size": 5393,
+      "normalized_sha256": "753c7b895109a9316f5e09c710a6fdbb8932ae4f7ca7374fd08ec0f872ac4240"
+    },
+    "r3rust/player/Cargo.toml": {
+      "role": "index",
+      "sha256": "a5767f99303c6ba435fbffd1bf6cd9b4a47ea6a6d9e45e55620fe305635577b5",
+      "size": 290,
+      "normalized_sha256": "a5767f99303c6ba435fbffd1bf6cd9b4a47ea6a6d9e45e55620fe305635577b5"
+    },
+    "r3rust/player/build.rs": {
+      "role": "index",
+      "sha256": "df6f5ab43b93b810f7c012795b6f818d5abc6c0a380f8091f6e88db9d54e9221",
+      "size": 2738,
+      "normalized_sha256": "df6f5ab43b93b810f7c012795b6f818d5abc6c0a380f8091f6e88db9d54e9221"
+    },
+    "r3rust/player/minimp3/minimp3.h": {
+      "role": "index",
+      "sha256": "eb4b44812cfe77a358aa1820462cc877473a8d97206009ebecd18b60a123875a",
+      "size": 80975,
+      "normalized_sha256": "eb4b44812cfe77a358aa1820462cc877473a8d97206009ebecd18b60a123875a"
+    },
+    "r3rust/player/minimp3/r3_mp3.c": {
+      "role": "index",
+      "sha256": "23e46f4c24680f49a2a2a0275fc9ca2001a62b84aee6bfb997c78b4f75893c07",
+      "size": 998,
+      "normalized_sha256": "23e46f4c24680f49a2a2a0275fc9ca2001a62b84aee6bfb997c78b4f75893c07"
+    },
+    "r3rust/player/r3eq/r3_eq.c": {
+      "role": "index",
+      "sha256": "459917a52159d303b8309d46a8158fba0ea4fbac88edefdbcc00b0a1cb50092b",
+      "size": 11002,
+      "normalized_sha256": "459917a52159d303b8309d46a8158fba0ea4fbac88edefdbcc00b0a1cb50092b"
+    },
+    "r3rust/player/src/audio.rs": {
+      "role": "index",
+      "sha256": "31bae343c4605a38d31b0175f042fdd218faf0a32c882aa05a20ad32f1b53681",
+      "size": 56650,
+      "normalized_sha256": "31bae343c4605a38d31b0175f042fdd218faf0a32c882aa05a20ad32f1b53681"
+    },
+    "r3rust/player/src/bin/render.rs": {
+      "role": "index",
+      "sha256": "c7a7283d2fa43624d3ea95306368eef09bb384ce13b1aa4640290e47658feda4",
+      "size": 9370,
+      "normalized_sha256": "c7a7283d2fa43624d3ea95306368eef09bb384ce13b1aa4640290e47658feda4"
+    },
+    "r3rust/player/src/canvas.rs": {
+      "role": "index",
+      "sha256": "9d34bb7eaab3cba9a2d8033180395d05c7bd08add8491b699fab786ab35e62db",
+      "size": 31945,
+      "normalized_sha256": "9d34bb7eaab3cba9a2d8033180395d05c7bd08add8491b699fab786ab35e62db"
+    },
+    "r3rust/player/src/cover.rs": {
+      "role": "index",
+      "sha256": "88e58fb39380720aa77bfdac0fe633c77600bffa102fc44580a61b252a010b19",
+      "size": 9658,
+      "normalized_sha256": "88e58fb39380720aa77bfdac0fe633c77600bffa102fc44580a61b252a010b19"
+    },
+    "r3rust/player/src/cue.rs": {
+      "role": "index",
+      "sha256": "539ff971b6a9d39d7a3989a23623176e9b126fda34d70255dff210ca738311f4",
+      "size": 8258,
+      "normalized_sha256": "539ff971b6a9d39d7a3989a23623176e9b126fda34d70255dff210ca738311f4"
+    },
+    "r3rust/player/src/eq.rs": {
+      "role": "index",
+      "sha256": "2002a119f7725c762607e96ea4112a49abe20d257aadd3748ef81d986c1297f6",
+      "size": 3778,
+      "normalized_sha256": "2002a119f7725c762607e96ea4112a49abe20d257aadd3748ef81d986c1297f6"
+    },
+    "r3rust/player/src/font.rs": {
+      "role": "index",
+      "sha256": "f07944c03241168bcd6514bc9b8b7f43f331def0e19668f3e784884878e82305",
+      "size": 6954,
+      "normalized_sha256": "f07944c03241168bcd6514bc9b8b7f43f331def0e19668f3e784884878e82305"
+    },
+    "r3rust/player/src/gbk.rs": {
+      "role": "index",
+      "sha256": "cabbfe055b70c803e34f77a04ff2debe9bdeb567c2f10a5b5a366ac1ad4252d4",
+      "size": 149342,
+      "normalized_sha256": "5103e2511fbc73d61723a5db79d9563652a23c4ee8343a9ab265d65698a466b9"
+    },
+    "r3rust/player/src/main.rs": {
+      "role": "index",
+      "sha256": "1449e7d99484c83d77fa16dbecb3b03c499c7430f5fd508ee38d2cfb88c3bc01",
+      "size": 72556,
+      "normalized_sha256": "1449e7d99484c83d77fa16dbecb3b03c499c7430f5fd508ee38d2cfb88c3bc01"
+    },
+    "r3rust/player/src/media.rs": {
+      "role": "index",
+      "sha256": "51e9cea35dc24c05de04a085e94e5ecc4f76e50492f4708dd079cae9e6308b80",
+      "size": 8086,
+      "normalized_sha256": "51e9cea35dc24c05de04a085e94e5ecc4f76e50492f4708dd079cae9e6308b80"
+    },
+    "r3rust/player/src/motion.rs": {
+      "role": "index",
+      "sha256": "6b3ece15c39ccc84c42f7c19594d33e0b7072d69c8f54a236ddbd196191bfe81",
+      "size": 7768,
+      "normalized_sha256": "6b3ece15c39ccc84c42f7c19594d33e0b7072d69c8f54a236ddbd196191bfe81"
+    },
+    "r3rust/player/src/playback.rs": {
+      "role": "index",
+      "sha256": "6991af71429a9c42957f42db7053801f7d4ad09bfa7e0fd43b469d3d857a1e62",
+      "size": 8043,
+      "normalized_sha256": "6991af71429a9c42957f42db7053801f7d4ad09bfa7e0fd43b469d3d857a1e62"
+    },
+    "r3rust/player/src/shell.rs": {
+      "role": "index",
+      "sha256": "4c176fe910e8b6c0ef57b1589bd86b923eb4d2e9c0c06c2a11a19196670b0e2d",
+      "size": 90510,
+      "normalized_sha256": "4c176fe910e8b6c0ef57b1589bd86b923eb4d2e9c0c06c2a11a19196670b0e2d"
+    },
+    "r3rust/player/src/shell/app.rs": {
+      "role": "index",
+      "sha256": "35d272adb3a5ebf7be818b11474fe0d578cd8e22481273bf0670779b24714b17",
+      "size": 5521,
+      "normalized_sha256": "35d272adb3a5ebf7be818b11474fe0d578cd8e22481273bf0670779b24714b17"
+    },
+    "r3rust/player/src/shell/apps/home.rs": {
+      "role": "index",
+      "sha256": "230c22a0089085fc53549d08e31b543db6912be457b320f041e497bf5ae9c233",
+      "size": 20325,
+      "normalized_sha256": "230c22a0089085fc53549d08e31b543db6912be457b320f041e497bf5ae9c233"
+    },
+    "r3rust/player/src/shell/apps/icons.rs": {
+      "role": "index",
+      "sha256": "38beefa87ba6c7a94771821d2755e66b1dc11975afa5b6d73bf797c89a7a8010",
+      "size": 16592,
+      "normalized_sha256": "38beefa87ba6c7a94771821d2755e66b1dc11975afa5b6d73bf797c89a7a8010"
+    },
+    "r3rust/player/src/shell/apps/library/draw.rs": {
+      "role": "index",
+      "sha256": "745b3176a779a67c88c7aefcb978bc3fa0b771d1f0fe23de08e9cc8bfd830daf",
+      "size": 26833,
+      "normalized_sha256": "745b3176a779a67c88c7aefcb978bc3fa0b771d1f0fe23de08e9cc8bfd830daf"
+    },
+    "r3rust/player/src/shell/apps/library/gesture.rs": {
+      "role": "index",
+      "sha256": "7e6d760edb15d6a1836806954b91e7f824abea0141305d74b14d90ad307cf7a9",
+      "size": 11744,
+      "normalized_sha256": "7e6d760edb15d6a1836806954b91e7f824abea0141305d74b14d90ad307cf7a9"
+    },
+    "r3rust/player/src/shell/apps/library/group.rs": {
+      "role": "index",
+      "sha256": "28e0a4a355c94b196de4523718dbb4ad4400b0ba2baec7bd89895ea48b029ad2",
+      "size": 6053,
+      "normalized_sha256": "3a38f7bc23e3eb40f195ce6eeabb4408497f725dbedd828630d9918bca61dca2"
+    },
+    "r3rust/player/src/shell/apps/library/mod.rs": {
+      "role": "index",
+      "sha256": "3ab7f530bd3b50ea19963463e0ff1ddcd21eeda36a569ec43ac43a12276d6ed4",
+      "size": 37942,
+      "normalized_sha256": "fff08f472523031924bd92de8a7e5af4487874609e47e8a24c4fc3040506be40"
+    },
+    "r3rust/player/src/shell/apps/lock.rs": {
+      "role": "index",
+      "sha256": "d7760623104b9a42b306fcf387cbe3f3ba019ba17433ccb69a0efe69718f4fed",
+      "size": 3008,
+      "normalized_sha256": "d7760623104b9a42b306fcf387cbe3f3ba019ba17433ccb69a0efe69718f4fed"
+    },
+    "r3rust/player/src/shell/apps/mod.rs": {
+      "role": "index",
+      "sha256": "2e3fea6f86981ac626cc4bd213ff6b83ba76dda23abb7f33c675dc3ffaa9c9d1",
+      "size": 240,
+      "normalized_sha256": "2e3fea6f86981ac626cc4bd213ff6b83ba76dda23abb7f33c675dc3ffaa9c9d1"
+    },
+    "r3rust/player/src/shell/apps/player.rs": {
+      "role": "index",
+      "sha256": "5b2c0dbcda67c83e06b99fc5892a1d99610b41656371fa8c1b249f8067134ec3",
+      "size": 31914,
+      "normalized_sha256": "5b2c0dbcda67c83e06b99fc5892a1d99610b41656371fa8c1b249f8067134ec3"
+    },
+    "r3rust/player/src/shell/apps/settings/lists.rs": {
+      "role": "index",
+      "sha256": "901e9fd326c93e1d5d09992d97c89699eab5329496a3d913855c4b3c0a7a5a12",
+      "size": 5786,
+      "normalized_sha256": "901e9fd326c93e1d5d09992d97c89699eab5329496a3d913855c4b3c0a7a5a12"
+    },
+    "r3rust/player/src/shell/apps/settings/mod.rs": {
+      "role": "index",
+      "sha256": "f0d665f7197bcaf73ebfbad62f20019dd165680518663a65ce21e1ddfe326e12",
+      "size": 25034,
+      "normalized_sha256": "f0d665f7197bcaf73ebfbad62f20019dd165680518663a65ce21e1ddfe326e12"
+    },
+    "r3rust/player/src/shell/apps/settings/pages.rs": {
+      "role": "index",
+      "sha256": "029b4d5c9041ce0c61f47d7b4924bc75b4e96cd1abe9c83abfcb584e6b4c2186",
+      "size": 19898,
+      "normalized_sha256": "029b4d5c9041ce0c61f47d7b4924bc75b4e96cd1abe9c83abfcb584e6b4c2186"
+    },
+    "r3rust/player/src/shell/apps/sheet.rs": {
+      "role": "index",
+      "sha256": "ac472dea7c1c3446763d7ed3d16912a152b8a109acab5db37db47c152ecfad81",
+      "size": 3667,
+      "normalized_sha256": "ac472dea7c1c3446763d7ed3d16912a152b8a109acab5db37db47c152ecfad81"
+    },
+    "r3rust/player/src/shell/apps/tools.rs": {
+      "role": "index",
+      "sha256": "148907e350fb66120be07026e15e0fb99b7ba2c773d74897d12d2adc72da3ae0",
+      "size": 14194,
+      "normalized_sha256": "148907e350fb66120be07026e15e0fb99b7ba2c773d74897d12d2adc72da3ae0"
+    },
+    "r3rust/player/src/shell/chrome.rs": {
+      "role": "index",
+      "sha256": "c6cb123755105b41679390e5a75397963af3f2582beada6a93f5a18ff1572024",
+      "size": 18247,
+      "normalized_sha256": "c6cb123755105b41679390e5a75397963af3f2582beada6a93f5a18ff1572024"
+    },
+    "r3rust/player/src/shell/input/dict.rs": {
+      "role": "index",
+      "sha256": "b6f2c9a5f44808acf24f4cdf7c71d48bc10435badd119c4b26b0f9a64a6e4833",
+      "size": 251508,
+      "normalized_sha256": "b6f2c9a5f44808acf24f4cdf7c71d48bc10435badd119c4b26b0f9a64a6e4833"
+    },
+    "r3rust/player/src/shell/input/mod.rs": {
+      "role": "index",
+      "sha256": "46073c3b1391a02cc17cf7f6746924046545c2fb8e147873ce4560add379c720",
+      "size": 22486,
+      "normalized_sha256": "46073c3b1391a02cc17cf7f6746924046545c2fb8e147873ce4560add379c720"
+    },
+    "r3rust/player/src/shell/input/pinyin.rs": {
+      "role": "index",
+      "sha256": "9cdfc01718706fa671f19e5ce4dac762a502e693dc552524f0c79f62d34a313e",
+      "size": 12114,
+      "normalized_sha256": "7cedba24929915955f35a4034cda5b5dd143c094ebbd14e549da22fbcd331371"
+    },
+    "r3rust/player/src/theme.rs": {
+      "role": "index",
+      "sha256": "27e7bd54fc7fb5718b8661dcff2ece66949bbf2f04decd2fcfaa0ac4d5dbac27",
+      "size": 12252,
+      "normalized_sha256": "27e7bd54fc7fb5718b8661dcff2ece66949bbf2f04decd2fcfaa0ac4d5dbac27"
+    },
+    "r3rust/probe.sh": {
+      "role": "index",
+      "sha256": "7d9df0734f39b23d2a70460530436db78282d7b7c6f348e89f42c9216be4c5d0",
+      "size": 710,
+      "normalized_sha256": "7d9df0734f39b23d2a70460530436db78282d7b7c6f348e89f42c9216be4c5d0"
+    },
+    "r3rust/seek_test.sh": {
+      "role": "observe",
+      "sha256": "98597e1ad8addd162105b4cac69e036b6a2674f8064cc237f09011b280dcb450",
+      "size": 392,
+      "normalized_sha256": "98597e1ad8addd162105b4cac69e036b6a2674f8064cc237f09011b280dcb450"
+    },
+    "r3rust/tools/fb2png.py": {
+      "role": "index",
+      "sha256": "ff7e5998a044b07bcada3811f086f7d68dcd2607c2ec79afbfc85ef6ed7174f4",
+      "size": 1695,
+      "normalized_sha256": "ff7e5998a044b07bcada3811f086f7d68dcd2607c2ec79afbfc85ef6ed7174f4"
+    },
+    "r3rust/tools/fb_now.png": {
+      "role": "index",
+      "sha256": "00683621c3ba879b67b4aad596d474af48e400833334d9387eeefdbcd69a2dee",
+      "size": 19265
+    },
+    "r3rust/tools/fb_now.raw": {
+      "role": "index",
+      "sha256": "ed9e71766a34f6f899b6b0dac262504dccee24cf8eb81c9aa85e3305b5753b42",
+      "size": 691200,
+      "normalized_sha256": "ed9e71766a34f6f899b6b0dac262504dccee24cf8eb81c9aa85e3305b5753b42"
+    },
+    "r3rust/tools/gen_pinyin.py": {
+      "role": "index",
+      "sha256": "94d64991f2e5ad6edaf12c90971d8a2151acba6b283835464702038adbad1397",
+      "size": 6500,
+      "normalized_sha256": "94d64991f2e5ad6edaf12c90971d8a2151acba6b283835464702038adbad1397"
+    },
+    "r3rust/tools/libasound.so.2": {
+      "role": "index",
+      "sha256": "0bdef71700da1be2c3e7525ab45df90cdb8265cb41e1354a0a3e5e6cc61f08b4",
+      "size": 1152308
+    },
+    "r3rust/tools/preload.c": {
+      "role": "index",
+      "sha256": "ac49be5e1ea4c1589441a8ae2efcb429c8aaa1e9123e445d682d10af5dbc3d91",
+      "size": 3802,
+      "normalized_sha256": "ac49be5e1ea4c1589441a8ae2efcb429c8aaa1e9123e445d682d10af5dbc3d91"
+    },
+    "r3rust/tools/preload2.c": {
+      "role": "index",
+      "sha256": "f0bd47e62d40921bdf1eacca4b1b6b148fbe60ff193b892ba1ba4350c3c7a69b",
+      "size": 11649,
+      "normalized_sha256": "f0bd47e62d40921bdf1eacca4b1b6b148fbe60ff193b892ba1ba4350c3c7a69b"
+    },
+    "r3rust/tools/preload_alsa.c": {
+      "role": "index",
+      "sha256": "de1a1ef5df29309676640f3b77b639076914b357d4b6c5109ab0aec78f478ac9",
+      "size": 18623,
+      "normalized_sha256": "de1a1ef5df29309676640f3b77b639076914b357d4b6c5109ab0aec78f478ac9"
+    },
+    "r3rust/tools/systest": {
+      "role": "index",
+      "sha256": "90e9379ac9a36c19204d9a5042bf02f3af47eeed95fcdecb24a4dc413d68bc67",
+      "size": 116504
+    },
+    "r3rust/tools/systest.c": {
+      "role": "index",
+      "sha256": "ea3400573f2967bdfbfe64cc220fc1ba79e1bf10dd190b7f1d2429c57c20264b",
+      "size": 959,
+      "normalized_sha256": "ea3400573f2967bdfbfe64cc220fc1ba79e1bf10dd190b7f1d2429c57c20264b"
+    },
+    "r3rust/tools/test_audio.sh": {
+      "role": "index",
+      "sha256": "74b0eb22254116e698ba23f9da0b48e6dedf46302f860bc5cf3d0efaddd6a2cf",
+      "size": 950,
+      "normalized_sha256": "74b0eb22254116e698ba23f9da0b48e6dedf46302f860bc5cf3d0efaddd6a2cf"
+    },
+    "r3tool/Dockerfile": {
+      "role": "index",
+      "sha256": "f0fbd53486ff3bcb7b95a080fc485603202267b4c0163716e200851c6d293fa3",
+      "size": 792,
+      "normalized_sha256": "f0fbd53486ff3bcb7b95a080fc485603202267b4c0163716e200851c6d293fa3"
+    },
+    "r3tool/build.sh": {
+      "role": "index",
+      "sha256": "68c0a37e408f19233eda9bc7de3385cc607cd0f64af2ae141502ec2f4ed5c9cd",
+      "size": 699,
+      "normalized_sha256": "68c0a37e408f19233eda9bc7de3385cc607cd0f64af2ae141502ec2f4ed5c9cd"
+    },
+    "r3tool/fbprobe.c": {
+      "role": "index",
+      "sha256": "fb9499679cb6693f0778ad97aa3d443ca3016729ae8855b212b27a8eafd7841b",
+      "size": 3473,
+      "normalized_sha256": "fb9499679cb6693f0778ad97aa3d443ca3016729ae8855b212b27a8eafd7841b"
+    },
+    "r3tool/hello.c": {
+      "role": "index",
+      "sha256": "4c85592696725196a5dde994563664300c21e5dfcf0481baf4b74e6dcb711528",
+      "size": 381,
+      "normalized_sha256": "4c85592696725196a5dde994563664300c21e5dfcf0481baf4b74e6dcb711528"
+    },
+    "r3tool/out/fbprobe": {
+      "role": "index",
+      "sha256": "f1a4d4cd077d6e5436ddbc843edd2462614ddf8fd43262bb6b2b32a3c9af87cb",
+      "size": 122784
+    },
+    "r3tool/out/hello": {
+      "role": "index",
+      "sha256": "eef3b6f16e1ad86288e0e8d38aecf4c335f9a7484b703705b8ca0c28f631c09b",
+      "size": 114996
+    },
+    "r3tool/out/tone.wav": {
+      "role": "index",
+      "sha256": "d6a157821ee122415bf26b0d318a71420bf938ce03f6eaa72b0919dcb7ce0cad",
+      "size": 352844
+    }
+  },
+  "managed_scope": {
+    "version": "managed-scope-baseline/v1",
+    "policy_identity": "c5090044bb72a86a7bb33ea565f9af431a276ccb9f23cf8dbc1afff973cc2245",
+    "observe_change_policy": "review_required",
+    "budget_policy_identity": "15e9b37a6c57e9bf03c9df3d0d049eb5b9a7f5540f9d34960408114e2538a32d",
+    "budget_policy": {
+      "version": "cognition-budget-policy/v1",
+      "mode": "enforce",
+      "whole_index": {
+        "target_tokens": 200000,
+        "warning_tokens": 300000,
+        "max_tokens": 400000
+      },
+      "r": [
+        {
+          "min_c": 1,
+          "max_c": 4,
+          "target_tokens": 25,
+          "max_tokens": 50
+        },
+        {
+          "min_c": 5,
+          "max_c": 7,
+          "target_tokens": 45,
+          "max_tokens": 90
+        },
+        {
+          "min_c": 8,
+          "max_c": 8,
+          "target_tokens": 70,
+          "max_tokens": 140
+        },
+        {
+          "min_c": 9,
+          "max_c": 9,
+          "target_tokens": 90,
+          "max_tokens": 180
+        }
+      ],
+      "s": [
+        {
+          "min_c": 1,
+          "max_c": 4,
+          "target_tokens": 20,
+          "max_tokens": 40
+        },
+        {
+          "min_c": 5,
+          "max_c": 7,
+          "target_tokens": 40,
+          "max_tokens": 80
+        },
+        {
+          "min_c": 8,
+          "max_c": 8,
+          "target_tokens": 70,
+          "max_tokens": 140
+        },
+        {
+          "min_c": 9,
+          "max_c": 9,
+          "target_tokens": 100,
+          "max_tokens": 200
+        }
+      ]
+    },
+    "apply_authorization_mode": "auto"
+  }
+}

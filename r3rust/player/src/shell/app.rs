@@ -1,0 +1,158 @@
+//! The app contract. The shell is a host that owns navigation, transitions,
+//! overlays (player sheet, quick sheet, lock screen) and shared services
+//! (theme, playback, device, tracks). Every screen is an `App` that draws
+//! itself and handles the touches the host forwards to it.
+//!
+//! Adding an app = one file implementing this trait + one registration line
+//! in `Shell::new` (and a `Route` variant). The app owns its view state and
+//! caches; the host owns everything that must stay consistent app-to-app.
+
+use crate::canvas::Canvas;
+use crate::font::Text;
+use crate::shell::{Rect, Route, Shell};
+
+pub trait App {
+    /// Stable identity used by the host for the back stack and snapshots.
+    fn id(&self) -> Route;
+
+    /// Where this page lives on the home screen: the rect it expands from
+    /// on launch and shrinks into when dismissed with an edge gesture.
+    /// Apps that are not on the home grid use the last grid slot.
+    fn origin(&self) -> Rect {
+        Rect {
+            x: 272,
+            y: 528,
+            w: 112,
+            h: 112,
+        }
+    }
+
+    /// 桌面 APP 用：`route` 当前摆在哪一格。桌面会因为拖动换位而移动图标，
+    /// 转场起点必须跟着当前布局，不能写死。只有桌面实现它。
+    fn home_slot(&self, _route: Route) -> Option<Rect> {
+        None
+    }
+
+    /// 桌面布局从配置里恢复（小组件在上还是在下、四格的顺序）。
+    fn set_home_layout(&mut self, _widget_bottom: bool, _order: [usize; 4]) {}
+
+    /// 预览工具用：直接摆出桌面编辑态。
+    fn debug_home_edit(&mut self) {}
+
+    /// The page uses the standard header (back chevron at the top-left) and
+    /// lets the host handle that tap. Overlays with their own back control
+    /// return false.
+    fn host_back(&self) -> bool {
+        true
+    }
+
+    /// Draw the page into `c` (full screen, origin 0,0).
+    fn draw(&mut self, host: &mut Shell, c: &mut Canvas, font: &mut Text, now: u64);
+
+    /// Draw as a sliding layer (the player sheet). `dy` is the vertical
+    /// offset in pixels, `alpha` 0..=255. Defaults to a plain full-page draw.
+    fn draw_layer(
+        &mut self,
+        host: &mut Shell,
+        c: &mut Canvas,
+        font: &mut Text,
+        now: u64,
+        dy: i32,
+        alpha: u32,
+    ) {
+        let _ = (dy, alpha);
+        self.draw(host, c, font, now);
+    }
+
+    /// Finger went down. Return true to own the whole gesture: the host then
+    /// forwards move/up to the app. Screen-edge swipes are system gestures
+    /// and still take the touch over when they show intent.
+    fn touch_down(&mut self, host: &mut Shell, x: i32, y: i32, now: u64) -> bool {
+        let _ = (host, x, y, now);
+        false
+    }
+
+    /// The gesture started in a screen-edge zone and turned into a vertical
+    /// drag: let the app take it over (scrollable lists use this).
+    fn drag_begin(&mut self, host: &mut Shell, y0: i32, y: i32, now: u64) -> bool {
+        let _ = (host, y0, y, now);
+        false
+    }
+
+    fn touch_move(&mut self, host: &mut Shell, x: i32, y: i32, now: u64) {
+        let _ = (host, x, y, now);
+    }
+
+    fn touch_up(&mut self, host: &mut Shell, x: i32, y: i32, now: u64) {
+        let _ = (host, x, y, now);
+    }
+
+    /// The host took the gesture away (edge swipe, sheet dismiss): drop any
+    /// pressed state and stop dragging.
+    fn touch_cancel(&mut self) {}
+
+    /// 页内二级导航：有内部上一级并已退回时返回 true，宿主不再回桌面。
+    fn back(&mut self, host: &mut Shell) -> bool {
+        let _ = host;
+        false
+    }
+
+    /// 左边缘右滑：APP 有内部上一级时接管这次手势，后续 move/up 会走
+    /// `touch_move` / `touch_up`。返回 true 表示已接管。
+    fn back_begin(&mut self, host: &mut Shell, x0: i32) -> bool {
+        let _ = (host, x0);
+        false
+    }
+
+    /// Per-frame update for app-owned animations (scroll momentum, tweens).
+    fn tick(&mut self, host: &mut Shell, now: u64) {
+        let _ = (host, now);
+    }
+
+    /// True while the app still owes frames.
+    fn animating(&self, now: u64) -> bool {
+        let _ = now;
+        false
+    }
+
+    /// Status-bar tap. Return true to consume it; returning false makes the
+    /// host leave the app and go home.
+    fn status_tap(&mut self, host: &mut Shell, now: u64) -> bool {
+        let _ = (host, now);
+        false
+    }
+
+    /// The track list changed (scan finished or card removed).
+    fn on_tracks_changed(&mut self, host: &mut Shell) {
+        let _ = host;
+    }
+
+    /// 系统输入浮层返回结果：`Some(text)` 是确认，`None` 是取消。
+    /// 只有通过 `Shell::request_input` 发起输入的那个 APP 会收到。
+    fn on_input(&mut self, host: &mut Shell, text: Option<String>) {
+        let _ = (host, text);
+    }
+
+    /// Theme switched: drop caches derived from the palette.
+    fn on_theme_changed(&mut self) {}
+
+    /// Debug hook used by the host preview tool to force a scroll offset.
+    fn debug_scroll(&mut self, v: i32) {
+        let _ = v;
+    }
+
+    /// Preview hook：强制切到某个内部标签页（音乐库的分类）。
+    fn debug_tab(&mut self, v: i32) {
+        let _ = v;
+    }
+
+    /// Preview hook：强制打开某个二级页（设置的子页）。
+    fn debug_page(&mut self, v: i32) {
+        let _ = v;
+    }
+
+    /// Preview hook：直接进入搜索历史视图。
+    fn debug_history(&mut self, hist: Vec<String>) {
+        let _ = hist;
+    }
+}

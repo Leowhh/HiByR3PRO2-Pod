@@ -1,0 +1,5 @@
+stock zip sha256   6d82d92518361ebcc82d6df00ca89449b7de8ee6badd2c60a88bb5534f59b00f
+kernel             stock, unchanged, a4ce11afdb804b3c79e9007c28f4d241
+rootfs.squashfs    ce4d22ed3839b5daecc666705d0b4a17  35028992 of 47185920 bytes
+r3proii.upt        9ee3f5b6c1ca9d4f2ab331971d709143  39204864 bytes
+changes            etc/init.d/S91r3dev runs .r3dev/init.sh from the SD card as root;usr/resource/set_functions.json has usb_mode set to 1 (USB device mode menu);

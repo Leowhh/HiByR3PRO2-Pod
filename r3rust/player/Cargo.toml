@@ -1,0 +1,16 @@
+[package]
+name = "r3player"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+libc = { path = "../vendor/libc-0.2.169" }
+claxon = "0.4"
+ab_glyph = "0.2"
+jpeg-decoder = "0.3"
+png = { version = "0.17", default-features = false }
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
