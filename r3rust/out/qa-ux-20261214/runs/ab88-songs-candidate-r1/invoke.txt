@@ -1,0 +1,1 @@
+﻿2026-12-14T19:53:56.3434242+08:00	candidate	script_file=c:\Users\Administrator\Documents\trae_projects\R3PRO2\r3rust\tmp\qa\scene-songs.txt; actions=21

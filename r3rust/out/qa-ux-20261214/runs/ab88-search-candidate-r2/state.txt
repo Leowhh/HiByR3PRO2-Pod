@@ -1,0 +1,10 @@
+v1
+cur=0
+sel=0
+pos=0
+shuffle=0
+repeat=1
+sort=1
+sh=dzq
+vol=5
+queue_all=0

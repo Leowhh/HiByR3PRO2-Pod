@@ -1,0 +1,343 @@
+{
+  "schema": "r3-uxframes-summary/v1",
+  "csv": "C:\\Users\\Administrator\\Documents\\trae_projects\\R3PRO2\\r3rust\\out\\qa-ux-20261214\\runs\\r89-touch-songs-smoke\\uxframes.csv",
+  "window": {
+    "start_ms": null,
+    "end_ms": null,
+    "routes": [
+      1
+    ],
+    "declared_interaction_window": false
+  },
+  "rows_in_window": 959,
+  "selected_interaction_rows": 940,
+  "episode_count": 1,
+  "active_only": true,
+  "intervals": 851,
+  "malformed_or_incomplete_rows": 0,
+  "input_frames": 270,
+  "animating_frames": 923,
+  "period_us": 16129,
+  "over_period": 834,
+  "over_33ms": 0,
+  "over_50ms": 0,
+  "interval": {
+    "n": 851,
+    "p50_us": 16233,
+    "p95_us": 16275,
+    "p99_us": 16468,
+    "max_us": 32492
+  },
+  "input_to_flip_return": {
+    "n": 270,
+    "p50_us": 24061,
+    "p95_us": 31672,
+    "p99_us": 32260,
+    "max_us": 37926
+  },
+  "stages": {
+    "draw_us": {
+      "n": 940,
+      "p50_us": 4348,
+      "p95_us": 6758,
+      "p99_us": 8536,
+      "max_us": 26617
+    },
+    "present_us": {
+      "n": 940,
+      "p50_us": 11727,
+      "p95_us": 11872,
+      "p99_us": 11916,
+      "max_us": 16188
+    },
+    "poller_us": {
+      "n": 940,
+      "p50_us": 13,
+      "p95_us": 15,
+      "p99_us": 126,
+      "max_us": 250
+    },
+    "scan_us": {
+      "n": 940,
+      "p50_us": 2,
+      "p95_us": 3,
+      "p99_us": 3,
+      "max_us": 3
+    },
+    "input_stage_us": {
+      "n": 940,
+      "p50_us": 14,
+      "p95_us": 48,
+      "p99_us": 76,
+      "max_us": 950
+    },
+    "actions_us": {
+      "n": 940,
+      "p50_us": 9,
+      "p95_us": 10,
+      "p99_us": 10,
+      "max_us": 11
+    },
+    "total_to_flip_return_us": {
+      "n": 940,
+      "p50_us": 16220,
+      "p95_us": 16270,
+      "p99_us": 172976,
+      "max_us": 189329
+    }
+  },
+  "top_long_frames": [
+    {
+      "seq": 130,
+      "now_ms": 69522,
+      "since_present_us": 32492,
+      "route": 1,
+      "input_events": 2,
+      "animating": 1,
+      "draw_us": 26617,
+      "present_us": 5691,
+      "poller_us": 13,
+      "scan_us": 2
+    },
+    {
+      "seq": 131,
+      "now_ms": 69555,
+      "since_present_us": 17703,
+      "route": 1,
+      "input_events": 2,
+      "animating": 1,
+      "draw_us": 4710,
+      "present_us": 12778,
+      "poller_us": 52,
+      "scan_us": 2
+    },
+    {
+      "seq": 711,
+      "now_ms": 82819,
+      "since_present_us": 17094,
+      "route": 1,
+      "input_events": 0,
+      "animating": 1,
+      "draw_us": 4350,
+      "present_us": 12604,
+      "poller_us": 12,
+      "scan_us": 2
+    },
+    {
+      "seq": 791,
+      "now_ms": 84491,
+      "since_present_us": 16675,
+      "route": 1,
+      "input_events": 0,
+      "animating": 1,
+      "draw_us": 5613,
+      "present_us": 10924,
+      "poller_us": 13,
+      "scan_us": 2
+    },
+    {
+      "seq": 973,
+      "now_ms": 88890,
+      "since_present_us": 16608,
+      "route": 1,
+      "input_events": 0,
+      "animating": 1,
+      "draw_us": 4250,
+      "present_us": 12223,
+      "poller_us": 13,
+      "scan_us": 2
+    },
+    {
+      "seq": 774,
+      "now_ms": 84215,
+      "since_present_us": 16601,
+      "route": 1,
+      "input_events": 0,
+      "animating": 1,
+      "draw_us": 5510,
+      "present_us": 10950,
+      "poller_us": 13,
+      "scan_us": 2
+    },
+    {
+      "seq": 601,
+      "now_ms": 80351,
+      "since_present_us": 16532,
+      "route": 1,
+      "input_events": 0,
+      "animating": 1,
+      "draw_us": 8827,
+      "present_us": 7568,
+      "poller_us": 12,
+      "scan_us": 2
+    },
+    {
+      "seq": 991,
+      "now_ms": 89183,
+      "since_present_us": 16511,
+      "route": 1,
+      "input_events": 0,
+      "animating": 1,
+      "draw_us": 5584,
+      "present_us": 10793,
+      "poller_us": 14,
+      "scan_us": 2
+    },
+    {
+      "seq": 371,
+      "now_ms": 74831,
+      "since_present_us": 16468,
+      "route": 1,
+      "input_events": 0,
+      "animating": 1,
+      "draw_us": 5459,
+      "present_us": 10841,
+      "poller_us": 13,
+      "scan_us": 2
+    },
+    {
+      "seq": 883,
+      "now_ms": 86699,
+      "since_present_us": 16464,
+      "route": 1,
+      "input_events": 0,
+      "animating": 1,
+      "draw_us": 5454,
+      "present_us": 10849,
+      "poller_us": 14,
+      "scan_us": 2
+    },
+    {
+      "seq": 263,
+      "now_ms": 72363,
+      "since_present_us": 16432,
+      "route": 1,
+      "input_events": 0,
+      "animating": 1,
+      "draw_us": 5462,
+      "present_us": 10836,
+      "poller_us": 12,
+      "scan_us": 2
+    },
+    {
+      "seq": 1053,
+      "now_ms": 90563,
+      "since_present_us": 16411,
+      "route": 1,
+      "input_events": 0,
+      "animating": 1,
+      "draw_us": 5326,
+      "present_us": 10948,
+      "poller_us": 13,
+      "scan_us": 2
+    },
+    {
+      "seq": 866,
+      "now_ms": 86423,
+      "since_present_us": 16401,
+      "route": 1,
+      "input_events": 6,
+      "animating": 1,
+      "draw_us": 5325,
+      "present_us": 10877,
+      "poller_us": 13,
+      "scan_us": 2
+    },
+    {
+      "seq": 292,
+      "now_ms": 73192,
+      "since_present_us": 16391,
+      "route": 1,
+      "input_events": 6,
+      "animating": 1,
+      "draw_us": 5297,
+      "present_us": 10898,
+      "poller_us": 12,
+      "scan_us": 2
+    },
+    {
+      "seq": 215,
+      "now_ms": 71260,
+      "since_present_us": 16384,
+      "route": 1,
+      "input_events": 0,
+      "animating": 1,
+      "draw_us": 5217,
+      "present_us": 11010,
+      "poller_us": 13,
+      "scan_us": 2
+    },
+    {
+      "seq": 730,
+      "now_ms": 83127,
+      "since_present_us": 16372,
+      "route": 1,
+      "input_events": 0,
+      "animating": 1,
+      "draw_us": 4249,
+      "present_us": 11980,
+      "poller_us": 13,
+      "scan_us": 2
+    },
+    {
+      "seq": 757,
+      "now_ms": 83939,
+      "since_present_us": 16362,
+      "route": 1,
+      "input_events": 2,
+      "animating": 1,
+      "draw_us": 5241,
+      "present_us": 10954,
+      "poller_us": 13,
+      "scan_us": 2
+    },
+    {
+      "seq": 274,
+      "now_ms": 72899,
+      "since_present_us": 16334,
+      "route": 1,
+      "input_events": 0,
+      "animating": 1,
+      "draw_us": 6975,
+      "present_us": 9223,
+      "poller_us": 13,
+      "scan_us": 2
+    },
+    {
+      "seq": 594,
+      "now_ms": 80237,
+      "since_present_us": 16318,
+      "route": 1,
+      "input_events": 2,
+      "animating": 1,
+      "draw_us": 4248,
+      "present_us": 11882,
+      "poller_us": 13,
+      "scan_us": 2
+    },
+    {
+      "seq": 463,
+      "now_ms": 77056,
+      "since_present_us": 16317,
+      "route": 1,
+      "input_events": 0,
+      "animating": 1,
+      "draw_us": 4279,
+      "present_us": 10956,
+      "poller_us": 15,
+      "scan_us": 2
+    }
+  ],
+  "export": {
+    "exported_rows": 1054,
+    "dropped_after_cap": 0
+  },
+  "gates": {
+    "min_frames": 300,
+    "enough_frames": true,
+    "frame_pass": false,
+    "latency_pass": true,
+    "strict_pass": false,
+    "note": "诊断范围不是正式交互窗"
+  }
+}

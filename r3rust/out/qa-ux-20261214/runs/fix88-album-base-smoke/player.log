@@ -1,0 +1,512 @@
+fb 480x720 virtual 480x1440 bpp 16 stride 960
+fb open at 16ms
+first frame at 25ms
+font: loaded /usr/resource/fonts/default.otf (6499984 bytes)
+font at 689ms
+library: 5015 cached tracks under /data/mnt/sd_0/MUSIC (card mounted: true), scanning
+input fds: [6, 7, 8]
+phase draw 60ms
+frame 0 t=7ms dur 60ms flip 3ms sel 2ms dirty=true route=Home
+home_snap rendered in 268068us
+snap Library cached in 177705us
+snap Settings cached in 61507us
+snap Clock cached in 53666us
+first flip ok=true yoffset=0 at 3248ms
+phase select+script 623ms
+script: drag 240,620 -> 240,250 at 1500ms
+frame 1 t=1515ms dur 19ms flip 2ms sel 2ms dirty=true route=Home
+frame 2 t=1557ms dur 21ms flip 7ms sel 2ms dirty=true route=Home
+frame 3 t=1613ms dur 21ms flip 0ms sel 2ms dirty=true route=Home
+frame 4 t=1662ms dur 12ms flip 8ms sel 2ms dirty=true route=Home
+frame 5 t=1702ms dur 7ms flip 5ms sel 2ms dirty=true route=Home
+frame 6 t=1738ms dur 8ms flip 1ms sel 2ms dirty=true route=Home
+frame 7 t=1768ms dur 7ms flip 4ms sel 2ms dirty=true route=Home
+frame 8 t=1800ms dur 7ms flip 5ms sel 2ms dirty=true route=Home
+frame 9 t=1833ms dur 7ms flip 4ms sel 2ms dirty=false route=Home
+phase select+script 66ms
+frame 10 t=1911ms dur 7ms flip 7ms sel 2ms dirty=false route=Home
+frame 11 t=1947ms dur 18ms flip 11ms sel 2ms dirty=false route=Home
+frame 12 t=2003ms dur 7ms flip 3ms sel 2ms dirty=true route=Home
+frame 13 t=2044ms dur 17ms flip 11ms sel 2ms dirty=false route=Home
+frame 14 t=2094ms dur 10ms flip 0ms sel 2ms dirty=false route=Home
+frame 15 t=2125ms dur 7ms flip 4ms sel 2ms dirty=false route=Home
+frame 16 t=4003ms dur 14ms flip 0ms sel 2ms dirty=true route=Home
+script: tap 152,414 at 4500ms
+frame 17 t=4511ms dur 5ms flip 8ms sel 2ms dirty=true route=Home
+frame 18 t=4544ms dur 4ms flip 7ms sel 2ms dirty=false route=Home
+frame 19 t=4577ms dur 4ms flip 7ms sel 2ms dirty=false route=Home
+frame 20 t=4609ms dur 4ms flip 7ms sel 2ms dirty=false route=Home
+frame 21 t=4641ms dur 6ms flip 6ms sel 2ms dirty=false route=Home
+frame 22 t=4675ms dur 4ms flip 7ms sel 2ms dirty=false route=Home
+frame 23 t=4707ms dur 14ms flip 13ms sel 2ms dirty=false route=Home
+frame 24 t=4756ms dur 4ms flip 7ms sel 2ms dirty=false route=Home
+frame 25 t=4787ms dur 13ms flip 15ms sel 2ms dirty=false route=Home
+frame 26 t=4836ms dur 3ms flip 8ms sel 2ms dirty=false route=Home
+frame 27 t=4868ms dur 4ms flip 8ms sel 2ms dirty=false route=Home
+frame 28 t=4900ms dur 4ms flip 9ms sel 2ms dirty=false route=Home
+frame 29 t=4933ms dur 14ms flip 15ms sel 2ms dirty=false route=Library
+phase select+script 48ms
+phase poller+card 58ms
+frame 30 t=6004ms dur 18ms flip 11ms sel 2ms dirty=true route=Library
+frame 31 t=8005ms dur 10ms flip 15ms sel 2ms dirty=true route=Library
+scan done at 13211ms: 5015 tracks under /data/mnt/sd_0/MUSIC (mounted: true, changed: false)
+phase actions+cover 1168ms
+phase poller+card 43ms
+phase draw 77ms
+frame 32 t=10710ms dur 77ms flip 14ms sel 2ms dirty=true route=Library
+frame 33 t=10829ms dur 7ms flip 3ms sel 2ms dirty=false route=Library
+frame 34 t=10863ms dur 6ms flip 4ms sel 2ms dirty=false route=Library
+frame 35 t=10895ms dur 7ms flip 2ms sel 2ms dirty=false route=Library
+frame 36 t=10925ms dur 6ms flip 5ms sel 2ms dirty=false route=Library
+frame 37 t=10957ms dur 6ms flip 5ms sel 2ms dirty=false route=Library
+frame 38 t=10990ms dur 6ms flip 5ms sel 2ms dirty=false route=Library
+frame 39 t=11022ms dur 6ms flip 6ms sel 2ms dirty=false route=Library
+frame 40 t=11055ms dur 16ms flip 11ms sel 2ms dirty=false route=Library
+frame 41 t=11103ms dur 6ms flip 6ms sel 2ms dirty=false route=Library
+frame 42 t=11145ms dur 7ms flip 11ms sel 2ms dirty=false route=Library
+frame 43 t=11185ms dur 9ms flip 2ms sel 2ms dirty=false route=Library
+frame 44 t=11221ms dur 6ms flip 1ms sel 2ms dirty=false route=Library
+frame 45 t=11249ms dur 6ms flip 6ms sel 2ms dirty=false route=Library
+frame 46 t=11282ms dur 6ms flip 5ms sel 2ms dirty=false route=Library
+frame 47 t=11313ms dur 6ms flip 6ms sel 2ms dirty=false route=Library
+frame 48 t=11345ms dur 6ms flip 7ms sel 2ms dirty=false route=Library
+phase select+script 50ms
+frame 49 t=11405ms dur 16ms flip 2ms sel 2ms dirty=false route=Library
+frame 50 t=11442ms dur 6ms flip 8ms sel 2ms dirty=false route=Library
+frame 51 t=11475ms dur 6ms flip 9ms sel 2ms dirty=false route=Library
+frame 52 t=11510ms dur 6ms flip 8ms sel 2ms dirty=false route=Library
+frame 53 t=11546ms dur 16ms flip 7ms sel 2ms dirty=false route=Library
+frame 54 t=11590ms dur 6ms flip 6ms sel 2ms dirty=false route=Library
+frame 55 t=11622ms dur 6ms flip 7ms sel 2ms dirty=false route=Library
+frame 56 t=11654ms dur 6ms flip 6ms sel 2ms dirty=false route=Library
+frame 57 t=11687ms dur 6ms flip 6ms sel 2ms dirty=false route=Library
+frame 58 t=11720ms dur 6ms flip 5ms sel 2ms dirty=false route=Library
+frame 59 t=11751ms dur 6ms flip 7ms sel 2ms dirty=false route=Library
+frame 60 t=11784ms dur 6ms flip 6ms sel 2ms dirty=false route=Library
+frame 61 t=11818ms dur 6ms flip 5ms sel 2ms dirty=false route=Library
+frame 62 t=11850ms dur 6ms flip 5ms sel 2ms dirty=false route=Library
+frame 63 t=11881ms dur 6ms flip 7ms sel 2ms dirty=false route=Library
+frame 64 t=11914ms dur 6ms flip 7ms sel 2ms dirty=false route=Library
+frame 65 t=11947ms dur 6ms flip 6ms sel 2ms dirty=false route=Library
+frame 66 t=11979ms dur 6ms flip 6ms sel 2ms dirty=false route=Library
+frame 67 t=12011ms dur 6ms flip 6ms sel 2ms dirty=false route=Library
+frame 68 t=12044ms dur 6ms flip 6ms sel 2ms dirty=false route=Library
+phase select+script 49ms
+frame 69 t=12104ms dur 6ms flip 11ms sel 2ms dirty=false route=Library
+frame 70 t=12141ms dur 6ms flip 6ms sel 2ms dirty=false route=Library
+frame 71 t=12174ms dur 6ms flip 6ms sel 2ms dirty=false route=Library
+frame 72 t=12206ms dur 6ms flip 6ms sel 2ms dirty=false route=Library
+frame 73 t=12239ms dur 6ms flip 6ms sel 2ms dirty=false route=Library
+frame 74 t=12271ms dur 6ms flip 7ms sel 2ms dirty=false route=Library
+frame 75 t=12304ms dur 6ms flip 6ms sel 2ms dirty=false route=Library
+frame 76 t=12336ms dur 6ms flip 7ms sel 2ms dirty=false route=Library
+frame 77 t=12369ms dur 6ms flip 8ms sel 2ms dirty=false route=Library
+frame 78 t=12404ms dur 11ms flip 14ms sel 2ms dirty=false route=Library
+frame 79 t=12450ms dur 6ms flip 6ms sel 2ms dirty=false route=Library
+frame 80 t=12482ms dur 6ms flip 7ms sel 2ms dirty=false route=Library
+frame 81 t=12515ms dur 7ms flip 5ms sel 2ms dirty=false route=Library
+frame 82 t=12547ms dur 6ms flip 7ms sel 2ms dirty=false route=Library
+frame 83 t=12580ms dur 6ms flip 6ms sel 2ms dirty=false route=Library
+frame 84 t=12612ms dur 6ms flip 6ms sel 2ms dirty=false route=Library
+frame 85 t=12645ms dur 16ms flip 12ms sel 2ms dirty=false route=Library
+frame 86 t=12696ms dur 11ms flip 15ms sel 2ms dirty=true route=Library
+frame 87 t=12743ms dur 6ms flip 4ms sel 2ms dirty=false route=Library
+frame 88 t=12775ms dur 12ms flip 16ms sel 2ms dirty=false route=Library
+frame 89 t=12823ms dur 6ms flip 7ms sel 2ms dirty=false route=Library
+phase select+script 43ms
+frame 90 t=12876ms dur 6ms flip 2ms sel 2ms dirty=false route=Library
+frame 91 t=12905ms dur 6ms flip 5ms sel 2ms dirty=false route=Library
+frame 92 t=12937ms dur 6ms flip 6ms sel 2ms dirty=false route=Library
+frame 93 t=12972ms dur 6ms flip 4ms sel 2ms dirty=false route=Library
+frame 94 t=13003ms dur 6ms flip 5ms sel 2ms dirty=false route=Library
+frame 95 t=13035ms dur 6ms flip 5ms sel 2ms dirty=false route=Library
+frame 96 t=13067ms dur 6ms flip 6ms sel 2ms dirty=false route=Library
+frame 97 t=13099ms dur 14ms flip 15ms sel 2ms dirty=false route=Library
+frame 98 t=13148ms dur 8ms flip 3ms sel 2ms dirty=false route=Library
+frame 99 t=14697ms dur 8ms flip 13ms sel 2ms dirty=true route=Library
+frame 100 t=16698ms dur 8ms flip 9ms sel 2ms dirty=true route=Library
+script: tap 196,171 at 17500ms
+font: fallback /usr/resource/fonts/Korean.ttf (4293344 bytes)
+phase draw 970ms
+frame 101 t=17510ms dur 970ms flip 1ms sel 2ms dirty=true route=Library
+frame 102 t=18506ms dur 23ms flip 4ms sel 2ms dirty=false route=Library
+frame 103 t=18556ms dur 17ms flip 9ms sel 2ms dirty=false route=Library
+frame 104 t=18604ms dur 15ms flip 13ms sel 2ms dirty=false route=Library
+frame 105 t=18651ms dur 23ms flip 6ms sel 2ms dirty=false route=Library
+frame 106 t=18701ms dur 15ms flip 13ms sel 2ms dirty=true route=Library
+frame 107 t=18749ms dur 23ms flip 5ms sel 2ms dirty=false route=Library
+phase select+script 46ms
+frame 108 t=18822ms dur 26ms flip 10ms sel 2ms dirty=false route=Library
+script: drag 240,540 -> 240,240 at 19000ms
+frame 109 t=19013ms dur 13ms flip 11ms sel 2ms dirty=true route=Library
+frame 110 t=19056ms dur 30ms flip 16ms sel 2ms dirty=true route=Library
+frame 111 t=19124ms dur 34ms flip 9ms sel 2ms dirty=true route=Library
+frame 112 t=19188ms dur 18ms flip 10ms sel 2ms dirty=true route=Library
+frame 113 t=19235ms dur 32ms flip 14ms sel 2ms dirty=true route=Library
+frame 114 t=19301ms dur 40ms flip 5ms sel 2ms dirty=true route=Library
+frame 115 t=19366ms dur 13ms flip 14ms sel 2ms dirty=false route=Library
+frame 116 t=19415ms dur 23ms flip 5ms sel 2ms dirty=false route=Library
+frame 117 t=19462ms dur 14ms flip 16ms sel 2ms dirty=false route=Library
+frame 118 t=19511ms dur 14ms flip 15ms sel 2ms dirty=false route=Library
+frame 119 t=19559ms dur 13ms flip 1ms sel 2ms dirty=false route=Library
+font: fallback /usr/resource/fonts/Thai.ttf (30332 bytes)
+phase draw 49ms
+frame 120 t=19592ms dur 49ms flip 9ms sel 2ms dirty=false route=Library
+frame 121 t=19673ms dur 14ms flip 16ms sel 2ms dirty=false route=Library
+frame 122 t=19965ms dur 17ms flip 14ms sel 2ms dirty=true route=Library
+script: drag 240,240 -> 240,540 at 20200ms
+frame 123 t=20214ms dur 14ms flip 11ms sel 2ms dirty=true route=Library
+frame 124 t=20257ms dur 25ms flip 5ms sel 2ms dirty=true route=Library
+frame 125 t=20310ms dur 14ms flip 12ms sel 2ms dirty=true route=Library
+frame 126 t=20355ms dur 13ms flip 0ms sel 2ms dirty=true route=Library
+frame 127 t=20405ms dur 13ms flip 15ms sel 2ms dirty=true route=Library
+frame 128 t=20452ms dur 13ms flip 0ms sel 2ms dirty=true route=Library
+frame 129 t=20485ms dur 13ms flip 15ms sel 2ms dirty=true route=Library
+frame 130 t=20533ms dur 15ms flip 15ms sel 2ms dirty=false route=Library
+frame 131 t=20585ms dur 13ms flip 14ms sel 2ms dirty=false route=Library
+frame 132 t=20631ms dur 13ms flip 0ms sel 2ms dirty=false route=Library
+frame 133 t=20667ms dur 13ms flip 12ms sel 2ms dirty=false route=Library
+frame 134 t=20713ms dur 13ms flip 16ms sel 2ms dirty=true route=Library
+frame 135 t=20762ms dur 12ms flip 0ms sel 2ms dirty=false route=Library
+frame 136 t=20793ms dur 13ms flip 1ms sel 2ms dirty=false route=Library
+frame 137 t=20828ms dur 23ms flip 4ms sel 2ms dirty=false route=Library
+frame 138 t=20878ms dur 13ms flip 13ms sel 2ms dirty=false route=Library
+frame 139 t=20926ms dur 13ms flip 14ms sel 2ms dirty=false route=Library
+script: drag 240,540 -> 240,240 at 21402ms
+frame 140 t=21416ms dur 13ms flip 11ms sel 2ms dirty=true route=Library
+frame 141 t=21462ms dur 13ms flip 14ms sel 2ms dirty=true route=Library
+frame 142 t=21510ms dur 13ms flip 13ms sel 2ms dirty=true route=Library
+frame 143 t=21557ms dur 14ms flip 15ms sel 2ms dirty=true route=Library
+frame 144 t=21605ms dur 13ms flip 0ms sel 2ms dirty=true route=Library
+frame 145 t=21640ms dur 14ms flip 13ms sel 2ms dirty=true route=Library
+phase select+script 53ms
+frame 146 t=21711ms dur 14ms flip 7ms sel 2ms dirty=true route=Library
+frame 147 t=21751ms dur 13ms flip 16ms sel 2ms dirty=false route=Library
+frame 148 t=21800ms dur 14ms flip 16ms sel 2ms dirty=false route=Library
+frame 149 t=21849ms dur 14ms flip 15ms sel 2ms dirty=false route=Library
+frame 150 t=21898ms dur 14ms flip 15ms sel 2ms dirty=false route=Library
+frame 151 t=21948ms dur 24ms flip 3ms sel 2ms dirty=false route=Library
+frame 152 t=21995ms dur 14ms flip 16ms sel 2ms dirty=false route=Library
+frame 153 t=22044ms dur 14ms flip 15ms sel 2ms dirty=false route=Library
+frame 154 t=22093ms dur 14ms flip 15ms sel 2ms dirty=false route=Library
+frame 155 t=22141ms dur 14ms flip 15ms sel 2ms dirty=false route=Library
+script: drag 240,240 -> 240,540 at 22600ms
+frame 156 t=22615ms dur 14ms flip 12ms sel 2ms dirty=true route=Library
+frame 157 t=22660ms dur 14ms flip 16ms sel 2ms dirty=true route=Library
+frame 158 t=22709ms dur 13ms flip 0ms sel 2ms dirty=true route=Library
+frame 159 t=22741ms dur 13ms flip 0ms sel 2ms dirty=true route=Library
+frame 160 t=22774ms dur 23ms flip 6ms sel 2ms dirty=true route=Library
+frame 161 t=22823ms dur 13ms flip 0ms sel 2ms dirty=true route=Library
+frame 162 t=22857ms dur 14ms flip 14ms sel 2ms dirty=true route=Library
+frame 163 t=22903ms dur 14ms flip 0ms sel 2ms dirty=true route=Library
+frame 164 t=22938ms dur 13ms flip 14ms sel 2ms dirty=false route=Library
+frame 165 t=22984ms dur 13ms flip 1ms sel 2ms dirty=false route=Library
+frame 166 t=23032ms dur 13ms flip 1ms sel 2ms dirty=false route=Library
+frame 167 t=23067ms dur 24ms flip 4ms sel 2ms dirty=false route=Library
+frame 168 t=23114ms dur 13ms flip 1ms sel 2ms dirty=false route=Library
+frame 169 t=23148ms dur 13ms flip 0ms sel 2ms dirty=false route=Library
+frame 170 t=23180ms dur 13ms flip 0ms sel 2ms dirty=false route=Library
+frame 171 t=23212ms dur 12ms flip 1ms sel 2ms dirty=false route=Library
+frame 172 t=23244ms dur 13ms flip 1ms sel 2ms dirty=false route=Library
+frame 173 t=23278ms dur 13ms flip 0ms sel 2ms dirty=false route=Library
+frame 174 t=23310ms dur 13ms flip 0ms sel 2ms dirty=false route=Library
+frame 175 t=23342ms dur 17ms flip 13ms sel 2ms dirty=false route=Library
+script: drag 240,540 -> 240,240 at 23801ms
+frame 176 t=23818ms dur 13ms flip 11ms sel 2ms dirty=true route=Library
+frame 177 t=23861ms dur 13ms flip 0ms sel 2ms dirty=true route=Library
+frame 178 t=23896ms dur 25ms flip 3ms sel 2ms dirty=true route=Library
+frame 179 t=23945ms dur 13ms flip 14ms sel 2ms dirty=true route=Library
+frame 180 t=23994ms dur 13ms flip 14ms sel 2ms dirty=true route=Library
+frame 181 t=24040ms dur 14ms flip 0ms sel 2ms dirty=true route=Library
+frame 182 t=24075ms dur 13ms flip 14ms sel 2ms dirty=true route=Library
+frame 183 t=24121ms dur 13ms flip 0ms sel 2ms dirty=true route=Library
+frame 184 t=24156ms dur 14ms flip 13ms sel 2ms dirty=false route=Library
+frame 185 t=24205ms dur 20ms flip 7ms sel 2ms dirty=false route=Library
+frame 186 t=24263ms dur 14ms flip 4ms sel 2ms dirty=false route=Library
+frame 187 t=24300ms dur 14ms flip 16ms sel 2ms dirty=false route=Library
+frame 188 t=24349ms dur 14ms flip 15ms sel 2ms dirty=false route=Library
+frame 189 t=24397ms dur 14ms flip 16ms sel 2ms dirty=false route=Library
+frame 190 t=24447ms dur 14ms flip 15ms sel 2ms dirty=false route=Library
+frame 191 t=24498ms dur 21ms flip 5ms sel 2ms dirty=false route=Library
+frame 192 t=24543ms dur 14ms flip 0ms sel 2ms dirty=false route=Library
+frame 193 t=24577ms dur 14ms flip 15ms sel 2ms dirty=false route=Library
+script: drag 240,240 -> 240,540 at 25001ms
+frame 194 t=25015ms dur 14ms flip 15ms sel 2ms dirty=true route=Library
+frame 195 t=25066ms dur 24ms flip 3ms sel 2ms dirty=true route=Library
+frame 196 t=25114ms dur 14ms flip 13ms sel 2ms dirty=true route=Library
+frame 197 t=25160ms dur 14ms flip 15ms sel 2ms dirty=true route=Library
+frame 198 t=25212ms dur 14ms flip 13ms sel 2ms dirty=true route=Library
+frame 199 t=25258ms dur 13ms flip 0ms sel 2ms dirty=true route=Library
+frame 200 t=25293ms dur 13ms flip 13ms sel 2ms dirty=true route=Library
+frame 201 t=25339ms dur 25ms flip 5ms sel 2ms dirty=false route=Library
+frame 202 t=25396ms dur 23ms flip 15ms sel 2ms dirty=false route=Library
+frame 203 t=25453ms dur 13ms flip 0ms sel 2ms dirty=false route=Library
+frame 204 t=25488ms dur 13ms flip 13ms sel 2ms dirty=false route=Library
+frame 205 t=25534ms dur 13ms flip 0ms sel 2ms dirty=false route=Library
+frame 206 t=25579ms dur 13ms flip 4ms sel 2ms dirty=false route=Library
+frame 207 t=25615ms dur 14ms flip 15ms sel 2ms dirty=false route=Library
+frame 208 t=25669ms dur 13ms flip 11ms sel 2ms dirty=false route=Library
+frame 209 t=25712ms dur 15ms flip 14ms sel 2ms dirty=false route=Library
+script: drag 240,540 -> 240,240 at 26200ms
+frame 210 t=26214ms dur 14ms flip 1ms sel 2ms dirty=true route=Library
+frame 211 t=26248ms dur 13ms flip 1ms sel 2ms dirty=true route=Library
+frame 212 t=26281ms dur 13ms flip 15ms sel 2ms dirty=true route=Library
+frame 213 t=26331ms dur 13ms flip 14ms sel 2ms dirty=true route=Library
+frame 214 t=26376ms dur 13ms flip 2ms sel 2ms dirty=true route=Library
+frame 215 t=26410ms dur 14ms flip 1ms sel 2ms dirty=true route=Library
+frame 216 t=26445ms dur 25ms flip 2ms sel 2ms dirty=true route=Library
+frame 217 t=26496ms dur 14ms flip 11ms sel 2ms dirty=true route=Library
+frame 218 t=26540ms dur 14ms flip 0ms sel 2ms dirty=false route=Library
+frame 219 t=26572ms dur 14ms flip 0ms sel 2ms dirty=false route=Library
+frame 220 t=26607ms dur 14ms flip 13ms sel 2ms dirty=false route=Library
+frame 221 t=26653ms dur 14ms flip 0ms sel 2ms dirty=false route=Library
+frame 222 t=26689ms dur 14ms flip 13ms sel 2ms dirty=false route=Library
+frame 223 t=26735ms dur 25ms flip 5ms sel 2ms dirty=false route=Library
+frame 224 t=26789ms dur 14ms flip 10ms sel 2ms dirty=true route=Library
+frame 225 t=26832ms dur 14ms flip 0ms sel 2ms dirty=false route=Library
+frame 226 t=26882ms dur 14ms flip 15ms sel 2ms dirty=false route=Library
+frame 227 t=26930ms dur 14ms flip 0ms sel 2ms dirty=false route=Library
+script: drag 240,240 -> 240,540 at 27401ms
+frame 228 t=27415ms dur 14ms flip 1ms sel 2ms dirty=true route=Library
+frame 229 t=27450ms dur 14ms flip 15ms sel 2ms dirty=true route=Library
+frame 230 t=27498ms dur 14ms flip 16ms sel 2ms dirty=true route=Library
+frame 231 t=27547ms dur 14ms flip 0ms sel 2ms dirty=true route=Library
+frame 232 t=27582ms dur 22ms flip 4ms sel 2ms dirty=true route=Library
+frame 233 t=27628ms dur 14ms flip 16ms sel 2ms dirty=true route=Library
+frame 234 t=27677ms dur 13ms flip 0ms sel 2ms dirty=true route=Library
+frame 235 t=27709ms dur 14ms flip 0ms sel 2ms dirty=true route=Library
+frame 236 t=27742ms dur 13ms flip 16ms sel 2ms dirty=false route=Library
+frame 237 t=27793ms dur 13ms flip 14ms sel 2ms dirty=false route=Library
+frame 238 t=27839ms dur 13ms flip 0ms sel 2ms dirty=false route=Library
+frame 239 t=27874ms dur 22ms flip 5ms sel 2ms dirty=false route=Library
+frame 240 t=27922ms dur 13ms flip 14ms sel 2ms dirty=false route=Library
+frame 241 t=27971ms dur 13ms flip 14ms sel 2ms dirty=false route=Library
+frame 242 t=28018ms dur 13ms flip 0ms sel 2ms dirty=false route=Library
+frame 243 t=28050ms dur 13ms flip 0ms sel 2ms dirty=false route=Library
+frame 244 t=28085ms dur 13ms flip 14ms sel 2ms dirty=false route=Library
+frame 245 t=28131ms dur 13ms flip 1ms sel 2ms dirty=false route=Library
+frame 246 t=28178ms dur 16ms flip 15ms sel 2ms dirty=false route=Library
+script: drag 240,540 -> 240,240 at 28601ms
+frame 247 t=28616ms dur 13ms flip 2ms sel 2ms dirty=true route=Library
+frame 248 t=28651ms dur 13ms flip 0ms sel 2ms dirty=true route=Library
+frame 249 t=28684ms dur 13ms flip 0ms sel 2ms dirty=true route=Library
+frame 250 t=28716ms dur 25ms flip 4ms sel 2ms dirty=true route=Library
+frame 251 t=28766ms dur 13ms flip 15ms sel 2ms dirty=true route=Library
+frame 252 t=28818ms dur 14ms flip 11ms sel 2ms dirty=true route=Library
+frame 253 t=28864ms dur 13ms flip 14ms sel 2ms dirty=true route=Library
+frame 254 t=28911ms dur 14ms flip 16ms sel 2ms dirty=true route=Library
+frame 255 t=28959ms dur 14ms flip 0ms sel 2ms dirty=false route=Library
+frame 256 t=28994ms dur 15ms flip 12ms sel 2ms dirty=false route=Library
+frame 257 t=29045ms dur 14ms flip 11ms sel 2ms dirty=false route=Library
+frame 258 t=29089ms dur 14ms flip 16ms sel 2ms dirty=false route=Library
+frame 259 t=29138ms dur 14ms flip 15ms sel 2ms dirty=false route=Library
+frame 260 t=29189ms dur 14ms flip 13ms sel 2ms dirty=false route=Library
+frame 261 t=29238ms dur 14ms flip 13ms sel 2ms dirty=false route=Library
+frame 262 t=29284ms dur 25ms flip 4ms sel 2ms dirty=false route=Library
+frame 263 t=29335ms dur 14ms flip 14ms sel 2ms dirty=false route=Library
+frame 264 t=29384ms dur 14ms flip 13ms sel 2ms dirty=false route=Library
+script: drag 240,240 -> 240,540 at 29801ms
+frame 265 t=29827ms dur 14ms flip 8ms sel 2ms dirty=true route=Library
+frame 266 t=29871ms dur 20ms flip 6ms sel 2ms dirty=true route=Library
+frame 267 t=29918ms dur 14ms flip 15ms sel 2ms dirty=true route=Library
+frame 268 t=29965ms dur 14ms flip 0ms sel 2ms dirty=true route=Library
+frame 269 t=29997ms dur 13ms flip 1ms sel 2ms dirty=true route=Library
+frame 270 t=30030ms dur 14ms flip 1ms sel 2ms dirty=true route=Library
+frame 271 t=30062ms dur 13ms flip 1ms sel 2ms dirty=true route=Library
+frame 272 t=30098ms dur 13ms flip 14ms sel 2ms dirty=true route=Library
+frame 273 t=30148ms dur 24ms flip 2ms sel 2ms dirty=false route=Library
+frame 274 t=30193ms dur 13ms flip 0ms sel 2ms dirty=false route=Library
+frame 275 t=30225ms dur 13ms flip 1ms sel 2ms dirty=false route=Library
+frame 276 t=30260ms dur 13ms flip 14ms sel 2ms dirty=false route=Library
+frame 277 t=30309ms dur 13ms flip 14ms sel 2ms dirty=false route=Library
+frame 278 t=30355ms dur 13ms flip 1ms sel 2ms dirty=false route=Library
+frame 279 t=30387ms dur 13ms flip 1ms sel 2ms dirty=false route=Library
+frame 280 t=30422ms dur 14ms flip 13ms sel 2ms dirty=false route=Library
+frame 281 t=30474ms dur 13ms flip 12ms sel 2ms dirty=false route=Library
+frame 282 t=30517ms dur 13ms flip 0ms sel 2ms dirty=false route=Library
+frame 283 t=30550ms dur 13ms flip 1ms sel 2ms dirty=false route=Library
+frame 284 t=30819ms dur 15ms flip 6ms sel 2ms dirty=true route=Library
+script: drag 240,540 -> 240,240 at 31000ms
+frame 285 t=31016ms dur 14ms flip 5ms sel 2ms dirty=true route=Library
+frame 286 t=31053ms dur 13ms flip 1ms sel 2ms dirty=true route=Library
+frame 287 t=31086ms dur 13ms flip 0ms sel 2ms dirty=true route=Library
+frame 288 t=31118ms dur 14ms flip 0ms sel 2ms dirty=true route=Library
+frame 289 t=31152ms dur 14ms flip 15ms sel 2ms dirty=true route=Library
+frame 290 t=31199ms dur 13ms flip 0ms sel 2ms dirty=true route=Library
+frame 291 t=31234ms dur 13ms flip 14ms sel 2ms dirty=true route=Library
+frame 292 t=31285ms dur 22ms flip 4ms sel 2ms dirty=true route=Library
+frame 293 t=31332ms dur 13ms flip 13ms sel 2ms dirty=false route=Library
+frame 294 t=31378ms dur 14ms flip 0ms sel 2ms dirty=false route=Library
+frame 295 t=31410ms dur 14ms flip 0ms sel 2ms dirty=false route=Library
+frame 296 t=31450ms dur 22ms flip 1ms sel 2ms dirty=false route=Library
+frame 297 t=31494ms dur 14ms flip 13ms sel 2ms dirty=false route=Library
+frame 298 t=31541ms dur 14ms flip 16ms sel 2ms dirty=false route=Library
+frame 299 t=31591ms dur 14ms flip 14ms sel 2ms dirty=false route=Library
+frame 300 t=31641ms dur 14ms flip 13ms sel 2ms dirty=false route=Library
+frame 301 t=31689ms dur 14ms flip 13ms sel 2ms dirty=false route=Library
+frame 302 t=31736ms dur 16ms flip 14ms sel 2ms dirty=false route=Library
+script: drag 240,240 -> 240,540 at 32200ms
+frame 303 t=32217ms dur 14ms flip 5ms sel 2ms dirty=true route=Library
+frame 304 t=32268ms dur 14ms flip 3ms sel 2ms dirty=true route=Library
+frame 305 t=32304ms dur 14ms flip 0ms sel 2ms dirty=true route=Library
+frame 306 t=32336ms dur 13ms flip 0ms sel 2ms dirty=true route=Library
+frame 307 t=32369ms dur 18ms flip 11ms sel 2ms dirty=true route=Library
+frame 308 t=32418ms dur 14ms flip 15ms sel 2ms dirty=true route=Library
+frame 309 t=32467ms dur 13ms flip 15ms sel 2ms dirty=true route=Library
+frame 310 t=32515ms dur 14ms flip 0ms sel 2ms dirty=true route=Library
+frame 311 t=32548ms dur 13ms flip 15ms sel 2ms dirty=false route=Library
+frame 312 t=32596ms dur 13ms flip 0ms sel 2ms dirty=false route=Library
+frame 313 t=32631ms dur 13ms flip 14ms sel 2ms dirty=false route=Library
+frame 314 t=32681ms dur 19ms flip 7ms sel 2ms dirty=false route=Library
+frame 315 t=32728ms dur 13ms flip 14ms sel 2ms dirty=false route=Library
+frame 316 t=32775ms dur 13ms flip 0ms sel 2ms dirty=false route=Library
+frame 317 t=32810ms dur 13ms flip 14ms sel 2ms dirty=false route=Library
+frame 318 t=32858ms dur 13ms flip 15ms sel 2ms dirty=true route=Library
+frame 319 t=32904ms dur 13ms flip 0ms sel 2ms dirty=false route=Library
+frame 320 t=32940ms dur 14ms flip 13ms sel 2ms dirty=false route=Library
+script: drag 240,540 -> 240,240 at 33400ms
+frame 321 t=33414ms dur 13ms flip 10ms sel 2ms dirty=true route=Library
+frame 322 t=33456ms dur 13ms flip 0ms sel 2ms dirty=true route=Library
+frame 323 t=33500ms dur 18ms flip 6ms sel 2ms dirty=true route=Library
+frame 324 t=33545ms dur 13ms flip 8ms sel 2ms dirty=true route=Library
+frame 325 t=33585ms dur 13ms flip 1ms sel 2ms dirty=true route=Library
+frame 326 t=33618ms dur 14ms flip 0ms sel 2ms dirty=true route=Library
+frame 327 t=33651ms dur 13ms flip 0ms sel 2ms dirty=true route=Library
+frame 328 t=33686ms dur 13ms flip 14ms sel 2ms dirty=true route=Library
+frame 329 t=33732ms dur 13ms flip 0ms sel 2ms dirty=false route=Library
+frame 330 t=33764ms dur 14ms flip 0ms sel 2ms dirty=false route=Library
+frame 331 t=33801ms dur 24ms flip 2ms sel 2ms dirty=false route=Library
+frame 332 t=33846ms dur 13ms flip 0ms sel 2ms dirty=false route=Library
+frame 333 t=33881ms dur 14ms flip 14ms sel 2ms dirty=false route=Library
+frame 334 t=33927ms dur 14ms flip 0ms sel 2ms dirty=false route=Library
+frame 335 t=33961ms dur 14ms flip 14ms sel 2ms dirty=false route=Library
+frame 336 t=34008ms dur 14ms flip 0ms sel 2ms dirty=false route=Library
+frame 337 t=34044ms dur 14ms flip 13ms sel 2ms dirty=false route=Library
+frame 338 t=34091ms dur 25ms flip 4ms sel 2ms dirty=false route=Library
+script: drag 240,240 -> 240,540 at 34600ms
+frame 339 t=34617ms dur 14ms flip 7ms sel 2ms dirty=true route=Library
+frame 340 t=34661ms dur 25ms flip 2ms sel 2ms dirty=true route=Library
+frame 341 t=34706ms dur 13ms flip 0ms sel 2ms dirty=true route=Library
+frame 342 t=34739ms dur 13ms flip 0ms sel 2ms dirty=true route=Library
+frame 343 t=34780ms dur 14ms flip 7ms sel 2ms dirty=true route=Library
+frame 344 t=34820ms dur 13ms flip 0ms sel 2ms dirty=true route=Library
+frame 345 t=34852ms dur 13ms flip 0ms sel 2ms dirty=true route=Library
+frame 346 t=34887ms dur 13ms flip 14ms sel 2ms dirty=true route=Library
+frame 347 t=34937ms dur 23ms flip 4ms sel 2ms dirty=false route=Library
+frame 348 t=34987ms dur 13ms flip 12ms sel 2ms dirty=false route=Library
+frame 349 t=35031ms dur 13ms flip 0ms sel 2ms dirty=false route=Library
+frame 350 t=35063ms dur 13ms flip 0ms sel 2ms dirty=false route=Library
+frame 351 t=35099ms dur 13ms flip 14ms sel 2ms dirty=false route=Library
+frame 352 t=35144ms dur 13ms flip 1ms sel 2ms dirty=false route=Library
+frame 353 t=35180ms dur 12ms flip 14ms sel 2ms dirty=false route=Library
+frame 354 t=35226ms dur 23ms flip 7ms sel 2ms dirty=false route=Library
+frame 355 t=35277ms dur 13ms flip 14ms sel 2ms dirty=false route=Library
+frame 356 t=35323ms dur 13ms flip 1ms sel 2ms dirty=false route=Library
+frame 357 t=35358ms dur 13ms flip 14ms sel 2ms dirty=false route=Library
+script: drag 240,540 -> 240,240 at 35800ms
+frame 358 t=35816ms dur 13ms flip 10ms sel 2ms dirty=true route=Library
+frame 359 t=35861ms dur 13ms flip 14ms sel 2ms dirty=true route=Library
+frame 360 t=35914ms dur 13ms flip 10ms sel 2ms dirty=true route=Library
+frame 361 t=35956ms dur 13ms flip 0ms sel 2ms dirty=true route=Library
+frame 362 t=35989ms dur 13ms flip 1ms sel 2ms dirty=true route=Library
+frame 363 t=36032ms dur 13ms flip 5ms sel 2ms dirty=true route=Library
+frame 364 t=36072ms dur 20ms flip 7ms sel 2ms dirty=true route=Library
+frame 365 t=36119ms dur 14ms flip 15ms sel 2ms dirty=true route=Library
+frame 366 t=36168ms dur 14ms flip 16ms sel 2ms dirty=false route=Library
+frame 367 t=36217ms dur 13ms flip 16ms sel 2ms dirty=false route=Library
+frame 368 t=36268ms dur 14ms flip 13ms sel 2ms dirty=false route=Library
+frame 369 t=36314ms dur 14ms flip 15ms sel 2ms dirty=false route=Library
+frame 370 t=36364ms dur 23ms flip 4ms sel 2ms dirty=false route=Library
+frame 371 t=36414ms dur 14ms flip 13ms sel 2ms dirty=false route=Library
+frame 372 t=36463ms dur 14ms flip 13ms sel 2ms dirty=false route=Library
+frame 373 t=36509ms dur 14ms flip 15ms sel 2ms dirty=false route=Library
+frame 374 t=36558ms dur 14ms flip 15ms sel 2ms dirty=false route=Library
+frame 375 t=36888ms dur 16ms flip 7ms sel 2ms dirty=true route=Library
+script: drag 240,240 -> 240,540 at 37001ms
+frame 376 t=37015ms dur 14ms flip 12ms sel 2ms dirty=true route=Library
+frame 377 t=37061ms dur 14ms flip 15ms sel 2ms dirty=true route=Library
+frame 378 t=37109ms dur 14ms flip 0ms sel 2ms dirty=true route=Library
+frame 379 t=37143ms dur 14ms flip 15ms sel 2ms dirty=true route=Library
+frame 380 t=37192ms dur 18ms flip 10ms sel 2ms dirty=true route=Library
+frame 381 t=37240ms dur 14ms flip 15ms sel 2ms dirty=true route=Library
+frame 382 t=37287ms dur 13ms flip 0ms sel 2ms dirty=true route=Library
+frame 383 t=37328ms dur 13ms flip 8ms sel 2ms dirty=false route=Library
+frame 384 t=37369ms dur 13ms flip 0ms sel 2ms dirty=false route=Library
+frame 385 t=37401ms dur 13ms flip 0ms sel 2ms dirty=false route=Library
+frame 386 t=37433ms dur 13ms flip 1ms sel 2ms dirty=false route=Library
+frame 387 t=37468ms dur 14ms flip 14ms sel 2ms dirty=false route=Library
+frame 388 t=37517ms dur 27ms flip 0ms sel 2ms dirty=false route=Library
+frame 389 t=37563ms dur 13ms flip 1ms sel 2ms dirty=false route=Library
+frame 390 t=37596ms dur 13ms flip 1ms sel 2ms dirty=false route=Library
+frame 391 t=37631ms dur 13ms flip 14ms sel 2ms dirty=false route=Library
+frame 392 t=37679ms dur 13ms flip 15ms sel 2ms dirty=false route=Library
+script: drag 240,540 -> 240,240 at 38201ms
+frame 393 t=38215ms dur 14ms flip 14ms sel 2ms dirty=true route=Library
+frame 394 t=38264ms dur 13ms flip 14ms sel 2ms dirty=true route=Library
+frame 395 t=38310ms dur 13ms flip 1ms sel 2ms dirty=true route=Library
+frame 396 t=38348ms dur 24ms flip 1ms sel 2ms dirty=true route=Library
+frame 397 t=38392ms dur 13ms flip 0ms sel 2ms dirty=true route=Library
+frame 398 t=38424ms dur 13ms flip 0ms sel 2ms dirty=true route=Library
+frame 399 t=38459ms dur 14ms flip 13ms sel 2ms dirty=true route=Library
+frame 400 t=38508ms dur 14ms flip 13ms sel 2ms dirty=true route=Library
+frame 401 t=38554ms dur 14ms flip 0ms sel 2ms dirty=false route=Library
+frame 402 t=38586ms dur 14ms flip 0ms sel 2ms dirty=false route=Library
+frame 403 t=38637ms dur 20ms flip 8ms sel 2ms dirty=false route=Library
+frame 404 t=38687ms dur 14ms flip 13ms sel 2ms dirty=false route=Library
+frame 405 t=38732ms dur 14ms flip 16ms sel 2ms dirty=false route=Library
+frame 406 t=38781ms dur 14ms flip 16ms sel 2ms dirty=false route=Library
+frame 407 t=38833ms dur 14ms flip 13ms sel 2ms dirty=false route=Library
+frame 408 t=38882ms dur 14ms flip 13ms sel 2ms dirty=false route=Library
+frame 409 t=38932ms dur 23ms flip 3ms sel 2ms dirty=true route=Library
+frame 410 t=38977ms dur 14ms flip 14ms sel 2ms dirty=false route=Library
+script: drag 240,240 -> 240,540 at 39400ms
+frame 411 t=39417ms dur 15ms flip 13ms sel 2ms dirty=true route=Library
+frame 412 t=39463ms dur 14ms flip 0ms sel 2ms dirty=true route=Library
+frame 413 t=39498ms dur 21ms flip 6ms sel 2ms dirty=true route=Library
+frame 414 t=39547ms dur 14ms flip 13ms sel 2ms dirty=true route=Library
+frame 415 t=39595ms dur 14ms flip 13ms sel 2ms dirty=true route=Library
+frame 416 t=39642ms dur 13ms flip 0ms sel 2ms dirty=true route=Library
+frame 417 t=39674ms dur 13ms flip 0ms sel 2ms dirty=true route=Library
+frame 418 t=39709ms dur 13ms flip 13ms sel 2ms dirty=true route=Library
+frame 419 t=39755ms dur 13ms flip 0ms sel 2ms dirty=false route=Library
+frame 420 t=39794ms dur 23ms flip 1ms sel 2ms dirty=false route=Library
+frame 421 t=39837ms dur 14ms flip 0ms sel 2ms dirty=false route=Library
+frame 422 t=39869ms dur 13ms flip 0ms sel 2ms dirty=false route=Library
+frame 423 t=39909ms dur 13ms flip 9ms sel 2ms dirty=false route=Library
+frame 424 t=39957ms dur 13ms flip 9ms sel 2ms dirty=true route=Library
+frame 425 t=39999ms dur 13ms flip 0ms sel 2ms dirty=false route=Library
+frame 426 t=40031ms dur 13ms flip 0ms sel 2ms dirty=false route=Library
+frame 427 t=40067ms dur 23ms flip 4ms sel 2ms dirty=false route=Library
+frame 428 t=40117ms dur 13ms flip 12ms sel 2ms dirty=false route=Library
+frame 429 t=40161ms dur 13ms flip 0ms sel 2ms dirty=false route=Library
+phase select+script 216ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+frame 430 t=41014ms dur 15ms flip 6ms sel 200ms dirty=true route=Library
+phase select+script 228ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+frame 431 t=43094ms dur 15ms flip 4ms sel 200ms dirty=true route=Library
+phase select+script 222ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+frame 432 t=45174ms dur 15ms flip 2ms sel 200ms dirty=true route=Library
+phase select+script 218ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms

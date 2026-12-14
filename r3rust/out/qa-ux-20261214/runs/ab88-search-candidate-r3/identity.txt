@@ -1,0 +1,3 @@
+﻿pid=14766
+exe=/usr/data/r3dev/r3player
+md5=21aa54f21c86027fe8eb4b27c05b7d05  /usr/data/r3dev/r3player

@@ -1,0 +1,330 @@
+fb 480x720 virtual 480x1440 bpp 16 stride 960 pixclock 30634200 margins 40/80/40/40 sync 0 vmode 0
+fb timing htotal=610 vtotal=810 refresh_hz=62.000000 frame_period_us=16129.0 source=pixel_clock_hz
+fb open at 66ms
+first frame at 86ms
+font: loaded /usr/resource/fonts/default.otf (6499984 bytes)
+font: fallback /usr/resource/fonts/Korean.ttf (4293344 bytes)
+font: fallback /usr/resource/fonts/Thai.ttf (30332 bytes)
+font at 752ms
+uxlib stage=tracks_changed clear_us=940 sync_us=35285 tab=Songs
+library: 5015 cached tracks under /data/mnt/sd_0/MUSIC (card mounted: true), scanning
+uxprobe memory_cap=4096 dump_at_ms=35000 path=/usr/data/r3dev/uxframes.csv
+input fds: [5, 6, 7]
+ux input absolute+event_time=true
+ux frame gate=12ms experimental=false
+first flip ok=true yoffset=0 at 1760ms pixclock=30634200 htotal=610 vtotal=810
+uxlib stage=restore_saved us=608
+scan done at 9047ms: 5015 tracks under /data/mnt/sd_0/MUSIC (mounted: true, readable: true, changed: false, published: true)
+uxframes exported path=/usr/data/r3dev/uxframes.csv rows=26 dropped_after_cap=0
+audio: /data/mnt/sd_0/MUSIC/南有乔木/α·Pav - η.mp3 mp3 ch=2 rate=44100 vbr-index pending
+audio: mp3 index built in 369ms
+audio: mp3 index 6568 frames, 7566336 samples, 171s
+audio: opening pcm hw:0,0 (ch=2 rate=44100)
+audio: nonblock=false
+audio: open hw:0,0 rc=0
+audio: access=3 format=2 period=4096 buffer=16384 start=8192
+audio: hw_params_any rc=0
+audio: set_access(3) rc=0
+audio: set_format(2) rc=0
+audio: set_channels(2) rc=0
+audio: set_rate_near(44100) rc=0 -> 44100
+audio: set_period_near(4096) rc=0 -> 4096
+audio: set_buffer_near(16384) rc=0 -> 16384
+audio: hw_params rc=0
+audio: negotiated period=4096 buffer=16384
+audio: sw_params_current rc=0
+audio: set_avail_min(1) rc=0
+audio: set_start_threshold(8192) rc=0
+audio: set_stop_threshold(16384) rc=0
+audio: sw_params rc=0
+audio: prepare rc=0 state=2
+audio: mixer initialized
+audio: start rc=0 state=3
+audio: mp3 finished
+audio: /data/mnt/sd_0/MUSIC/南有乔木/α·Pav - η.mp3 mp3 ch=2 rate=44100 vbr-index pending
+audio: mp3 index built in 337ms
+audio: mp3 index 6568 frames, 7566336 samples, 171s
+audio: opening pcm hw:0,0 (ch=2 rate=44100)
+audio: nonblock=false
+audio: open hw:0,0 rc=0
+audio: access=3 format=2 period=4096 buffer=16384 start=8192
+audio: hw_params_any rc=0
+audio: set_access(3) rc=0
+audio: set_format(2) rc=0
+audio: set_channels(2) rc=0
+audio: set_rate_near(44100) rc=0 -> 44100
+audio: set_period_near(4096) rc=0 -> 4096
+audio: set_buffer_near(16384) rc=0 -> 16384
+audio: hw_params rc=0
+audio: negotiated period=4096 buffer=16384
+audio: sw_params_current rc=0
+audio: set_avail_min(1) rc=0
+audio: set_start_threshold(8192) rc=0
+audio: set_stop_threshold(16384) rc=0
+audio: sw_params rc=0
+audio: prepare rc=0 state=2
+audio: start rc=0 state=3
+audio: mp3 finished
+audio: /data/mnt/sd_0/MUSIC/南有乔木/α·Pav - η.mp3 mp3 ch=2 rate=44100 vbr-index pending
+audio: mp3 index built in 197ms
+audio: mp3 index 6568 frames, 7566336 samples, 171s
+audio: opening pcm hw:0,0 (ch=2 rate=44100)
+audio: nonblock=false
+audio: open hw:0,0 rc=0
+audio: access=3 format=2 period=4096 buffer=16384 start=8192
+audio: hw_params_any rc=0
+audio: set_access(3) rc=0
+audio: set_format(2) rc=0
+audio: set_channels(2) rc=0
+audio: set_rate_near(44100) rc=0 -> 44100
+audio: set_period_near(4096) rc=0 -> 4096
+audio: set_buffer_near(16384) rc=0 -> 16384
+audio: hw_params rc=0
+audio: negotiated period=4096 buffer=16384
+audio: sw_params_current rc=0
+audio: set_avail_min(1) rc=0
+audio: set_start_threshold(8192) rc=0
+audio: set_stop_threshold(16384) rc=0
+audio: sw_params rc=0
+audio: prepare rc=0 state=2
+audio: start rc=0 state=3
+audio: mp3 finished
+audio: /data/mnt/sd_0/MUSIC/南有乔木/α·Pav - η.mp3 mp3 ch=2 rate=44100 vbr-index pending
+audio: mp3 index built in 43ms
+audio: mp3 index 6568 frames, 7566336 samples, 171s
+audio: opening pcm hw:0,0 (ch=2 rate=44100)
+audio: nonblock=false
+audio: open hw:0,0 rc=0
+audio: access=3 format=2 period=4096 buffer=16384 start=8192
+audio: hw_params_any rc=0
+audio: set_access(3) rc=0
+audio: set_format(2) rc=0
+audio: set_channels(2) rc=0
+audio: set_rate_near(44100) rc=0 -> 44100
+audio: set_period_near(4096) rc=0 -> 4096
+audio: set_buffer_near(16384) rc=0 -> 16384
+audio: hw_params rc=0
+audio: negotiated period=4096 buffer=16384
+audio: sw_params_current rc=0
+audio: set_avail_min(1) rc=0
+audio: set_start_threshold(8192) rc=0
+audio: set_stop_threshold(16384) rc=0
+audio: sw_params rc=0
+audio: prepare rc=0 state=2
+audio: start rc=0 state=3
+audio: mp3 finished
+audio: /data/mnt/sd_0/MUSIC/南有乔木/α·Pav - η.mp3 mp3 ch=2 rate=44100 vbr-index pending
+audio: mp3 index built in 57ms
+audio: mp3 index 6568 frames, 7566336 samples, 171s
+audio: opening pcm hw:0,0 (ch=2 rate=44100)
+audio: nonblock=false
+audio: open hw:0,0 rc=0
+audio: access=3 format=2 period=4096 buffer=16384 start=8192
+audio: hw_params_any rc=0
+audio: set_access(3) rc=0
+audio: set_format(2) rc=0
+audio: set_channels(2) rc=0
+audio: set_rate_near(44100) rc=0 -> 44100
+audio: set_period_near(4096) rc=0 -> 4096
+audio: set_buffer_near(16384) rc=0 -> 16384
+audio: hw_params rc=0
+audio: negotiated period=4096 buffer=16384
+audio: sw_params_current rc=0
+audio: set_avail_min(1) rc=0
+audio: set_start_threshold(8192) rc=0
+audio: set_stop_threshold(16384) rc=0
+audio: sw_params rc=0
+audio: prepare rc=0 state=2
+audio: start rc=0 state=3
+audio: mp3 finished
+audio: /data/mnt/sd_0/MUSIC/南有乔木/α·Pav - η.mp3 mp3 ch=2 rate=44100 vbr-index pending
+audio: mp3 index built in 48ms
+audio: mp3 index 6568 frames, 7566336 samples, 171s
+audio: opening pcm hw:0,0 (ch=2 rate=44100)
+audio: nonblock=false
+audio: open hw:0,0 rc=0
+audio: access=3 format=2 period=4096 buffer=16384 start=8192
+audio: hw_params_any rc=0
+audio: set_access(3) rc=0
+audio: set_format(2) rc=0
+audio: set_channels(2) rc=0
+audio: set_rate_near(44100) rc=0 -> 44100
+audio: set_period_near(4096) rc=0 -> 4096
+audio: set_buffer_near(16384) rc=0 -> 16384
+audio: hw_params rc=0
+audio: negotiated period=4096 buffer=16384
+audio: sw_params_current rc=0
+audio: set_avail_min(1) rc=0
+audio: set_start_threshold(8192) rc=0
+audio: set_stop_threshold(16384) rc=0
+audio: sw_params rc=0
+audio: prepare rc=0 state=2
+audio: start rc=0 state=3
+audio: mp3 finished
+audio: /data/mnt/sd_0/MUSIC/南有乔木/α·Pav - η.mp3 mp3 ch=2 rate=44100 vbr-index pending
+audio: mp3 index built in 54ms
+audio: mp3 index 6568 frames, 7566336 samples, 171s
+audio: opening pcm hw:0,0 (ch=2 rate=44100)
+audio: nonblock=false
+audio: open hw:0,0 rc=0
+audio: access=3 format=2 period=4096 buffer=16384 start=8192
+audio: hw_params_any rc=0
+audio: set_access(3) rc=0
+audio: set_format(2) rc=0
+audio: set_channels(2) rc=0
+audio: set_rate_near(44100) rc=0 -> 44100
+audio: set_period_near(4096) rc=0 -> 4096
+audio: set_buffer_near(16384) rc=0 -> 16384
+audio: hw_params rc=0
+audio: negotiated period=4096 buffer=16384
+audio: sw_params_current rc=0
+audio: set_avail_min(1) rc=0
+audio: set_start_threshold(8192) rc=0
+audio: set_stop_threshold(16384) rc=0
+audio: sw_params rc=0
+audio: prepare rc=0 state=2
+audio: start rc=0 state=3
+audio: mp3 finished
+audio: /data/mnt/sd_0/MUSIC/南有乔木/α·Pav - η.mp3 mp3 ch=2 rate=44100 vbr-index pending
+audio: mp3 index built in 41ms
+audio: mp3 index 6568 frames, 7566336 samples, 171s
+audio: opening pcm hw:0,0 (ch=2 rate=44100)
+audio: nonblock=false
+audio: open hw:0,0 rc=0
+audio: access=3 format=2 period=4096 buffer=16384 start=8192
+audio: hw_params_any rc=0
+audio: set_access(3) rc=0
+audio: set_format(2) rc=0
+audio: set_channels(2) rc=0
+audio: set_rate_near(44100) rc=0 -> 44100
+audio: set_period_near(4096) rc=0 -> 4096
+audio: set_buffer_near(16384) rc=0 -> 16384
+audio: hw_params rc=0
+audio: negotiated period=4096 buffer=16384
+audio: sw_params_current rc=0
+audio: set_avail_min(1) rc=0
+audio: set_start_threshold(8192) rc=0
+audio: set_stop_threshold(16384) rc=0
+audio: sw_params rc=0
+audio: prepare rc=0 state=2
+audio: start rc=0 state=3
+audio: mp3 finished
+audio: /data/mnt/sd_0/MUSIC/南有乔木/α·Pav - η.mp3 mp3 ch=2 rate=44100 vbr-index pending
+audio: mp3 index built in 56ms
+audio: mp3 index 6568 frames, 7566336 samples, 171s
+audio: opening pcm hw:0,0 (ch=2 rate=44100)
+audio: nonblock=false
+audio: open hw:0,0 rc=0
+audio: access=3 format=2 period=4096 buffer=16384 start=8192
+audio: hw_params_any rc=0
+audio: set_access(3) rc=0
+audio: set_format(2) rc=0
+audio: set_channels(2) rc=0
+audio: set_rate_near(44100) rc=0 -> 44100
+audio: set_period_near(4096) rc=0 -> 4096
+audio: set_buffer_near(16384) rc=0 -> 16384
+audio: hw_params rc=0
+audio: negotiated period=4096 buffer=16384
+audio: sw_params_current rc=0
+audio: set_avail_min(1) rc=0
+audio: set_start_threshold(8192) rc=0
+audio: set_stop_threshold(16384) rc=0
+audio: sw_params rc=0
+audio: prepare rc=0 state=2
+audio: start rc=0 state=3
+audio: mp3 finished
+audio: /data/mnt/sd_0/MUSIC/南有乔木/α·Pav - η.mp3 mp3 ch=2 rate=44100 vbr-index pending
+audio: mp3 index built in 56ms
+audio: mp3 index 6568 frames, 7566336 samples, 171s
+audio: opening pcm hw:0,0 (ch=2 rate=44100)
+audio: nonblock=false
+audio: open hw:0,0 rc=0
+audio: access=3 format=2 period=4096 buffer=16384 start=8192
+audio: hw_params_any rc=0
+audio: set_access(3) rc=0
+audio: set_format(2) rc=0
+audio: set_channels(2) rc=0
+audio: set_rate_near(44100) rc=0 -> 44100
+audio: set_period_near(4096) rc=0 -> 4096
+audio: set_buffer_near(16384) rc=0 -> 16384
+audio: hw_params rc=0
+audio: negotiated period=4096 buffer=16384
+audio: sw_params_current rc=0
+audio: set_avail_min(1) rc=0
+audio: set_start_threshold(8192) rc=0
+audio: set_stop_threshold(16384) rc=0
+audio: sw_params rc=0
+audio: prepare rc=0 state=2
+audio: start rc=0 state=3
+audio: mp3 finished
+audio: /data/mnt/sd_0/MUSIC/南有乔木/α·Pav - η.mp3 mp3 ch=2 rate=44100 vbr-index pending
+audio: mp3 index built in 63ms
+audio: mp3 index 6568 frames, 7566336 samples, 171s
+audio: opening pcm hw:0,0 (ch=2 rate=44100)
+audio: nonblock=false
+audio: open hw:0,0 rc=0
+audio: access=3 format=2 period=4096 buffer=16384 start=8192
+audio: hw_params_any rc=0
+audio: set_access(3) rc=0
+audio: set_format(2) rc=0
+audio: set_channels(2) rc=0
+audio: set_rate_near(44100) rc=0 -> 44100
+audio: set_period_near(4096) rc=0 -> 4096
+audio: set_buffer_near(16384) rc=0 -> 16384
+audio: hw_params rc=0
+audio: negotiated period=4096 buffer=16384
+audio: sw_params_current rc=0
+audio: set_avail_min(1) rc=0
+audio: set_start_threshold(8192) rc=0
+audio: set_stop_threshold(16384) rc=0
+audio: sw_params rc=0
+audio: prepare rc=0 state=2
+audio: start rc=0 state=3
+audio: mp3 finished
+audio: /data/mnt/sd_0/MUSIC/南有乔木/α·Pav - η.mp3 mp3 ch=2 rate=44100 vbr-index pending
+audio: mp3 index built in 54ms
+audio: mp3 index 6568 frames, 7566336 samples, 171s
+audio: opening pcm hw:0,0 (ch=2 rate=44100)
+audio: nonblock=false
+audio: open hw:0,0 rc=0
+audio: access=3 format=2 period=4096 buffer=16384 start=8192
+audio: hw_params_any rc=0
+audio: set_access(3) rc=0
+audio: set_format(2) rc=0
+audio: set_channels(2) rc=0
+audio: set_rate_near(44100) rc=0 -> 44100
+audio: set_period_near(4096) rc=0 -> 4096
+audio: set_buffer_near(16384) rc=0 -> 16384
+audio: hw_params rc=0
+audio: negotiated period=4096 buffer=16384
+audio: sw_params_current rc=0
+audio: set_avail_min(1) rc=0
+audio: set_start_threshold(8192) rc=0
+audio: set_stop_threshold(16384) rc=0
+audio: sw_params rc=0
+audio: prepare rc=0 state=2
+audio: start rc=0 state=3
+audio: mp3 finished
+audio: /data/mnt/sd_0/MUSIC/南有乔木/α·Pav - η.mp3 mp3 ch=2 rate=44100 vbr-index pending
+audio: mp3 index built in 78ms
+audio: mp3 index 6568 frames, 7566336 samples, 171s
+audio: opening pcm hw:0,0 (ch=2 rate=44100)
+audio: nonblock=false
+audio: open hw:0,0 rc=0
+audio: access=3 format=2 period=4096 buffer=16384 start=8192
+audio: hw_params_any rc=0
+audio: set_access(3) rc=0
+audio: set_format(2) rc=0
+audio: set_channels(2) rc=0
+audio: set_rate_near(44100) rc=0 -> 44100
+audio: set_period_near(4096) rc=0 -> 4096
+audio: set_buffer_near(16384) rc=0 -> 16384
+audio: hw_params rc=0
+audio: negotiated period=4096 buffer=16384
+audio: sw_params_current rc=0
+audio: set_avail_min(1) rc=0
+audio: set_start_threshold(8192) rc=0
+audio: set_stop_threshold(16384) rc=0
+audio: sw_params rc=0
+audio: prepare rc=0 state=2
+audio: start rc=0 state=3

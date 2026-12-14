@@ -1,0 +1,119 @@
+{
+  "schema": "r3-ac5-summary/v1",
+  "metric_rules": {
+    "frame": "player.log frame dur (second capture group), all routes",
+    "p95": "linear interpolation at (n-1)*0.95 within each run",
+    "aggregate": "median of per-run values across valid rounds",
+    "memory": "per-run RSS/VmData peak and MemAvailable minimum, then median across rounds"
+  },
+  "runs": {
+    "baseline": [
+      {
+        "run": "ab88-search-base-smoke2",
+        "frames": 400,
+        "draw_median_ms": 6.0,
+        "draw_p95_ms": 13.0,
+        "draw_max_ms": 739,
+        "rss_peak_kb": 26932,
+        "vmdata_peak_kb": 38256,
+        "memavail_min_kb": 8448,
+        "audio_starts": 0,
+        "error_lines": 0,
+        "query": null
+      },
+      {
+        "run": "ab88-search-baseline-r2",
+        "frames": 389,
+        "draw_median_ms": 6.0,
+        "draw_p95_ms": 15.599999999999966,
+        "draw_max_ms": 618,
+        "rss_peak_kb": 26376,
+        "vmdata_peak_kb": 38256,
+        "memavail_min_kb": 7148,
+        "audio_starts": 0,
+        "error_lines": 0,
+        "query": null
+      },
+      {
+        "run": "ab88-search-baseline-r3",
+        "frames": 394,
+        "draw_median_ms": 6.0,
+        "draw_p95_ms": 17.349999999999966,
+        "draw_max_ms": 621,
+        "rss_peak_kb": 26624,
+        "vmdata_peak_kb": 38256,
+        "memavail_min_kb": 7104,
+        "audio_starts": 0,
+        "error_lines": 0,
+        "query": null
+      }
+    ],
+    "candidate": [
+      {
+        "run": "ab88-search-cand-smoke",
+        "frames": 438,
+        "draw_median_ms": 5.0,
+        "draw_p95_ms": 19.0,
+        "draw_max_ms": 55,
+        "rss_peak_kb": 18012,
+        "vmdata_peak_kb": 36728,
+        "memavail_min_kb": 16944,
+        "audio_starts": 0,
+        "error_lines": 0,
+        "query": "dzq"
+      },
+      {
+        "run": "ab88-search-candidate-r2",
+        "frames": 442,
+        "draw_median_ms": 5.0,
+        "draw_p95_ms": 18.0,
+        "draw_max_ms": 62,
+        "rss_peak_kb": 17796,
+        "vmdata_peak_kb": 36688,
+        "memavail_min_kb": 16280,
+        "audio_starts": 0,
+        "error_lines": 0,
+        "query": "dzq"
+      },
+      {
+        "run": "ab88-search-candidate-r3",
+        "frames": 425,
+        "draw_median_ms": 5.0,
+        "draw_p95_ms": 20.799999999999955,
+        "draw_max_ms": 114,
+        "rss_peak_kb": 18028,
+        "vmdata_peak_kb": 36720,
+        "memavail_min_kb": 16060,
+        "audio_starts": 0,
+        "error_lines": 0,
+        "query": "dzq"
+      }
+    ]
+  },
+  "median_of_rounds": {
+    "baseline": {
+      "draw_median_ms": 6.0,
+      "draw_p95_ms": 15.599999999999966,
+      "draw_max_ms": 621,
+      "rss_peak_kb": 26624,
+      "vmdata_peak_kb": 38256,
+      "memavail_min_kb": 7148
+    },
+    "candidate": {
+      "draw_median_ms": 5.0,
+      "draw_p95_ms": 19.0,
+      "draw_max_ms": 62,
+      "rss_peak_kb": 18012,
+      "vmdata_peak_kb": 36720,
+      "memavail_min_kb": 16280
+    }
+  },
+  "candidate_change_pct": {
+    "draw_median_ms": -16.666666666666664,
+    "draw_p95_ms": 21.79487179487205,
+    "draw_max_ms": -90.01610305958133,
+    "rss_peak_kb": -32.346754807692314,
+    "vmdata_peak_kb": -4.015056461731492,
+    "memavail_min_kb": 127.75601566871853
+  }
+}

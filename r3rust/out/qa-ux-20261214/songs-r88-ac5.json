@@ -1,0 +1,119 @@
+{
+  "schema": "r3-ac5-summary/v1",
+  "metric_rules": {
+    "frame": "player.log frame dur (second capture group), all routes",
+    "p95": "linear interpolation at (n-1)*0.95 within each run",
+    "aggregate": "median of per-run values across valid rounds",
+    "memory": "per-run RSS/VmData peak and MemAvailable minimum, then median across rounds"
+  },
+  "runs": {
+    "baseline": [
+      {
+        "run": "valid88-songs-baseline-r1",
+        "frames": 548,
+        "draw_median_ms": 6.0,
+        "draw_p95_ms": 14.649999999999977,
+        "draw_max_ms": 89,
+        "rss_peak_kb": 26372,
+        "vmdata_peak_kb": 38260,
+        "memavail_min_kb": 6288,
+        "audio_starts": 0,
+        "error_lines": 0,
+        "query": null
+      },
+      {
+        "run": "valid88-songs-baseline-r2",
+        "frames": 540,
+        "draw_median_ms": 6.0,
+        "draw_p95_ms": 16.0,
+        "draw_max_ms": 78,
+        "rss_peak_kb": 26364,
+        "vmdata_peak_kb": 38256,
+        "memavail_min_kb": 6268,
+        "audio_starts": 0,
+        "error_lines": 0,
+        "query": null
+      },
+      {
+        "run": "valid88-songs-baseline-r3",
+        "frames": 534,
+        "draw_median_ms": 6.0,
+        "draw_p95_ms": 15.349999999999966,
+        "draw_max_ms": 97,
+        "rss_peak_kb": 26336,
+        "vmdata_peak_kb": 38260,
+        "memavail_min_kb": 6252,
+        "audio_starts": 0,
+        "error_lines": 0,
+        "query": null
+      }
+    ],
+    "candidate": [
+      {
+        "run": "valid88-songs-candidate-r1",
+        "frames": 465,
+        "draw_median_ms": 4.0,
+        "draw_p95_ms": 10.0,
+        "draw_max_ms": 68,
+        "rss_peak_kb": 17996,
+        "vmdata_peak_kb": 38576,
+        "memavail_min_kb": 15056,
+        "audio_starts": 0,
+        "error_lines": 0,
+        "query": null
+      },
+      {
+        "run": "valid88-songs-candidate-r2",
+        "frames": 467,
+        "draw_median_ms": 4.0,
+        "draw_p95_ms": 9.699999999999989,
+        "draw_max_ms": 55,
+        "rss_peak_kb": 17864,
+        "vmdata_peak_kb": 36680,
+        "memavail_min_kb": 15120,
+        "audio_starts": 0,
+        "error_lines": 0,
+        "query": null
+      },
+      {
+        "run": "valid88-songs-candidate-r3",
+        "frames": 464,
+        "draw_median_ms": 4.0,
+        "draw_p95_ms": 12.0,
+        "draw_max_ms": 58,
+        "rss_peak_kb": 17756,
+        "vmdata_peak_kb": 36568,
+        "memavail_min_kb": 15404,
+        "audio_starts": 0,
+        "error_lines": 0,
+        "query": null
+      }
+    ]
+  },
+  "median_of_rounds": {
+    "baseline": {
+      "draw_median_ms": 6.0,
+      "draw_p95_ms": 15.349999999999966,
+      "draw_max_ms": 89,
+      "rss_peak_kb": 26364,
+      "vmdata_peak_kb": 38260,
+      "memavail_min_kb": 6268
+    },
+    "candidate": {
+      "draw_median_ms": 4.0,
+      "draw_p95_ms": 10.0,
+      "draw_max_ms": 58,
+      "rss_peak_kb": 17864,
+      "vmdata_peak_kb": 36680,
+      "memavail_min_kb": 15120
+    }
+  },
+  "candidate_change_pct": {
+    "draw_median_ms": -33.333333333333336,
+    "draw_p95_ms": -34.8534201954396,
+    "draw_max_ms": -34.8314606741573,
+    "rss_peak_kb": -32.24093460779851,
+    "vmdata_peak_kb": -4.129639309984324,
+    "memavail_min_kb": 141.2252712188896
+  }
+}

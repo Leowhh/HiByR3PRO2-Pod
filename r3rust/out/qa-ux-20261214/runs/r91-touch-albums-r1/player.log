@@ -1,0 +1,19 @@
+fb 480x720 virtual 480x1440 bpp 16 stride 960 pixclock 30634200 margins 40/80/40/40 sync 0 vmode 0
+fb timing htotal=610 vtotal=810 refresh_hz=62.000000 frame_period_us=16129.0 source=pixel_clock_hz
+fb open at 66ms
+first frame at 85ms
+font: loaded /usr/resource/fonts/default.otf (6499984 bytes)
+font: fallback /usr/resource/fonts/Korean.ttf (4293344 bytes)
+font: fallback /usr/resource/fonts/Thai.ttf (30332 bytes)
+font at 718ms
+uxlib stage=tracks_changed clear_us=408 sync_us=35431 tab=Songs
+library: 5015 cached tracks under /data/mnt/sd_0/MUSIC (card mounted: true), scanning
+uxprobe memory_cap=4096 dump_at_ms=35000 path=/usr/data/r3dev/uxframes.csv
+input fds: [6, 7, 8]
+ux input absolute+event_time=true
+ux frame gate=0ms experimental=true
+first flip ok=true yoffset=0 at 1736ms pixclock=30634200 htotal=610 vtotal=810
+uxlib stage=restore_saved us=559
+scan done at 9118ms: 5015 tracks under /data/mnt/sd_0/MUSIC (mounted: true, readable: true, changed: false, published: true)
+uxframes exported path=/usr/data/r3dev/uxframes.csv rows=27 dropped_after_cap=0
+uxframes exported path=/usr/data/r3dev/uxframes.csv rows=1093 dropped_after_cap=0

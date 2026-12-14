@@ -1,0 +1,16 @@
+﻿memavailable_kb=30704
+
+=== stock ui warmup ===
+
+=== start player: /usr/data/r3dev/r3player ===
+
+instances=1 pids=1489
+
+ 1489 root      0:06 /usr/data/r3dev/r3player
+
+=== touch scenario: /tmp/qa-touch.sh ===
+
+=== touch scenario done ===
+
+=== ux export requested pid=1489 ===
+

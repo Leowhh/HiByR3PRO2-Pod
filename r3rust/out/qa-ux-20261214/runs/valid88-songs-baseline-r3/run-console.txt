@@ -1,0 +1,10 @@
+﻿memavailable_kb=32292
+
+=== stock ui warmup ===
+
+=== start player: /usr/data/r3dev/qa/baseline/r3player ===
+
+instances=1 pids=29009
+
+29009 root      0:19 /usr/data/r3dev/qa/baseline/r3player
+

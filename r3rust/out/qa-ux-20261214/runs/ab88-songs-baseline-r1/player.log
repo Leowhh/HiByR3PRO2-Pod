@@ -1,0 +1,186 @@
+fb 480x720 virtual 480x1440 bpp 16 stride 960
+fb open at 34ms
+first frame at 52ms
+font: loaded /usr/resource/fonts/default.otf (6499984 bytes)
+font at 740ms
+library: 5015 cached tracks under /data/mnt/sd_0/MUSIC (card mounted: true), scanning
+input fds: [6, 7, 8]
+phase draw 81ms
+frame 0 t=8ms dur 81ms flip 1ms sel 2ms dirty=true route=Home
+home_snap rendered in 256502us
+snap Library cached in 158954us
+snap Settings cached in 48135us
+snap Clock cached in 74340us
+first flip ok=true yoffset=0 at 3287ms
+phase select+script 801ms
+phase select+script 200ms
+phase select+script 201ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+frame 1 t=2137ms dur 10ms flip 9ms sel 200ms dirty=true route=Home
+phase select+script 227ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+frame 2 t=4215ms dur 9ms flip 10ms sel 200ms dirty=true route=Home
+phase select+script 227ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase poller+card 44ms
+phase select+script 203ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+frame 3 t=6342ms dur 19ms flip 15ms sel 200ms dirty=true route=Home
+phase select+script 232ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+frame 4 t=8439ms dur 8ms flip 7ms sel 200ms dirty=true route=Home
+phase select+script 224ms
+scan done at 12330ms: 5015 tracks under /data/mnt/sd_0/MUSIC (mounted: true, changed: false)
+phase actions+cover 1063ms
+phase draw 77ms
+frame 5 t=9743ms dur 77ms flip 4ms sel 200ms dirty=true route=Home
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+frame 6 t=10517ms dur 10ms flip 5ms sel 200ms dirty=true route=Home
+phase select+script 221ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+frame 7 t=12588ms dur 10ms flip 12ms sel 200ms dirty=true route=Home
+phase select+script 228ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 203ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 203ms
+phase select+script 200ms
+phase select+script 200ms
+frame 8 t=20824ms dur 10ms flip 6ms sel 200ms dirty=true route=Home
+phase select+script 224ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+frame 9 t=22900ms dur 11ms flip 9ms sel 200ms dirty=true route=Home
+phase select+script 225ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+frame 10 t=24974ms dur 10ms flip 13ms sel 200ms dirty=true route=Home
+phase select+script 248ms
+phase select+script 203ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+frame 11 t=27077ms dur 10ms flip 5ms sel 200ms dirty=true route=Home
+phase select+script 223ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+frame 12 t=29151ms dur 10ms flip 8ms sel 200ms dirty=true route=Home
+phase select+script 224ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 203ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+frame 13 t=31231ms dur 10ms flip 6ms sel 200ms dirty=true route=Home
+phase select+script 224ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+phase select+script 200ms
+frame 14 t=33304ms dur 10ms flip 11ms sel 200ms dirty=true route=Home
+phase select+script 230ms
+phase select+script 200ms
+phase select+script 200ms
