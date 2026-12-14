@@ -53,3 +53,24 @@
 *.swp
 .DS_Store
 Thumbs.db
+
+# ---------------------------------------------------------------
+# 随仓库分发的验收证据与 QA 脚本（放在末尾，覆盖上面的 *.log 等规则）
+# 仅保留可复现所需的原始 CSV、日志、JSON、截图与脚本；
+# 帧缓冲转储 *.raw、PPM 与本机 target 缓存继续排除。
+# ---------------------------------------------------------------
+# 注意：/r3rust/out/ 是目录级排除，Git 不允许再重新包含其中的文件。
+# 需要随仓库分发的证据（r94 二进制、fixtures、qa-ux-20261214 下的原始
+# CSV/日志/JSON/截图）用 `git add -f <path>` 显式归档，见 HANDOFF 文档。
+# 帧缓冲转储 *.raw、PPM 与 harness 构建缓存永不入库。
+# 外部 evdev / 内部剧本 / 汇总脚本；构建缓存与编译出的二进制仍排除
+!/r3rust/tmp/qa/
+/r3rust/tmp/qa/*
+!/r3rust/tmp/qa/*.sh
+!/r3rust/tmp/qa/*.ps1
+!/r3rust/tmp/qa/*.py
+!/r3rust/tmp/qa/*.md
+!/r3rust/tmp/qa/*.c
+!/r3rust/tmp/qa/*.rs
+!/r3rust/tmp/qa/scene-*.txt
+!/r3rust/tmp/qa/stress20.txt
