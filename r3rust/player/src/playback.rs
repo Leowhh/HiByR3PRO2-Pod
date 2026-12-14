@@ -86,8 +86,13 @@ fn start(state: &Arc<SharedState>, cur: &mut Option<Arc<audio::Shared>>, source:
             true
         }
         None => {
+            // 同步打开/识别失败不会产生解码 Shared，也就没有线程去置 ended。
+            // 若这里保持 ended=false，UI 会停在 0:00，既不提示也不自动跳过。
+            // total 保持 0，由 Shell 的连续失败计数在 5 首后停止，避免无限跳。
+            state.set_error("无法打开或识别该音频".into());
+            state.set_progress(0, 0, 0);
             state.set_playing(false);
-            state.set_ended(false);
+            state.set_ended(true);
             false
         }
     }
@@ -118,10 +123,13 @@ fn worker(rx: mpsc::Receiver<Command>, state: Arc<SharedState>) {
             match cmd {
                 Command::Play { mut source, meta } => {
                     stop_current(&mut cur);
-                    state.set_media(Some(Arc::new(meta)));
+                    // 先清掉上一首的 ended/进度，最后发布新 generation。
+                    // 否则 UI 可能已经看到新 generation，却仍读到旧 ended，
+                    // 把上一首的 EOF 当成新曲结束并立即切走。
                     state.set_progress(0, 0, 0);
                     state.set_playing(true);
                     state.set_ended(false);
+                    state.set_media(Some(Arc::new(meta)));
                     hold_pos = None;
                     start(&state, &mut cur, &mut *source);
                 }
@@ -147,10 +155,11 @@ fn worker(rx: mpsc::Receiver<Command>, state: Arc<SharedState>) {
                 }
                 Command::Stop => {
                     stop_current(&mut cur);
-                    state.set_media(None);
+                    // 与 Play 相同：generation 必须最后发布。
                     state.set_progress(0, 0, 0);
                     state.set_playing(false);
                     state.set_ended(false);
+                    state.set_media(None);
                     hold_pos = None;
                 }
             }

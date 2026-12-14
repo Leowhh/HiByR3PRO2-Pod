@@ -126,3 +126,47 @@ pub fn preamp() -> i8 {
 pub(crate) fn version() -> u32 {
     VERSION.load(Ordering::Relaxed)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_preamp_cancels_boost() {
+        assert_eq!(auto_preamp([0, 0, 0, 0, 0]), 0);
+        assert_eq!(auto_preamp([6, 0, 0, 0, 0]), -6);
+        assert_eq!(auto_preamp([3, 12, 5, 0, 0]), -12, "最大只压 -12dB");
+        assert_eq!(auto_preamp([-3, -5, 0, 0, 0]), 0, "无抬升时不压");
+    }
+
+    #[test]
+    fn preamp_modes() {
+        let g = [6, 0, 0, 0, 0];
+        assert_eq!(preamp_db(0, g), -6, "档位 0 是自动");
+        assert_eq!(preamp_db(1, g), 0);
+        assert_eq!(preamp_db(3, g), -6);
+        assert_eq!(preamp_db(5, g), -12);
+        assert_eq!(preamp_db(99, [2, 0, 0, 0, 0]), -2, "非法档位回退自动");
+    }
+
+    #[test]
+    fn clamp_db_range() {
+        assert_eq!(clamp_db(-99), MIN_DB);
+        assert_eq!(clamp_db(99), MAX_DB);
+        assert_eq!(clamp_db(3), 3);
+    }
+
+    /// 播放线程靠 version 判断是否需要重算滤波器系数，任何开关/增益/预放大变化都必须递增。
+    #[test]
+    fn version_bumps_on_change() {
+        let v0 = version();
+        set_gains([1, 1, 1, 1, 1]);
+        let v1 = version();
+        assert!(v1 > v0, "改增益必须 bump version");
+        set_enabled(true);
+        assert!(version() > v1, "开关必须 bump version");
+        set_preamp(-6);
+        assert_eq!(preamp(), -6);
+        set_enabled(false);
+    }
+}

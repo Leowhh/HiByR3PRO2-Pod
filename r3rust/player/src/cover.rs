@@ -3,6 +3,7 @@
 
 use std::fs::File;
 use std::io::{Cursor, Read, Seek, SeekFrom};
+use std::sync::Mutex;
 
 pub struct Cover {
     /// ART_B² RGB565 pixels.
@@ -10,6 +11,22 @@ pub struct Cover {
     /// Accent colours sampled from the artwork (main, secondary).
     pub pal: (u16, u16),
 }
+
+/// 内嵌封面原始数据上限。设备只有 56MB 内存，超大内嵌图在解码时会瞬间
+/// 吃掉几十 MB 直接触发内核 OOM，而这种尺寸在 480 宽屏上根本看不出区别。
+const MAX_PIC_BYTES: usize = 4 * 1024 * 1024;
+
+/// 解码后像素数据上限（RGB/RGBA 展开后）。超过就放弃封面，改用生成图占位。
+const MAX_DECODE_BYTES: usize = 4 * 1024 * 1024;
+
+/// 渐进式 JPEG 的 DCT 系数缓冲上限。这类图必须先把整幅图的全部系数读进内存
+/// 才能重建，缓冲大小只取决于原尺寸、与降采样目标无关（1280² 三分量约 9.4MB）。
+/// 估算超过上限就放弃这张封面，改用生成图占位。
+const MAX_COEFF_BYTES: usize = 10 * 1024 * 1024;
+
+/// 曲库缩略图线程和播放器封面线程都会调用 `load`，两份解码缓冲叠加曾把
+/// 56MB 的设备直接打到 OOM，所以解码在这里串行化。
+static DECODE_LOCK: Mutex<()> = Mutex::new(());
 
 fn be32(b: &[u8], o: usize) -> usize {
     ((b[o] as usize) << 24) | ((b[o + 1] as usize) << 16) | ((b[o + 2] as usize) << 8) | b[o + 3] as usize
@@ -37,7 +54,7 @@ fn flac_picture(path: &str) -> Option<Vec<u8>> {
         let last = bh[0] & 0x80 != 0;
         let ty = bh[0] & 0x7f;
         let len = ((bh[1] as usize) << 16) | ((bh[2] as usize) << 8) | bh[3] as usize;
-        if ty == 6 && len > 32 {
+        if ty == 6 && len > 32 && len <= MAX_PIC_BYTES {
             let mut b = vec![0u8; len];
             f.read_exact(&mut b).ok()?;
             let ptype = be32(&b, 0);
@@ -82,7 +99,7 @@ fn id3_picture(path: &str) -> Option<Vec<u8>> {
     }
     let ver = hdr[3];
     let total = syncsafe(&hdr[6..10]);
-    if total == 0 || total > 20 * 1024 * 1024 {
+    if total == 0 || total > MAX_PIC_BYTES {
         return None;
     }
     let mut b = vec![0u8; total];
@@ -147,41 +164,110 @@ enum Img {
     Gray { w: usize, h: usize, data: Vec<u8> },
 }
 
-fn decode(data: &[u8], target: usize) -> Option<Img> {
-    if data.len() > 3 && data[0] == 0xff && data[1] == 0xd8 {
-        let mut d = jpeg_decoder::Decoder::new(Cursor::new(data));
-        d.read_info().ok()?;
-        let (w, h) = {
-            let i = d.info()?;
-            (i.width as usize, i.height as usize)
+impl Img {
+    fn dims(&self) -> (usize, usize) {
+        match self {
+            Img::Rgb { w, h, .. } | Img::Rgba { w, h, .. } | Img::Gray { w, h, .. } => (*w, *h),
+        }
+    }
+}
+
+fn decode_jpeg(data: &[u8], target: usize, dc_thumbnail: bool) -> Option<Img> {
+    decode_jpeg_ex(data, target, dc_thumbnail).map(|(img, _)| img)
+}
+
+/// 返回实际是否启用了 DC 路径；`decode_jpeg` 供生产使用，测试用本函数
+/// 验证扫描结构和尺寸闸门，而不是只凭请求参数推断。
+fn decode_jpeg_ex(data: &[u8], target: usize, dc_thumbnail: bool) -> Option<(Img, bool)> {
+    let mut d = jpeg_decoder::Decoder::new(Cursor::new(data));
+    d.set_dc_thumbnail(dc_thumbnail);
+    d.read_info().ok()?;
+    let i = d.info()?;
+    // 渐进式 JPEG 的系数缓冲在解码前就要按原尺寸整块分配（每分量
+    // ceil(w/8)×ceil(h/8)×64×2 字节），先用 `read_info` 拿到的编码方式
+    // 和尺寸估一下，超限就不进 `decode`。DC 模式的实际分配更小，但这里
+    // 保留原上限，避免异常大图在元数据/输出阶段消耗过多内存。
+    if i.coding_process == jpeg_decoder::CodingProcess::DctProgressive {
+        let comps = match i.pixel_format {
+            jpeg_decoder::PixelFormat::L8 | jpeg_decoder::PixelFormat::L16 => 1,
+            jpeg_decoder::PixelFormat::CMYK32 => 4,
+            _ => 3,
         };
-        // 内嵌封面常见一两千像素，单核软解全尺寸要好几百毫秒。
-        // 让解码器做 DCT 降采样，只要缩到目标尺寸附近就够了。
-        if w.max(h) > 2 * target {
-            let s = (target * 2).max(16) as u16;
-            d.scale(s, s);
+        let bw = (i.width as usize + 7) / 8;
+        let bh = (i.height as usize + 7) / 8;
+        let coeff_bytes = bw
+            .checked_mul(bh)
+            .and_then(|n| n.checked_mul(64))
+            .and_then(|n| n.checked_mul(2))
+            .and_then(|n| n.checked_mul(comps));
+        if coeff_bytes.map(|n| n > MAX_COEFF_BYTES).unwrap_or(true) {
+            return None;
         }
-        let pixels = d.decode().ok()?;
-        let info = d.info()?;
-        let (w, h) = (info.width as usize, info.height as usize);
-        match info.pixel_format {
-            jpeg_decoder::PixelFormat::RGB24 => Some(Img::Rgb { w, h, data: pixels }),
-            jpeg_decoder::PixelFormat::L8 => Some(Img::Gray { w, h, data: pixels }),
-            _ => None,
+    }
+    let (w, h) = (i.width as usize, i.height as usize);
+    // 内嵌封面常见一两千像素，单核软解全尺寸要好几百毫秒。让解码器做
+    // DCT 降采样：它在 1/8、1/4、1/2、1 里选第一个不小于请求尺寸的档位，
+    // 所以请求值就填 target 本身——若多留一倍余量，1280 的图会因 1/2 档
+    // 只有 640 < 672 而跳回全尺寸，多出近 10MB 分量平面和输出缓冲。
+    if w.max(h) > 2 * target {
+        let s = target.max(16) as u16;
+        let _ = d.scale(s, s);
+    }
+    // 未显式 scale 时 dct_scale=8；必须再次确认是 1/8 档。
+    // 尚未解析 SOS，此时关闭请求即可继续普通完整解码，无需重建解码器。
+    if dc_thumbnail && d.idct_scale() != Some(1) {
+        d.set_dc_thumbnail(false);
+    }
+    let pixels = d.decode().ok()?;
+    if pixels.len() > MAX_DECODE_BYTES {
+        return None;
+    }
+    let info = d.info()?;
+    let (w, h) = (info.width as usize, info.height as usize);
+    let used_dc = d.is_dc_thumbnail();
+    match info.pixel_format {
+        jpeg_decoder::PixelFormat::RGB24 => Some((Img::Rgb { w, h, data: pixels }, used_dc)),
+        jpeg_decoder::PixelFormat::L8 => Some((Img::Gray { w, h, data: pixels }, used_dc)),
+        _ => None,
+    }
+}
+
+fn decode(data: &[u8], target: usize) -> Option<Img> {
+    decode_with_status(data, target).map(|(img, _)| img)
+}
+
+fn decode_with_status(data: &[u8], target: usize) -> Option<(Img, bool)> {
+    if data.len() > 3 && data[0] == 0xff && data[1] == 0xd8 {
+        // 只有曲库小图值得尝试 DC 路径：实际是否可用由解码器在 scale 后
+        // 按 dct_scale==1 和扫描结构决定。播放页 336px 始终完整解码。
+        let dc_enabled = target <= 150
+            && std::env::var_os("R3_JPEG_DC").map(|v| v != "0").unwrap_or(true);
+        if dc_enabled {
+            if let Some((img, used)) = decode_jpeg_ex(data, target, true) {
+                return Some((img, used));
+            }
         }
+        decode_jpeg_ex(data, target, false).map(|(img, _)| (img, false))
     } else if data.len() > 8 && &data[0..8] == b"\x89PNG\r\n\x1a\n" {
         let mut dec = png::Decoder::new(Cursor::new(data));
         dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
         let mut reader = dec.read_info().ok()?;
-        let mut buf = vec![0u8; reader.output_buffer_size()];
+        // PNG 解码器不支持像 JPEG 那样按比例降采样，只能整图解码。
+        // 所以先按尺寸估算内存，超限就直接放弃，交给生成图占位。
+        let out_size = reader.output_buffer_size();
+        if out_size > MAX_DECODE_BYTES {
+            return None;
+        }
+        let mut buf = vec![0u8; out_size];
         let info = reader.next_frame(&mut buf).ok()?;
         let w = info.width as usize;
         let h = info.height as usize;
-        let bytes = buf[..info.buffer_size()].to_vec();
+        // 直接复用解码缓冲，避免再复制一份同样大的像素数据。
+        buf.truncate(info.buffer_size());
         match info.color_type {
-            png::ColorType::Rgb => Some(Img::Rgb { w, h, data: bytes }),
-            png::ColorType::Rgba => Some(Img::Rgba { w, h, data: bytes }),
-            png::ColorType::Grayscale => Some(Img::Gray { w, h, data: bytes }),
+            png::ColorType::Rgb => Some((Img::Rgb { w, h, data: buf }, false)),
+            png::ColorType::Rgba => Some((Img::Rgba { w, h, data: buf }, false)),
+            png::ColorType::Grayscale => Some((Img::Gray { w, h, data: buf }, false)),
             _ => None,
         }
     } else {
@@ -276,14 +362,244 @@ fn to_square(img: &Img, d: usize) -> (Vec<u16>, (u16, u16)) {
     (px, (main, pack565(lr, lg, lb)))
 }
 
+/// 同一专辑的连续曲目通常内嵌完全相同的封面。只保留最近一张原始图片和
+/// 对应尺寸的结果；只有字节完全一致才复用，不能按目录或文件大小推断。
+/// 原图超过 512KB 时不缓存，避免为了省瞬时峰值而长期占用大块内存。
+struct LastDecoded {
+    bytes: Vec<u8>,
+    size: usize,
+    px: Vec<u16>,
+    pal: (u16, u16),
+}
+
+static LAST_DECODED: Mutex<Option<LastDecoded>> = Mutex::new(None);
+const LAST_DECODED_MAX_PICTURE: usize = 512 * 1024;
+
 /// Load the cover for `path`; `size` is the square output edge.
 pub fn load(path: &str, size: usize) -> Option<Cover> {
+    let _decode_guard = DECODE_LOCK.lock().unwrap();
+    let memprof = std::env::var_os("R3_MEMPROF").is_some();
+    let started = std::time::Instant::now();
     let data = if path.to_ascii_lowercase().ends_with(".flac") {
         flac_picture(path)?
     } else {
         id3_picture(path)?
     };
-    let img = decode(&data, size)?;
+    if memprof {
+        eprintln!(
+            "covermem begin size={size} picture={} jpeg={} path={path}",
+            data.len(),
+            data.starts_with(&[0xff, 0xd8]),
+        );
+    }
+    {
+        let mut last = LAST_DECODED.lock().unwrap();
+        if let Some(hit) = last.as_ref().filter(|c| c.size == size && c.bytes == data) {
+            if std::env::var_os("R3_COVER_STATS").is_some() || memprof {
+                eprintln!("cover cache=hit size={size} picture_bytes={} path={path}", data.len());
+            }
+            return Some(Cover { px: hit.px.clone(), pal: hit.pal });
+        }
+        *last = None;
+    }
+    let (img, used_dc) = decode_with_status(&data, size)?;
+    let (decoded_w, decoded_h) = img.dims();
+    let decoded_bytes = decoded_w * decoded_h * 4;
     let (px, pal) = to_square(&img, size);
+    if memprof {
+        eprintln!(
+            "covermem end size={size} decoded={decoded_bytes} out={} dc={used_dc} elapsed_ms={} path={path}",
+            px.len() * 2,
+            started.elapsed().as_millis(),
+        );
+    }
+    if data.len() <= LAST_DECODED_MAX_PICTURE {
+        let mut last = LAST_DECODED.lock().unwrap();
+        *last = Some(LastDecoded { bytes: data, size, px: px.clone(), pal });
+    }
     Some(Cover { px, pal })
+}
+
+#[cfg(test)]
+mod tests {
+    // QA harness 通过 `#[path]` 直接包含本文件；正式 `r3player` 是单一
+    // bin target，避免同名 lib/bin 的原生库链接元数据互相影响。
+    use super::*;
+    use std::path::PathBuf;
+
+    fn assert_same_image(actual: Img, expected: Img, sample: &str, target: usize) {
+        let (aw, ah) = actual.dims();
+        let (ew, eh) = expected.dims();
+        assert_eq!((aw, ah), (ew, eh), "{sample} target={target} 尺寸不同");
+        let (aformat, adata) = match actual {
+            Img::Rgb { data, .. } => ("rgb", data),
+            Img::Rgba { data, .. } => ("rgba", data),
+            Img::Gray { data, .. } => ("gray", data),
+        };
+        let (eformat, edata) = match expected {
+            Img::Rgb { data, .. } => ("rgb", data),
+            Img::Rgba { data, .. } => ("rgba", data),
+            Img::Gray { data, .. } => ("gray", data),
+        };
+        assert_eq!(aformat, eformat, "{sample} target={target} 像素格式不同");
+        assert_eq!(adata, edata, "{sample} target={target} 像素不同");
+    }
+
+    #[test]
+    fn deterministic_mutation_smoke() {
+        if std::env::var_os("R3_COVER_FUZZ").is_none() {
+            eprintln!("跳过：设置 R3_COVER_FUZZ=1 启用确定性变异");
+            return;
+        }
+        let Ok(dir) = std::env::var("R3_COVER_TEST_SAMPLES") else {
+            panic!("R3_COVER_FUZZ 需要 R3_COVER_TEST_SAMPLES");
+        };
+        let root = PathBuf::from(dir);
+        let mut sources: Vec<_> = std::fs::read_dir(root)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n.starts_with("dc-on-") && n.ends_with(".jpg"))
+                    .unwrap_or(false)
+            })
+            .collect();
+        sources.sort();
+        assert!(!sources.is_empty());
+
+        let mut state = 0x5233_DC4A_1962u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut cases = 0usize;
+        for path in sources {
+            let original = std::fs::read(&path).unwrap();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            for case in 0..96 {
+                let mut bytes = original.clone();
+                let mutations = 1 + (next() % 3) as usize;
+                for _ in 0..mutations {
+                    if bytes.len() > 4 {
+                        let at = 2 + (next() as usize % (bytes.len() - 2));
+                        bytes[at] ^= (next() & 0xff) as u8;
+                    }
+                }
+                if case % 5 == 0 && bytes.len() > 8 {
+                    bytes.truncate(2 + next() as usize % (bytes.len() - 2));
+                }
+                for target in [60usize, 150] {
+                    let dc = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        decode_jpeg_ex(&bytes, target, true)
+                    }));
+                    let full = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        decode_jpeg(&bytes, target, false)
+                    }));
+                    let dc = dc.unwrap_or_else(|_| {
+                        panic!("{name} 变异 {case} target={target} DC 路径 panic")
+                    });
+                    let full = full.unwrap_or_else(|_| {
+                        panic!("{name} 变异 {case} target={target} 完整路径 panic")
+                    });
+                    if let (Some((actual, _)), Some(expected)) = (dc, full) {
+                        assert_same_image(actual, expected, &name, target);
+                    }
+                    cases += 1;
+                }
+            }
+        }
+        eprintln!("确定性变异 smoke：{cases} 次解码未 panic");
+    }
+
+    #[test]
+    fn qa_samples_match_full_decode_and_size_gates() {
+        // 真实样本由 QA 脚本从设备封面提取，不随源码提交。
+        let Ok(dir) = std::env::var("R3_COVER_TEST_SAMPLES") else {
+            eprintln!("跳过：未设置 R3_COVER_TEST_SAMPLES");
+            return;
+        };
+        let root = PathBuf::from(dir);
+        let mut files: Vec<_> = std::fs::read_dir(&root)
+            .unwrap_or_else(|e| panic!("读取 {} 失败: {e}", root.display()))
+            .filter_map(|entry| entry.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("jpg"))
+                    .unwrap_or(false)
+            })
+            .collect();
+        files.sort();
+        assert!(!files.is_empty(), "QA 样本目录没有 JPEG");
+
+        let mut compared = 0usize;
+        let mut dc_eligible = 0usize;
+        for path in files {
+            let bytes = std::fs::read(&path).unwrap();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            for target in [60usize, 130, 150, 336] {
+                let expected = decode_jpeg(&bytes, target, false);
+                let actual = decode(&bytes, target);
+                let corrupted = name.starts_with("bad-");
+                match expected {
+                    Some(expected) => {
+                        let actual = actual.unwrap_or_else(|| {
+                            panic!("{name} target={target} 完整解码成功但生产路径失败")
+                        });
+                        assert_same_image(actual, expected, &name, target);
+                        compared += 1;
+                    }
+                    None if !corrupted => {
+                        assert!(
+                            actual.is_none(),
+                            "{name} target={target} 有效样本完整解码失败但生产路径成功"
+                        );
+                    }
+                    None => {
+                        // 损坏若只影响 AC，完整解码会失败，而 DC 缩略图可以
+                        // 合法地忽略这部分数据；这里只要求不 panic。若两者
+                        // 都成功，仍必须逐像素一致。
+                        if let Some(actual) = actual {
+                            if let Some(expected) = decode_jpeg(&bytes, target, false) {
+                                assert_same_image(actual, expected, &name, target);
+                            }
+                        }
+                    }
+                }
+
+                if !corrupted && std::env::var_os("R3_COVER_TEST_VERBOSE").is_some() {
+                    let mut probe = jpeg_decoder::Decoder::new(Cursor::new(&bytes));
+                    probe.set_dc_thumbnail(true);
+                    if probe.read_info().is_ok() {
+                        let w = probe.info().map(|i| i.width).unwrap_or(0);
+                        let h = probe.info().map(|i| i.height).unwrap_or(0);
+                        if w.max(h) as usize > 2 * target {
+                            let _ = probe.scale(target.max(16) as u16, target.max(16) as u16);
+                        }
+                        eprintln!("尺寸 {name} target={target} scale={:?}", probe.idct_scale());
+                    }
+                }
+
+                if !corrupted && name.starts_with("dc-on-") {
+                    let (_, used_dc) = decode_jpeg_ex(&bytes, target, true)
+                        .unwrap_or_else(|| panic!("{name} target={target} DC 探针解码失败"));
+                    if target <= 150 {
+                        assert!(used_dc, "{name} target={target} 应实际启用 DC");
+                        if std::env::var_os("R3_COVER_TEST_VERBOSE").is_some() {
+                            eprintln!("DC 启用 {name} target={target}");
+                        }
+                        dc_eligible += 1;
+                    } else {
+                        assert!(!used_dc, "{name} target={target} 不得启用 DC");
+                    }
+                }
+            }
+        }
+        eprintln!("真实封面比较 {compared} 组，DC 可用目标 {dc_eligible} 组");
+        assert!(compared > 0, "没有任何可比较的成功解码");
+    }
+
 }

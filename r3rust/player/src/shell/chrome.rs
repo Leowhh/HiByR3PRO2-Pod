@@ -133,6 +133,7 @@ impl Shell {
     // ---- status bar ------------------------------------------------------
 
     pub(crate) fn draw_status_bar(&mut self, c: &mut Canvas, font: &mut Text) {
+        let status_t0 = std::env::var_os("R3_UX_STAGE").is_some().then(std::time::Instant::now);
         let t = self.th;
         c.tint_v(0, 64, t.bg, 200, 0);
         font.draw(c, MARGIN, 30, &self.device.time, 22.0, t.text2, 235);
@@ -164,6 +165,12 @@ impl Shell {
         }
         if self.device.wifi_up {
             icon(c, Icon::Wifi, x - 13, 21, 28, t.text2);
+        }
+        if let Some(t0) = status_t0 {
+            let us = t0.elapsed().as_micros();
+            if us > 1500 {
+                eprintln!("uxstage status_bar_us={us}");
+            }
         }
     }
 
@@ -243,7 +250,7 @@ impl Shell {
         };
         let big = match embedded {
             Some((px, _pal)) => px,
-            None => gen_art(key, ART_B, ART_B, palette_for(key)),
+            None => gen_art(art_style(key), ART_B, ART_B),
         };
         self.art = Some(Art { key: key.to_string(), big });
     }
@@ -256,7 +263,7 @@ impl Shell {
                     return *pal;
                 }
             }
-            palette_for(&a.key)
+            palette_for_style(art_style(&a.key))
         } else {
             (rgb(139, 92, 246), rgb(255, 184, 107))
         }
@@ -441,8 +448,16 @@ fn mix32(mut h: u32) -> u32 {
     h
 }
 
-fn palette_for(key: &str) -> (u16, u16) {
-    let h = mix32(fnv(key));
+fn art_style_hash(key: &str) -> u32 {
+    mix32(fnv(key))
+}
+
+pub fn art_style(key: &str) -> usize {
+    let h = art_style_hash(key);
+    (h % 3 * 6 + h % 6) as usize
+}
+
+fn palette_for_style(style: usize) -> (u16, u16) {
     const PAL: [(u16, u16); 6] = [
         (rgb(255, 190, 120), rgb(62, 40, 118)),
         (rgb(110, 231, 216), rgb(26, 58, 118)),
@@ -451,14 +466,14 @@ fn palette_for(key: &str) -> (u16, u16) {
         (rgb(120, 200, 255), rgb(20, 80, 92)),
         (rgb(200, 160, 255), rgb(118, 48, 40)),
     ];
-    PAL[(h % 6) as usize]
+    PAL[style % 6]
 }
 
-fn gen_art(key: &str, w: i32, h: i32, pal: (u16, u16)) -> Vec<u16> {
+pub fn gen_art(style: usize, w: i32, h: i32) -> Vec<u16> {
     let n = w.max(h);
     let mut out = vec![0u16; (w * h) as usize];
-    let hsh = mix32(fnv(key));
-    let (vivid, deep) = pal;
+    let (vivid, deep) = palette_for_style(style);
+    let variant = style / 6;
     let mid = mix(deep, vivid, 120);
     let end = shade(deep, 80);
     const DITHER: [[i32; 2]; 2] = [[0, 2], [3, 1]];
@@ -473,7 +488,7 @@ fn gen_art(key: &str, w: i32, h: i32, pal: (u16, u16)) -> Vec<u16> {
     {
         let mut cv = Canvas::new(&mut out, w as usize, w, h);
         let light = mix(0xffff, vivid, 90);
-        match hsh % 3 {
+        match variant {
             0 => {
                 cv.circle_aa(n * 3 / 4, n * 2 / 5, n * 2 / 5, shade(vivid, 210));
                 cv.circle_aa(n / 3, n * 3 / 5, n / 5, shade(deep, 180));

@@ -15,6 +15,11 @@ pub trait App {
     /// Stable identity used by the host for the back stack and snapshots.
     fn id(&self) -> Route;
 
+    /// 仅 QA 诊断向下读取聚合计时；业务状态不依赖具体 APP 类型。
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        None
+    }
+
     /// Where this page lives on the home screen: the rect it expands from
     /// on launch and shrinks into when dismissed with an edge gesture.
     /// Apps that are not on the home grid use the last grid slot.
@@ -115,6 +120,16 @@ pub trait App {
         false
     }
 
+    /// 是否有后台资源需要主循环定期接收，但尚未产生可见变化。
+    fn assets_pending(&self) -> bool {
+        false
+    }
+
+    /// 非阻塞接收后台资源；返回 true 表示需要重绘一次。
+    fn poll_assets(&mut self) -> bool {
+        false
+    }
+
     /// Status-bar tap. Return true to consume it; returning false makes the
     /// host leave the app and go home.
     fn status_tap(&mut self, host: &mut Shell, now: u64) -> bool {
@@ -154,5 +169,10 @@ pub trait App {
     /// Preview hook：直接进入搜索历史视图。
     fn debug_history(&mut self, hist: Vec<String>) {
         let _ = hist;
+    }
+
+    /// QA 资源账目：返回 APP 自有的可估算像素/缓存字节，不触发绘制或加载。
+    fn debug_mem_bytes(&self) -> usize {
+        0
     }
 }

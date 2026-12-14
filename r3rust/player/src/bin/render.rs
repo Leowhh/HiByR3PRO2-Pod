@@ -39,6 +39,25 @@ fn main() {
     let mut font = Text::load_from(&font_path).expect("load font");
     let mut buf = vec![0u16; (W * H) as usize];
 
+    // 字体回退链检视：主字体缺的字（韩文、泰文、部分符号）落到固件自带字库。
+    {
+        let th = theme::Theme::dark();
+        let mut cv = Canvas::new(&mut buf, W as usize, W, H);
+        cv.fill(th.bg);
+        let lines: [(&str, f32); 4] = [
+            ("中文 日本語 English 123", 24.0),
+            ("韩文 한글 강남대로 크로스", 24.0),
+            ("泰文 ภาษาไทย สวัสดีครับ", 24.0),
+            ("符号 ♪♫★☆♥ ▶ ⏸ ← →", 24.0),
+        ];
+        for (n, (s, px)) in lines.iter().enumerate() {
+            font.draw(&mut cv, 24, 80 + n as i32 * 48, s, *px, th.text, 255);
+        }
+        let path = format!("{}/fonts_fallback.ppm", out);
+        write_ppm(&path, &buf);
+        println!("wrote {}", path);
+    }
+
     let scenes: Vec<(&str, Box<dyn Fn(&mut Shell)>)> = vec![
         ("home", Box::new(|s| { s.preview_page(0); s.preview_route(Route::Home); })),
         ("home_devices", Box::new(|s| { s.preview_route(Route::Home); s.preview_page(1); })),
@@ -86,7 +105,8 @@ fn main() {
             ]);
         })),
         ("library_empty", Box::new(|s| {
-            s.tracks.clear();
+            s.tracks = std::sync::Arc::new(Vec::new());
+            s.tracks_revision = s.tracks_revision.wrapping_add(1);
             s.playback.media = None;
             s.device.card_ok = false;
             s.preview_route(Route::Library);
@@ -201,7 +221,7 @@ fn main() {
 fn fixture() -> Shell {
     let mut sh = Shell::new();
     sh.lock = 0;
-    sh.tracks = vec![
+    sh.tracks = std::sync::Arc::new(vec![
         Track::from_path("/data/mnt/sd_0/MUSIC/邓紫棋/2009-18/G.E.M.邓紫棋 - A.I.N.Y..flac"),
         Track::from_path("/data/mnt/sd_0/MUSIC/李宇春.-.皇后与梦想/CDImage.flac"),
         Track::from_path("/data/mnt/sd_0/MUSIC/2020-2021/AiSS_初号机 - Ceremony.flac"),
@@ -212,7 +232,8 @@ fn fixture() -> Shell {
         Track::from_path("/data/mnt/sd_0/MUSIC/Arealy仁辰 - Until the Light(微光).flac"),
         Track::from_path("/data/mnt/sd_0/MUSIC/BEAUZ,I.C.E.,Cydney - Slow Mo.flac"),
         Track::from_path("/data/mnt/sd_0/MUSIC/2021-2022/Some Artist - Another Song.flac"),
-    ];
+    ]);
+    sh.tracks_revision = 1;
     sh.preview_playback(2, 44100 * 83, 44100 * 231, 44100);
     sh.sel = 2;
     sh.vol = 62;

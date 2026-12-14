@@ -59,7 +59,7 @@ const POW_KNOB: i32 = 64;
 const POW_Y: i32 = 320;
 const HOME_PILL_Y: i32 = H - 10;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Track {
     pub path: String,
     pub title: String,
@@ -431,6 +431,8 @@ pub struct Shell {
     persist_path: Option<String>,
     /// 恢复态：UI 上有曲目信息，但解码器还没真正加载。
     restored: bool,
+    /// 本次运行已经起点播/切歌。启动扫描完成时不得再用旧 state 接管播放。
+    session_started: bool,
     /// 恢复的断点秒数，用户点播放后从这里继续。
     resume_sec: u32,
     /// 加载完成后要补的一次 seek（曲目刚加载时 total 还是 0，不能立刻 seek）。
@@ -439,7 +441,11 @@ pub struct Shell {
     last_key: (usize, bool, u8, bool, i32, u8),
     last_write: std::time::Instant,
     pub device: Device,
-    pub tracks: Vec<Track>,
+    /// 不可变曲目快照。曲库发布时整体替换，后台搜索可安全持有同一 Arc，
+    /// 不需要在 UI 线程复制 5000 条路径和标题。
+    pub tracks: Arc<Vec<Track>>,
+    /// 每次 `set_tracks` 发布递增；用于丢弃旧曲库上的搜索结果。
+    pub tracks_revision: u64,
     pub scanning: bool,
     pub th: Theme,
     now: u64,
@@ -465,6 +471,9 @@ pub struct Shell {
     gx: i32,
     gy: i32,
     gt: u64,
+    /// 最近约 100ms 的真实输入样本（event-time ms, x, y），仅新手势路径使用。
+    touch_velocity: crate::motion::TouchVelocity,
+    gesture_window: bool,
     hud: Option<(HudKind, u64)>,
     art: Option<Art>,
     /// 当前曲目的内嵌封面（路径 key、ART_B² 像素、主色）。
@@ -485,10 +494,17 @@ pub struct Shell {
     /// 用户实际看到的上一个画面（按 APP 存），再次打开时显示离开时的
     /// 那一帧（类似 iOS 的冻结画面）。
     last_frames: Vec<(Route, Vec<u16>)>,
+    pub(crate) diag_capture_us: u64,
+    pub(crate) diag_capture_count: u32,
     last_input: u64,
     snap: Option<Vec<u16>>,
     snap_route: Option<Route>,
     snap_cache: Vec<(Route, Vec<u16>)>,
+    /// 压力回收节流：避免后台预热与封面解码反复创建/释放同一份快照。
+    last_mem_trim: Option<std::time::Instant>,
+    /// /proc/meminfo 最多每秒读取一次，避免空闲主循环反复打开文件。
+    next_mem_check: Option<std::time::Instant>,
+    mem_available_kb: Option<u64>,
     actions: Vec<Action>,
     /// APP 注册表，见 `Shell::build_apps`。
     apps: Vec<Option<Box<dyn App>>>,
@@ -520,6 +536,29 @@ impl Shell {
 
     /// 把一个 APP 从注册表里暂时取出交给 `f`，避免 `&mut app` 与
     /// `&mut self` 借用冲突；`f` 结束后原样放回。
+    pub(crate) fn diag_capture(&self) -> (u64, u32) {
+        (self.diag_capture_us, self.diag_capture_count)
+    }
+
+    pub(crate) fn diag_library_draw(
+        &self,
+    ) -> Option<(u64, u64, u64, u64, u32, u32, u32, u64, u64)> {
+        let i = self.slot(Route::Library)?;
+        let app = self.apps[i].as_ref()?;
+        let lib = app.as_any()?.downcast_ref::<LibraryApp>()?;
+        Some((
+            lib.diag_sync_us,
+            lib.diag_poll_art_us,
+            lib.diag_chrome_us,
+            lib.diag_list_us,
+            lib.diag_rows_written,
+            lib.diag_rows_hit,
+            lib.diag_index_us as u32,
+            lib.diag_art_us,
+            lib.diag_text_us,
+        ))
+    }
+
     fn with_app<R>(
         &mut self,
         route: Route,
@@ -572,12 +611,14 @@ impl Shell {
             fail_streak: 0,
             persist_path: None,
             restored: false,
+            session_started: false,
             resume_sec: 0,
             pending_seek: None,
             last_key: (usize::MAX, false, 0, false, -1, 0),
             last_write: std::time::Instant::now(),
             device: Device::default(),
-            tracks: Vec::new(),
+            tracks: Arc::new(Vec::new()),
+            tracks_revision: 0,
             scanning: false,
             th: Theme::dark(),
             now: 0,
@@ -603,6 +644,9 @@ impl Shell {
             gx: 0,
             gy: 0,
             gt: 0,
+            touch_velocity: crate::motion::TouchVelocity::new(),
+            gesture_window: std::env::var_os("R3_UX_LEGACY").map(|v| v != "1").unwrap_or(true)
+                && std::env::var_os("R3_UX_GESTURE").map(|v| v != "0").unwrap_or(true),
             hud: None,
             art: None,
             cover: None,
@@ -610,10 +654,15 @@ impl Shell {
             home_snap: None,
             home_dim_snap: None,
             last_frames: Vec::new(),
+            diag_capture_us: 0,
+            diag_capture_count: 0,
             last_input: 0,
             snap: None,
             snap_route: None,
             snap_cache: Vec::new(),
+            last_mem_trim: None,
+            next_mem_check: None,
+            mem_available_kb: None,
             actions: Vec::new(),
             apps: Shell::build_apps(),
         }
@@ -626,6 +675,9 @@ impl Shell {
     /// 归档即将显示的那一帧。之后的打开/关闭转场复用它，缩放的那一页
     /// 就是用户最后看到的画面，而不是过期的启动快照。
     pub fn capture_last_frame(&mut self, buf: &[u16]) {
+        if std::env::var_os("R3_UX_CAPTURE").is_some_and(|v| v == "0") {
+            return;
+        }
         if self.surface.is_some()
             || self.sheet_p > 0
             || (self.modal_p > 0 && self.modal_p < 1024)
@@ -638,10 +690,13 @@ impl Shell {
         if buf.len() < (W * H) as usize {
             return;
         }
+        let t = std::time::Instant::now();
         let route = self.route;
         let n = (W * H) as usize;
+        self.diag_capture_count = self.diag_capture_count.wrapping_add(1);
         if let Some((_, dst)) = self.last_frames.iter_mut().find(|(r, _)| *r == route) {
             dst[..n].copy_from_slice(&buf[..n]);
+            self.diag_capture_us = t.elapsed().as_micros() as u64;
             return;
         }
         // 两条足够（当前 APP + 上一个）；设备只有 56MB，每条 675KB。
@@ -649,6 +704,7 @@ impl Shell {
             self.last_frames.remove(0);
         }
         self.last_frames.push((route, buf[..n].to_vec()));
+        self.diag_capture_us = t.elapsed().as_micros() as u64;
     }
 
     fn last_frame_for(&self, route: Route) -> Option<&Vec<u16>> {
@@ -656,6 +712,80 @@ impl Shell {
             .iter()
             .find(|(r, _)| *r == route)
             .map(|(_, b)| b)
+    }
+
+    fn mem_available_kb() -> Option<u64> {
+        let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+        let line = text.lines().find(|l| l.starts_with("MemAvailable:"))?;
+        line.split_whitespace().nth(1)?.parse().ok()
+    }
+
+    /// 系统内存吃紧时回收可重建的路由冻结帧和非活跃快照。
+    /// 默认开启；R3_MEM_TRIM=0 仅供 A/B 回归关闭。
+    /// 当前 APP 状态、home_snap、播放队列和封面均保留，转场期间不清理。
+    pub fn maybe_trim_memory(&mut self, _now: u64) {
+        if std::env::var_os("R3_MEM_TRIM").map(|v| v == "0").unwrap_or(false) {
+            return;
+        }
+        if self.page_anim.is_some()
+            || self.modal_anim.is_some()
+            || self.sheet_anim.is_some()
+            || self.surface.is_some()
+            || self.sheet_p > 0
+            || self.modal_p > 0
+            || self.lock > 0
+            || self.input.active()
+        {
+            return;
+        }
+        if self.last_mem_trim.map(|t| t.elapsed().as_secs() < 5).unwrap_or(false) {
+            return;
+        }
+        let now = std::time::Instant::now();
+        if self.next_mem_check.map(|t| now >= t).unwrap_or(true) {
+            self.mem_available_kb = Self::mem_available_kb();
+            self.next_mem_check = Some(now + std::time::Duration::from_secs(1));
+        }
+        if self.mem_available_kb.map_or(true, |kb| kb >= 9 * 1024) {
+            return;
+        }
+        let released = self.snap_cache.iter().map(|(_, b)| b.len() * 2).sum::<usize>()
+            + self.home_dim_snap.as_ref().map_or(0, |b| b.len() * 2)
+            + self.last_frames.iter().map(|(_, b)| b.len() * 2).sum::<usize>()
+            + self.snap.as_ref().map_or(0, |b| b.len() * 2);
+        self.snap_cache.clear();
+        self.home_dim_snap = None;
+        // last_frames/snap 只用于再次进入 APP 的冻结画面，丢掉后可走实时绘制。
+        // home_snap 保留：它是桌面转场背景，重建会带来明显长帧。
+        self.last_frames.clear();
+        self.snap = None;
+        self.snap_route = None;
+        self.last_mem_trim = Some(now);
+        if std::env::var_os("R3_MEMTRIM_LOG").is_some() {
+            eprintln!("memtrim released_estimate={released} route={:?}", self.route);
+        }
+    }
+
+    /// QA 低频资源账目，仅在 R3_MEMPROF 开启时由主循环调用。
+    pub fn debug_mem_line(&self, now: u64) -> String {
+        let pixels = |v: &Option<Vec<u16>>| v.as_ref().map_or(0, |b| b.len() * 2);
+        let home = pixels(&self.home_snap);
+        let dim = pixels(&self.home_dim_snap);
+        let last = self.last_frames.iter().map(|(_, b)| b.len() * 2).sum::<usize>();
+        let snap = pixels(&self.snap);
+        let snap_cache = self.snap_cache.iter().map(|(_, b)| b.len() * 2).sum::<usize>();
+        let cover = self.cover.as_ref().map_or(0, |(_, px, _)| px.len() * 2);
+        let art = self.art.as_ref().map_or(0, |a| a.big.len() * 2);
+        let mut app_bytes = 0usize;
+        for app in self.apps.iter().flatten() {
+            app_bytes += app.debug_mem_bytes();
+        }
+        format!(
+            "memprof t={now} route={:?} home={home} dim={dim} last={}@{last} snap={snap} snapcache={}@{snap_cache} cover={cover} art={art} app={app_bytes}",
+            self.route,
+            self.last_frames.len(),
+            self.snap_cache.len(),
+        )
     }
 
     /// 强制显示某个屏幕（预览/调试用，无动画）。
@@ -886,7 +1016,8 @@ impl Shell {
         {
             self.queue.clear();
         }
-        self.tracks = tracks;
+        self.tracks = Arc::new(tracks);
+        self.tracks_revision = self.tracks_revision.wrapping_add(1);
         // 让各 APP 修正自己的状态（例如音乐库把滚动位置钳回列表范围）。
         self.each_app(|app, host| app.on_tracks_changed(host));
         self.snap = None;
@@ -1001,19 +1132,48 @@ impl Shell {
         self.persist_write();
     }
 
-    /// 曲库就绪后恢复上次的队列、曲目、模式与音量（只执行一次）。
+    /// 启动时先恢复不依赖曲库下标 的偏好；队列与断点等扫描完成后再恢复。
+    /// 这些字段只在启动阶段写入，避免扫描完成时覆盖用户已经进行的操作。
+    pub fn apply_saved_prefs(&mut self, text: &str) {
+        for line in text.lines() {
+            let Some((k, v)) = line.split_once('=') else {
+                continue;
+            };
+            match k {
+                "shuffle" => self.shuffle = v == "1",
+                "repeat" => {
+                    self.repeat = match v.parse().unwrap_or(0u8) {
+                        1 => Repeat::All,
+                        2 => Repeat::One,
+                        _ => Repeat::Off,
+                    }
+                }
+                "vol" => {
+                    if let Ok(v) = v.parse::<i32>() {
+                        self.vol = v.clamp(0, 100);
+                    }
+                }
+                "sort" => {
+                    if let Ok(v) = v.parse::<u8>() {
+                        self.lib_sort = v.min(3);
+                    }
+                }
+                "sh" => self.search_hist.push(v.to_string()),
+                _ => {}
+            }
+        }
+    }
+
+    /// 曲库就绪后恢复上次的队列、曲目与断点（只执行一次）。
+    /// `session_started` 表示用户已在扫描完成前点歌或切模式；此时旧快照
+    /// 不能再接管当前播放，否则会把进度/曲目重置，并重新进入未加载的恢复态。
     pub fn apply_saved(&mut self, text: &str) {
-        if self.restored || self.tracks.is_empty() {
+        if self.restored || self.session_started || self.tracks.is_empty() {
             return;
         }
         let mut cur: Option<usize> = None;
         let mut sel: Option<usize> = None;
         let mut pos = 0u32;
-        let mut shuffle = false;
-        let mut repeat = 0u8;
-        let mut vol: Option<i32> = None;
-        let mut sort: Option<u8> = None;
-        let mut hist: Vec<String> = Vec::new();
         let mut queue_all = false;
         let mut paths: Vec<String> = Vec::new();
         let mut idxs: Option<Vec<usize>> = None;
@@ -1025,11 +1185,6 @@ impl Shell {
                 "cur" => cur = v.parse().ok(),
                 "sel" => sel = v.parse().ok(),
                 "pos" => pos = v.parse().unwrap_or(0),
-                "shuffle" => shuffle = v == "1",
-                "repeat" => repeat = v.parse().unwrap_or(0),
-                "vol" => vol = v.parse().ok(),
-                "sort" => sort = v.parse().ok(),
-                "sh" => hist.push(v.to_string()),
                 "queue_all" => queue_all = v == "1",
                 "q" => paths.push(v.to_string()),
                 "qidx" => {
@@ -1078,19 +1233,6 @@ impl Shell {
         } else if let Some(i) = sel.filter(|i| *i < self.tracks.len()) {
             self.sel = i;
         }
-        self.shuffle = shuffle;
-        self.repeat = match repeat {
-            1 => Repeat::All,
-            2 => Repeat::One,
-            _ => Repeat::Off,
-        };
-        if let Some(v) = vol {
-            self.vol = v.clamp(0, 100);
-        }
-        if let Some(v) = sort {
-            self.lib_sort = v.min(3);
-        }
-        self.search_hist = hist;
         self.last_key = (usize::MAX, false, 0, false, -1, 0);
     }
 
@@ -1153,6 +1295,20 @@ impl Shell {
 
     pub fn needs_frame(&self, now: u64) -> bool {
         self.animating(now)
+    }
+
+    pub fn assets_pending(&self) -> bool {
+        self.apps
+            .iter()
+            .flatten()
+            .any(|app| app.assets_pending())
+    }
+
+    /// 非阻塞接收当前页面的后台资源；返回是否需要一次重绘。
+    pub fn poll_assets(&mut self) -> bool {
+        let route = self.route;
+        self.with_app(route, |app, _host| app.poll_assets())
+            .unwrap_or(false)
     }
 
     // ---- 提供给 APP 的服务 ------------------------------------------------
@@ -1285,30 +1441,40 @@ impl Shell {
         // 照抄会把"上一首已播完"的 ended 立刻当成新曲结束，触发自动续播把
         // 用户刚点的歌顶掉，进度也会瞬间跳回旧值。等 generation 变了再采信。
         let stale = self.await_gen && gen == self.pb_gen;
+        // 恢复态还没有向解码服务提交 Play，服务里的 0 不是“上次进度归零”。
+        // 在用户按播放前保留 apply_saved 写入的断点，否则 poll_playback 会
+        // 在扫描完成后的第一帧把 pos 覆盖成 0，并由 persist_tick 写回磁盘。
+        let keep_resume = self.restored;
         if !stale {
             self.await_gen = false;
             self.playback.playing = state.is_playing();
             self.playback.ended = state.is_ended();
-            self.playback.pos = state.pos.load(Ordering::Relaxed);
-            self.playback.total = state.total.load(Ordering::Relaxed);
-            self.playback.rate = state.rate.load(Ordering::Relaxed);
-            self.playback.channels = state.channels.load(Ordering::Relaxed);
-            self.playback.bits = state.bits.load(Ordering::Relaxed);
-            // CUE 分轨：绝对位置换成"本轨内位置"，总长换成"本轨长度"。
-            // 每次都从服务重新读，所以不会叠加；相对化之后外部一律按相对值处理。
-            if let Some(tr) = self.playback.track_index().and_then(|i| self.tracks.get(i)) {
-                if tr.start_ms > 0 || tr.end_ms > 0 {
-                    let rate = self.playback.rate.max(1) as u64;
-                    let start = tr.start_ms as u64 * rate / 1000;
-                    let end = if tr.end_ms > 0 {
-                        tr.end_ms as u64 * rate / 1000
-                    } else {
-                        self.playback.total as u64
-                    };
-                    self.playback.pos = (self.playback.pos as u64)
-                        .saturating_sub(start)
-                        .min(u32::MAX as u64) as u32;
-                    self.playback.total = end.saturating_sub(start).min(u32::MAX as u64) as u32;
+            if keep_resume {
+                // 解码器尚未加载恢复曲目：rate/total 也仍是空状态，必须和
+                // pos 一起保留 apply_saved 的值，否则落盘时会除到 rate=1。
+            } else {
+                self.playback.pos = state.pos.load(Ordering::Relaxed);
+                self.playback.total = state.total.load(Ordering::Relaxed);
+                self.playback.rate = state.rate.load(Ordering::Relaxed);
+                self.playback.channels = state.channels.load(Ordering::Relaxed);
+                self.playback.bits = state.bits.load(Ordering::Relaxed);
+                // CUE 分轨：绝对位置换成"本轨内位置"，总长换成"本轨长度"。
+                // 每次都从服务重新读，所以不会叠加；相对化之后外部一律按相对值处理。
+                if let Some(tr) = self.playback.track_index().and_then(|i| self.tracks.get(i)) {
+                    if tr.start_ms > 0 || tr.end_ms > 0 {
+                        let rate = self.playback.rate.max(1) as u64;
+                        let start = tr.start_ms as u64 * rate / 1000;
+                        let end = if tr.end_ms > 0 {
+                            tr.end_ms as u64 * rate / 1000
+                        } else {
+                            self.playback.total as u64
+                        };
+                        self.playback.pos = (self.playback.pos as u64)
+                            .saturating_sub(start)
+                            .min(u32::MAX as u64) as u32;
+                        self.playback.total =
+                            end.saturating_sub(start).min(u32::MAX as u64) as u32;
+                    }
                 }
             }
             // seek 刚发出时解码线程还没落位，`state.pos` 还是旧值；这时若照抄
@@ -1380,6 +1546,7 @@ impl Shell {
 
     /// 播放本地曲库第 i 首。
     pub(crate) fn play_track(&mut self, i: usize) {
+        self.session_started = true;
         // 换曲后旧的 seek 目标失效，别让进度条钉在上一首的位置。
         self.seek_hold = None;
         // 新曲的状态要等解码服务切换后再读，避免沿用上一首的 ended/pos。
@@ -1393,6 +1560,17 @@ impl Shell {
             ),
             None => return,
         };
+        // 直接选歌/切歌已经取代启动恢复快照。否则 poll_playback 会继续
+        // 保留旧 pos/total，之后按播放还可能走 toggle_play 的恢复分支，
+        // 把用户刚选的歌切回旧曲目并套用旧 resume_sec。
+        let was_restored = self.restored;
+        self.restored = false;
+        self.resume_sec = 0;
+        // 普通切歌不能继承上一首尚未执行的 seek；恢复播放则由 toggle_play
+        // 在本函数返回后写入新的断点，CUE 分轨也在下面设置相对起点。
+        if !was_restored {
+            self.pending_seek = None;
+        }
         // 从队列之外的入口点歌（例如桌面小部件）时，退化为整个曲库。
         if self.queue.is_empty() || !self.queue.contains(&i) {
             self.queue = (0..self.tracks.len()).collect();
@@ -1969,6 +2147,7 @@ impl Shell {
         self.gx = x;
         self.gy = y;
         self.gt = now;
+        self.touch_velocity.reset(x, y, now);
         self.edge = Edge::None;
         self.tx0 = x;
         self.ty0 = y;
@@ -2023,6 +2202,14 @@ impl Shell {
                 self.edge = Edge::Left;
             }
         }
+        // 音乐库的分段控件与宿主返回热区重叠，必须先让它接收头部触摸；
+        // 其他 APP（尤其设置页）的 touch_down 会把空白头部也当作滚动区域
+        // 返回 true，不能整体提前，否则左上返回箭头会失效。
+        let library_priority = self.route == Route::Library;
+        if library_priority && self.app_touch_down(self.route, x, y, now) {
+            self.drag = Drag::App;
+            return;
+        }
         // 宿主自己的返回键：使用标准页头的 APP 左上角那个箭头。
         if self.route != Route::Home && y < 176 && x < 100 && self.app_host_back(self.route) {
             self.pressed = Some((
@@ -2038,8 +2225,9 @@ impl Shell {
             self.drag = Drag::Pending;
             return;
         }
-        // 先问 APP 要不要这次触摸；不要就留在宿主这里等它变成点按或手势。
-        if self.app_touch_down(self.route, x, y, now) {
+        // 返回键未接管时，仍要把 Down 交给 APP（Home 图标、播放键、列表等）。
+        let app_down = self.app_touch_down(self.route, x, y, now);
+        if app_down {
             self.drag = Drag::App;
         } else {
             self.drag = Drag::Pending;
@@ -2062,7 +2250,12 @@ impl Shell {
             return;
         }
         let dt = now.saturating_sub(self.gt);
-        if dt >= 8 {
+        if self.gesture_window {
+            (self.gvx, self.gvy) = self.touch_velocity.sample(x, y, now);
+            self.gx = x;
+            self.gy = y;
+            self.gt = now;
+        } else if dt >= 8 {
             let ivx = ((x - self.gx) * 16 / dt as i32).clamp(-192, 192);
             let ivy = ((y - self.gy) * 16 / dt as i32).clamp(-192, 192);
             self.gvx = (self.gvx * 2 + ivx) / 3;
@@ -2194,8 +2387,13 @@ impl Shell {
             }
             return;
         }
-        // 抬起前手指已经停住超过 90ms：不算甩动，只按位置判定。
-        if now.saturating_sub(self.gt) > 90 {
+        if self.gesture_window {
+            // UP 自身也携带时间和最终坐标；即使与最后 MOVE 同批，也不能
+            // 沿用处理 MOVE 之前的旧速度。
+            (self.gvx, self.gvy) = self.touch_velocity.sample(x, y, now);
+            self.gt = now;
+        } else if now.saturating_sub(self.gt) > 90 {
+            // 旧指数平滑路径保留原有的停顿清零语义。
             self.gvx = 0;
             self.gvy = 0;
         }

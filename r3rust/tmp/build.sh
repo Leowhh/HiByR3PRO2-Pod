@@ -9,5 +9,7 @@ cargo build -Z build-std=std,panic_abort --release --target mipsel-unknown-linux
   --config 'source.crates-io.replace-with="tuna"' \
   --config 'source.tuna.registry="sparse+https://mirrors.tuna.tsinghua.edu.cn/crates.io-index/"' \
   > /in/out/cross-build.log 2>&1
-echo "EXIT=$?"
+code=$?
+echo "EXIT=$code"
 tail -25 /in/out/cross-build.log
+exit "$code"

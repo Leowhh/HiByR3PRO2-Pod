@@ -1,5 +1,8 @@
 # 构建产物与依赖缓存
 **/target/
+/r3rust/player/target-*/
+# 误在 r3rust 下生成的嵌套预览输出
+/r3rust/r3rust/
 /r3rust/tmp/*
 !/r3rust/tmp/*.sh
 /r3rust/out/

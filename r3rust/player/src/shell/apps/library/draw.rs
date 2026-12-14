@@ -10,10 +10,23 @@ use super::group::Tab;
 use super::{
     clear_rect, mini_rect, search_rect, tabs_rect, LibraryApp, GRID_CELL_W, GRID_COLS, GRID_COVER,
     GRID_GAP, GRID_M, GRID_PITCH, GROUP_H, HEAD_COVER, HEAD_H, HIST_HEAD, LIST_BOTTOM, LIST_TOP,
-    ROW_H, ROW_THUMB, SORT_LABELS, TAB_H, TAB_Y,
+    ROW_H, ROW_THUMB, SONG_ROW_CAP, SORT_LABELS, TAB_H, TAB_Y,
 };
 
 impl LibraryApp {
+    fn text_lut(bg: u16, fg: u16, alpha: u32) -> [u16; 256] {
+        let mut lut = [bg; 256];
+        for (cov, out) in lut.iter_mut().enumerate().skip(1) {
+            let a = if alpha >= 255 {
+                cov as u32
+            } else {
+                crate::canvas::div255_pub(cov as u32 * alpha)
+            };
+            *out = if a >= 255 { fg } else { blend565(bg, fg, a) };
+        }
+        lut
+    }
+
     /// 把页头、分段控件、空状态和迷你条画进整屏缓存图；只有主题、分类、
     /// 过滤条件、曲目或播放状态变化时才需要重来一次。
     pub(super) fn render_chrome(&mut self, host: &mut Shell, font: &mut Text) {
@@ -38,16 +51,20 @@ impl LibraryApp {
             query: self.query.clone(),
             scope: self.scope.as_ref().map(|s| s.key.clone()),
             tracks: host.tracks.len(),
-            albums: self.albums.len(),
+            albums: self.album_count,
             scanning: host.scanning,
             card_ok: host.device.card_ok,
             loaded: host.playback.is_loaded(),
             playing: host.playback.playing,
             title: host.playback.title().to_string(),
+            subtitle: host.playback.subtitle().to_string(),
+            art_key: host.playback.art_key().map(str::to_string),
             art: host.art().is_some(),
             sort: self.sort,
             search_mode: self.search_mode,
             hist: self.hist.len(),
+            result_count: self.count(),
+            searching: self.search_active,
         };
     }
 
@@ -90,12 +107,14 @@ impl LibraryApp {
         let hist = self.history_shown();
         let line = if let Some(sc) = &self.scope {
             format!("{}「{}」· {} 首", sc.tab.label(), sc.name, self.count())
+        } else if !self.query.is_empty() && self.search_active {
+            format!("搜索「{}」· 正在筛选…", self.query)
         } else if !self.query.is_empty() {
             format!("搜索「{}」· {} 个结果", self.query, self.count())
         } else if hist {
             format!("最近搜索 · {} 条", self.hist.len())
         } else {
-            format!("{} 首 · {} 张专辑", host.tracks.len(), self.albums.len())
+            format!("{} 首 · {} 张专辑", host.tracks.len(), self.album_count)
         };
         let right = if filter {
             clear_rect().x - 8
@@ -172,7 +191,7 @@ impl LibraryApp {
             let tr = &host.tracks[gi];
             let akey = Self::art_key(tr);
             let mut drew = false;
-            if let Some(Some(px)) = self.art.get(&akey) {
+            if let Some(Some(px)) = self.art.get(akey) {
                 c.blit_scaled_rrect(
                     px,
                     HEAD_COVER as usize,
@@ -187,14 +206,14 @@ impl LibraryApp {
                 drew = true;
             }
             if !drew {
-                if !self.art.contains_key(&akey)
-                    && !self.art_pending.contains(&akey)
+                if !self.art.contains_key(akey)
+                    && !self.art_pending.contains(akey)
                     && self.art_pending.len() < 6
                 {
-                    self.art_pending.insert(akey.clone());
+                    self.art_pending.insert(akey.to_string());
                     let _ = self
                         .art_req
-                        .send((akey.clone(), tr.path.clone(), HEAD_COVER as usize));
+                        .send((akey.to_string(), tr.path.clone(), HEAD_COVER as usize));
                 }
                 let ki = self.thumb_index(&tr.path, HEAD_COVER);
                 c.blit_scaled_rrect(
@@ -286,7 +305,7 @@ impl LibraryApp {
     /// 画一行文字，并把关键字第一次出现的位置换成强调色。
     #[allow(clippy::too_many_arguments)]
     fn draw_marked(
-        &self,
+        query: &str,
         c: &mut Canvas,
         font: &mut Text,
         x: i32,
@@ -296,12 +315,17 @@ impl LibraryApp {
         col: u16,
         hl: u16,
         alpha: u32,
+        solid_lut: Option<&[u16; 256]>,
     ) {
-        if self.query.is_empty() {
-            font.draw(c, x, baseline, s, px, col, alpha);
+        if query.is_empty() {
+            if let Some(lut) = solid_lut {
+                font.draw_on_solid(c, x, baseline, s, px, lut);
+            } else {
+                font.draw(c, x, baseline, s, px, col, alpha);
+            }
             return;
         }
-        match find_match(s, &self.query) {
+        match find_match(s, query) {
             Some((a, b)) => {
                 let (pre, mid, post) = (&s[..a], &s[a..b], &s[b..]);
                 let mut pen = x;
@@ -319,7 +343,12 @@ impl LibraryApp {
         let t = host.th;
         let n = self.songs.len() as i32;
         if n == 0 {
-            self.draw_hint(host, c, font, "没有匹配的歌曲");
+            self.draw_hint(
+                host,
+                c,
+                font,
+                if self.search_active { "正在筛选…" } else { "没有匹配的歌曲" },
+            );
             return;
         }
         c.set_clip(0, LIST_TOP, W, LIST_BOTTOM - LIST_TOP);
@@ -331,71 +360,139 @@ impl LibraryApp {
         let first = body / ROW_H;
         let mut y = LIST_TOP + head - (body % ROW_H);
         let mut i = first;
+        let query_owned;
+        let query = if self.query.is_empty() {
+            ""
+        } else {
+            query_owned = self.query.clone();
+            query_owned.as_str()
+        };
+        let colors = [t.bg, t.surf, t.text, t.text2, t.text3, t.rim];
+        if self.row_lut_colors != colors {
+            self.normal_luts = [
+                Self::text_lut(t.bg, t.text, 245),
+                Self::text_lut(t.bg, t.text2, 225),
+                Self::text_lut(t.bg, t.text3, 225),
+            ];
+            self.selected_luts = [
+                Self::text_lut(t.surf, t.text, 245),
+                Self::text_lut(t.surf, t.text2, 225),
+                Self::text_lut(t.surf, t.text3, 225),
+            ];
+            self.row_lut_colors = colors;
+        }
+        let row_cache_enabled = self.row_cache_enabled;
         while y < LIST_BOTTOM && i < n {
             let gi = self.songs[i as usize];
             let tr = &host.tracks[gi];
-            let r = Rect {
-                x: 12,
-                y,
-                w: W - 24,
-                h: ROW_H,
-            };
-            if gi == host.sel {
-                c.rrect(r.x, r.y + 4, r.w, r.h - 8, 22, t.surf);
+            let r = Rect { x: 0, y, w: W, h: ROW_H };
+            let full_row = y >= LIST_TOP && y + ROW_H <= LIST_BOTTOM;
+            let art_state = self.art.contains_key(Self::art_key(tr));
+            let has_divider = i + 1 < n;
+            let cache_hit = self.row_cache_enabled
+                && self.song_rows.get(&gi).is_some_and(|row| {
+                    row.matches(
+                        &tr.path,
+                        art_state,
+                        gi == host.sel,
+                        has_divider,
+                        colors,
+                        query,
+                    )
+                });
+            if cache_hit {
+                self.diag_rows_hit = self.diag_rows_hit.saturating_add(1);
+                let row = &self.song_rows[&gi];
+                c.blit_at(&row.px, W as usize, 0, y, W, ROW_H, 255);
+                if let Some(pos) = self.song_row_order.iter().position(|k| *k == gi) {
+                    self.song_row_order.remove(pos);
+                }
+                self.song_row_order.push_back(gi);
+                y += ROW_H;
+                i += 1;
+                continue;
             }
-            // 有内嵌封面就贴真实封面，还没读回来（或本来就没有）先用生成图占位。
+            let selected = gi == host.sel;
+            if selected {
+                c.rrect(12, r.y + 4, W - 24, r.h - 8, 22, t.surf);
+            }
+            // 只复制本行需要的 LUT，避免跨 &mut self 方法持有借用。
+            let luts = if selected { self.selected_luts } else { self.normal_luts };
+            let title_lut = &luts[0];
+            let sub_lut = &luts[1];
+            let ext_lut = &luts[2];
             let akey = Self::art_key(tr);
             let mut drew_art = false;
-            if let Some(Some(px)) = self.art.get(&akey) {
-                c.blit_scaled_rrect(
-                    px,
-                    ROW_THUMB as usize,
-                    ROW_THUMB as usize,
-                    r.x + 16,
-                    r.y + (ROW_H - ROW_THUMB) / 2,
-                    ROW_THUMB,
-                    ROW_THUMB,
-                    14,
-                    255,
-                );
+            if let Some(Some(px)) = self.art.get(akey) {
+                c.blit_scaled_rrect(px, ROW_THUMB as usize, ROW_THUMB as usize,
+                    28, r.y + (ROW_H - ROW_THUMB) / 2,
+                    ROW_THUMB, ROW_THUMB, 14, 255);
                 drew_art = true;
             }
             if !drew_art {
-                // 只有真的显示到这一行才请求，且限制排队数，别让后台线程追着滚轮跑。
-                if !self.art.contains_key(&akey)
-                    && !self.art_pending.contains(&akey)
+                if self.art_requests_enabled
+                    && !self.art.contains_key(akey)
+                    && !self.art_pending.contains(akey)
                     && self.art_pending.len() < 6
                 {
-                    self.art_pending.insert(akey.clone());
-                    let _ = self.art_req.send((
-                        akey.clone(),
-                        tr.path.clone(),
-                        ROW_THUMB as usize,
-                    ));
+                    self.art_pending.insert(akey.to_string());
+                    let _ = self.art_req.send((akey.to_string(), tr.path.clone(), ROW_THUMB as usize));
                 }
                 let ki = self.thumb_index(&tr.path, ROW_THUMB);
-                c.blit_scaled_rrect(
-                    &self.thumbs[ki].2,
-                    ROW_THUMB as usize,
-                    ROW_THUMB as usize,
-                    r.x + 16,
-                    r.y + (ROW_H - ROW_THUMB) / 2,
-                    ROW_THUMB,
-                    ROW_THUMB,
-                    14,
-                    255,
-                );
+                c.blit_scaled_rrect(&self.thumbs[ki].2, ROW_THUMB as usize, ROW_THUMB as usize,
+                    28, r.y + (ROW_H - ROW_THUMB) / 2,
+                    ROW_THUMB, ROW_THUMB, 14, 255);
             }
-            let tx = r.x + 16 + ROW_THUMB + 16;
-            let width = r.x + r.w - 60 - tx;
-            let _t_text = std::time::Instant::now();
+            let rx = 12;
+            let rw = W - 24;
+            let tx = rx + 16 + ROW_THUMB + 16;
+            let width = rx + rw - 60 - tx;
             let (title, sub) = self.row_text(gi, tr, width, font);
-            let (title, sub) = (title.clone(), sub.clone());
-            self.draw_marked(c, font, tx, r.y + 40, &title, 28.0, t.text, t.accent, 245);
-            self.draw_marked(c, font, tx, r.y + 66, &sub, 19.0, t.text2, t.accent, 225);
-            font.draw_right(c, r.x + r.w - 18, r.y + 46, &tr.ext, 17.0, t.text3, 225);
-            if i + 1 < n {
-                c.rect(r.x + 24, r.y + r.h - 1, r.w - 48, 1, blend565(t.bg, t.rim, 12));
+            Self::draw_marked(&query, c, font, tx, r.y + 40, title, 28.0,
+                t.text, t.accent, 245, Some(&title_lut));
+            Self::draw_marked(&query, c, font, tx, r.y + 66, sub, 19.0,
+                t.text2, t.accent, 225, Some(&sub_lut));
+            let ext_w = font.width(&tr.ext, 17.0);
+            font.draw_on_solid(c, W - 30 - ext_w, r.y + 46, &tr.ext, 17.0, &ext_lut);
+            if has_divider {
+                c.rect(36, r.y + ROW_H - 1, W - 72, 1, blend565(t.bg, t.rim, 12));
+            }
+            if row_cache_enabled && full_row {
+                let text_ready = font.text_ready(title, 28.0)
+                    && font.text_ready(sub, 19.0)
+                    && font.text_ready(&tr.ext, 17.0);
+                if text_ready {
+                    self.diag_rows_written = self.diag_rows_written.saturating_add(1);
+                    let mut px = self.song_row_pool.pop().unwrap_or_else(|| {
+                        vec![0u16; W as usize * ROW_H as usize]
+                    });
+                    debug_assert_eq!(px.len(), W as usize * ROW_H as usize);
+                    for row in 0..ROW_H as usize {
+                        let src = (r.y as usize + row) * c.stride;
+                        px[row * W as usize..(row + 1) * W as usize]
+                            .copy_from_slice(&c.buf[src..src + W as usize]);
+                    }
+                    if self.song_row_order.len() >= SONG_ROW_CAP {
+                        if let Some(old) = self.song_row_order.pop_front() {
+                            if let Some(old_row) = self.song_rows.remove(&old) {
+                                if self.song_row_pool.len() < SONG_ROW_CAP {
+                                    self.song_row_pool.push(old_row.px);
+                                }
+                            }
+                        }
+                    }
+                    self.song_rows.insert(gi, super::CachedSongRow {
+                        px,
+                        art_key: tr.path.clone(),
+                        art_state,
+                        selected: gi == host.sel,
+                        has_divider,
+                        colors,
+                        query: query.to_string(),
+                    });
+                    self.song_row_order.retain(|k| *k != gi);
+                    self.song_row_order.push_back(gi);
+                }
             }
             y += ROW_H;
             i += 1;
@@ -404,6 +501,8 @@ impl LibraryApp {
     }
 
     pub(super) fn draw_albums(&mut self, host: &Shell, c: &mut Canvas, font: &mut Text) {
+        self.diag_art_us = 0;
+        self.diag_text_us = 0;
         let t = host.th;
         let n = self.album_view.len() as i32;
         if n == 0 {
@@ -429,6 +528,7 @@ impl LibraryApp {
                 };
                 let x =
                     GRID_M + col * (GRID_CELL_W + GRID_GAP) + (GRID_CELL_W - GRID_COVER) / 2;
+                let art_t0 = std::time::Instant::now();
                 // 专辑封面：优先用组内第一首歌的内嵌封面；读回来之前先画
                 // 生成图占位，并且只请求一次（失败也缓存 None，不反复读盘）。
                 let mut drew_art = false;
@@ -468,6 +568,8 @@ impl LibraryApp {
                         255,
                     );
                 }
+                self.diag_art_us = self.diag_art_us.saturating_add(art_t0.elapsed().as_micros() as u64);
+                let text_t0 = std::time::Instant::now();
                 let name = font.ellipsize(&name, 20.0, GRID_COVER);
                 font.draw(c, x, y + GRID_COVER + 26, &name, 20.0, t.text, 245);
                 let sub = match artist {
@@ -476,6 +578,7 @@ impl LibraryApp {
                 };
                 let sub = font.ellipsize(&sub, 17.0, GRID_COVER);
                 font.draw(c, x, y + GRID_COVER + 46, &sub, 17.0, t.text2, 225);
+                self.diag_text_us = self.diag_text_us.saturating_add(text_t0.elapsed().as_micros() as u64);
                 i += 1;
                 col += 1;
             }

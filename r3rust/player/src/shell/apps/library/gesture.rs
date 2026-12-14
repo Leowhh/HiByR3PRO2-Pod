@@ -50,7 +50,7 @@ impl LibraryApp {
 
     /// 内容区（当前分类的列表或网格）上的可点区域。
     pub(super) fn hit_content(&self, x: i32, y: i32) -> Option<(LibHit, Rect)> {
-        if y < LIST_TOP || y >= LIST_BOTTOM || x < 0 || x >= W {
+        if y < LIST_TOP || y >= LIST_BOTTOM || x < 0 || x >= W || self.group_build.is_some() {
             return None;
         }
         // 最近搜索：第 0 行是「输入关键字」，其余每行右侧 64px 是删除。
@@ -78,6 +78,10 @@ impl LibraryApp {
                 return Some((LibHit::HistDel(idx), del));
             }
             return Some((LibHit::Hist(idx), r));
+        }
+        // 歌曲视图正在重建时，旧下标不可点击；搜索历史已在上方处理。
+        if self.tab == Tab::Songs && self.search_active {
+            return None;
         }
         // 右侧字母索引优先于列表行，避免点索引时误触歌曲。
         if self.index_shown() {
@@ -214,12 +218,18 @@ impl LibraryApp {
                 }
             }
             LibHit::Tab(tab) => {
+                // 四个分类共用同一份已过滤、已排序的歌曲下标；仅在离开
+                // 搜索结果或分组详情时才需要恢复完整列表。单纯切分类若也
+                // 置脏，会对 5015 首重复过滤和排序，造成近一秒的停顿。
+                let needs_rebuild = self.scope.is_some() || !self.query.trim().is_empty();
                 self.tab = tab;
                 self.scope = None;
                 self.scope_return = None;
                 self.query.clear();
                 self.search_mode = false;
-                self.views_dirty = true;
+                if needs_rebuild {
+                    self.views_dirty = true;
+                }
                 self.reset_scroll();
             }
             LibHit::ExitSearch => {

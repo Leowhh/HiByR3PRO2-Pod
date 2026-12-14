@@ -143,7 +143,12 @@ fn parse_time(s: &str) -> Option<u32> {
     let mm: u32 = it.next()?.trim().parse().ok()?;
     let ss: u32 = it.next()?.trim().parse().ok()?;
     let ff: u32 = it.next()?.trim().parse().ok()?;
-    Some((mm * 60 + ss) * 1000 + ff * 1000 / 75)
+    // CUE 时间可以被异常样本写成任意大的整数；release 下回绕会把曲目
+    // 起点指向错误位置，debug/test 下则直接 panic。所有乘法都做溢出检查。
+    let sec = mm.checked_mul(60)?.checked_add(ss)?;
+    let ms = sec.checked_mul(1000)?;
+    let frame_ms = ff.checked_mul(1000)? / 75;
+    ms.checked_add(frame_ms)
 }
 
 /// 解析一个 CUE 文件。
@@ -245,11 +250,158 @@ pub fn parse(path: &Path) -> Option<CueSheet> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+
+    /// 每个用例写一个独立临时文件，避免并行测试互相覆盖。
+    fn tmp(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("r3cue-{}-{}", std::process::id(), name))
+    }
+
+    fn parse_bytes(name: &str, bytes: &[u8]) -> Option<CueSheet> {
+        let p = tmp(name);
+        fs::write(&p, bytes).expect("write cue sample");
+        let r = parse(&p);
+        let _ = fs::remove_file(&p);
+        r
+    }
+
+    fn utf16le(s: &str) -> Vec<u8> {
+        let mut v = vec![0xFF, 0xFE];
+        for u in s.encode_utf16() {
+            v.extend_from_slice(&u.to_le_bytes());
+        }
+        v
+    }
+
+    fn utf16be(s: &str) -> Vec<u8> {
+        let mut v = vec![0xFE, 0xFF];
+        for u in s.encode_utf16() {
+            v.extend_from_slice(&u.to_be_bytes());
+        }
+        v
+    }
+
+    const BASIC: &str = "PERFORMER \"Album Artist\"\nFILE \"disc.flac\" WAVE\n  TRACK 01 AUDIO\n    TITLE \"First\"\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    TITLE \"Second\"\n    INDEX 01 03:20:37\n";
 
     #[test]
     fn time_parsing() {
         assert_eq!(parse_time("00:00:00"), Some(0));
         assert_eq!(parse_time("03:20:37"), Some(200_493));
         assert_eq!(parse_time("bad"), None);
+    }
+
+    /// 极端 INDEX 不能让解析溢出：u32 上限约 71 分钟，越界时间应视为非法。
+    #[test]
+    fn time_parsing_rejects_overflow() {
+        assert_eq!(parse_time("99999:00:00"), None);
+        assert_eq!(parse_time("4294967295:59:74"), None);
+    }
+
+    #[test]
+    fn utf8_plain() {
+        let sh = parse_bytes("plain.cue", BASIC.as_bytes()).expect("parse");
+        assert_eq!(sh.file, "disc.flac");
+        assert_eq!(sh.album_artist, "Album Artist");
+        assert_eq!(sh.tracks.len(), 2);
+        assert_eq!(sh.tracks[0].title, "First");
+        assert_eq!(sh.tracks[0].start_ms, 0);
+        assert_eq!(sh.tracks[0].end_ms, 200_493);
+        assert_eq!(sh.tracks[1].start_ms, 200_493);
+        assert_eq!(sh.tracks[1].end_ms, 0, "最后一轨到文件尾");
+    }
+
+    #[test]
+    fn utf8_bom() {
+        let mut b = vec![0xEF, 0xBB, 0xBF];
+        b.extend_from_slice(BASIC.as_bytes());
+        let sh = parse_bytes("bom.cue", &b).expect("parse bom");
+        assert_eq!(sh.tracks.len(), 2);
+        assert_eq!(sh.file, "disc.flac");
+    }
+
+    #[test]
+    fn utf16le_bom() {
+        let sh = parse_bytes("le.cue", &utf16le(BASIC)).expect("parse utf16le");
+        assert_eq!(sh.tracks.len(), 2);
+        assert_eq!(sh.tracks[1].title, "Second");
+    }
+
+    #[test]
+    fn utf16be_bom() {
+        let sh = parse_bytes("be.cue", &utf16be(BASIC)).expect("parse utf16be");
+        assert_eq!(sh.tracks.len(), 2);
+        assert_eq!(sh.album_artist, "Album Artist");
+    }
+
+    /// GBK：中文 CUE 的常见编码，"第一首" 的 GBK 字节。
+    #[test]
+    fn gbk_text() {
+        let mut b = Vec::new();
+        b.extend_from_slice(b"FILE \"cd.flac\" WAVE\nTRACK 01 AUDIO\nTITLE \"");
+        b.extend_from_slice(&[0xB5, 0xDA, 0xD2, 0xBB, 0xCA, 0xD7]); // 第一首
+        b.extend_from_slice(b"\"\nINDEX 01 00:00:00\n");
+        let sh = parse_bytes("gbk.cue", &b).expect("parse gbk");
+        assert_eq!(sh.tracks[0].title, "第一首");
+    }
+
+    #[test]
+    fn crlf_and_case() {
+        let s = BASIC.replace('\n', "\r\n").replace("TRACK", "track");
+        let sh = parse_bytes("crlf.cue", s.as_bytes()).expect("parse crlf");
+        assert_eq!(sh.tracks.len(), 2);
+    }
+
+    #[test]
+    fn missing_file_and_index() {
+        let s = "TRACK 01 AUDIO\n  TITLE \"No index\"\nTRACK 02 AUDIO\n  INDEX 01 00:01:00\n";
+        let sh = parse_bytes("noindex.cue", s.as_bytes()).expect("parse");
+        assert_eq!(sh.file, "", "无 FILE 时留空，由 resolve_audio 回退同名文件");
+        assert_eq!(sh.tracks.len(), 2);
+        assert_eq!(sh.tracks[0].start_ms, 0, "缺 INDEX 取 0 而不是丢弃");
+        assert_eq!(sh.tracks[1].start_ms, 1_000);
+    }
+
+    #[test]
+    fn no_track_returns_none() {
+        assert!(parse_bytes("notrack.cue", b"TITLE \"album\"\n").is_none());
+    }
+
+    #[test]
+    fn illegal_time_falls_back_to_zero() {
+        let s = "TRACK 01 AUDIO\n INDEX 01 aa:bb:cc\nTRACK 02 AUDIO\n INDEX 01 00:00:75\n";
+        let sh = parse_bytes("badtime.cue", s.as_bytes()).expect("parse");
+        assert_eq!(sh.tracks[0].start_ms, 0);
+        assert_eq!(sh.tracks[1].start_ms, 1_000, "75 帧 = 1 秒");
+    }
+
+    /// 多 FILE 的 CUE 目前只保留最后一个文件名，曲目仍然全部收集（已知限制）。
+    #[test]
+    fn multi_file_keeps_tracks() {
+        let s = "FILE \"a.flac\" WAVE\n TRACK 01 AUDIO\n  INDEX 01 00:00:00\nFILE \"b.flac\" WAVE\n TRACK 02 AUDIO\n  INDEX 01 00:00:00\n";
+        let sh = parse_bytes("multifile.cue", s.as_bytes()).expect("parse");
+        assert_eq!(sh.tracks.len(), 2);
+        assert_eq!(sh.file, "b.flac");
+    }
+
+    #[test]
+    fn end_keyword_and_comments() {
+        let s = "REM comment\nFILE \"x.wav\" WAVE\n TRACK 01 AUDIO\n  TITLE \"T\"\n  INDEX 01 00:00:00\nEND\n";
+        let sh = parse_bytes("end.cue", s.as_bytes()).expect("parse");
+        assert_eq!(sh.tracks.len(), 1);
+    }
+
+    #[test]
+    fn very_long_line() {
+        let long = "T".repeat(200_000);
+        let s = format!("FILE \"x.flac\" WAVE\nTRACK 01 AUDIO\nTITLE \"{}\"\nINDEX 01 00:00:00\n", long);
+        let sh = parse_bytes("long.cue", s.as_bytes()).expect("parse");
+        assert_eq!(sh.tracks[0].title.len(), 200_000);
+    }
+
+    #[test]
+    fn no_final_newline() {
+        let s = "FILE \"y.flac\" WAVE\nTRACK 01 AUDIO\nINDEX 01 00:00:00";
+        let sh = parse_bytes("nonl.cue", s.as_bytes()).expect("parse");
+        assert_eq!(sh.tracks.len(), 1);
     }
 }

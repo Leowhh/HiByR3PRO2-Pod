@@ -35,6 +35,84 @@ pub fn lerp(a: i32, b: i32, t: i32) -> i32 {
     a + (b - a) * t / 1024
 }
 
+// ---- 触摸速度采样 ----------------------------------------------------------
+
+/// 最近约 100ms 的触摸样本。设备事件时间可能在调度积压后一次送达，
+/// 因此速度必须来自 evdev 时间，而不是 UI 处理完输入的墙钟时间。
+#[derive(Clone, Debug, Default)]
+pub struct TouchVelocity {
+    samples: std::collections::VecDeque<(u64, i32, i32)>,
+    gt: u64,
+    vx: i32,
+    vy: i32,
+}
+
+impl TouchVelocity {
+    pub fn new() -> Self {
+        Self {
+            samples: std::collections::VecDeque::with_capacity(16),
+            ..Self::default()
+        }
+    }
+
+    pub fn reset(&mut self, x: i32, y: i32, now: u64) {
+        self.samples.clear();
+        self.samples.push_back((now, x, y));
+        self.gt = now;
+        self.vx = 0;
+        self.vy = 0;
+    }
+
+    /// 提交一个真实输入样本，返回 (vx, vy)，单位 px/16ms。
+    /// `up` 与最后一个 MOVE 同批到达时也调用；重复坐标只更新时间窗口，
+    /// 不制造额外位移。
+    pub fn sample(&mut self, x: i32, y: i32, now: u64) -> (i32, i32) {
+        if now < self.gt {
+            // 时钟回退或跨输入设备序列：立即以当前点重锚，本次不产生速度。
+            self.reset(x, y, now);
+            return (0, 0);
+        }
+        let dt = now - self.gt;
+        if dt > 90 {
+            self.samples.clear();
+            self.vx = 0;
+            self.vy = 0;
+        } else if let Some(&(_, px, py)) = self.samples.back() {
+            // 单点异常/协议错位不能被当成一次极速滑动。以当前点重锚，
+            // 后续真实移动仍可继续采样。
+            if (x - px).abs() > 240 || (y - py).abs() > 240 {
+                self.samples.clear();
+                self.vx = 0;
+                self.vy = 0;
+            }
+        }
+        self.samples.push_back((now, x, y));
+        while self.samples.len() > 16
+            || self.samples.len() >= 2
+                && now.saturating_sub(self.samples[0].0) > 100
+        {
+            self.samples.pop_front();
+        }
+        if self.samples.len() >= 2 {
+            if let Some(&(t0, x0, y0)) = self.samples.front() {
+                let span = now.saturating_sub(t0);
+                // 8ms 以下的两个样本会把量化噪声放大；保留上一稳定速度，
+                // 等窗口有足够跨度再更新。
+                if span >= 8 {
+                    self.vx = ((x - x0) * 16 / span as i32).clamp(-400, 400);
+                    self.vy = ((y - y0) * 16 / span as i32).clamp(-400, 400);
+                }
+            }
+        }
+        self.gt = now;
+        (self.vx, self.vy)
+    }
+
+    pub fn velocity(&self) -> (i32, i32) {
+        (self.vx, self.vy)
+    }
+}
+
 // ---- 滚动惯性 --------------------------------------------------------------
 
 /// 惯性滑行的最大距离，防止极端甩动滚到列表尽头。
@@ -252,5 +330,129 @@ impl Tween {
 
     pub fn done(&self, now: u64) -> bool {
         now.saturating_sub(self.t0) >= self.dur
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ease_out, ScrollState, TouchVelocity, Tween};
+
+    #[test]
+    fn constant_drag_uses_event_time() {
+        let mut v = TouchVelocity::new();
+        v.reset(240, 600, 1_000);
+        for i in 1..=10 {
+            let (_, vy) = v.sample(240, 600 - i * 10, (1_000 + i * 16) as u64);
+            assert!((vy + 10).abs() <= 1, "vy={vy} at i={i}");
+        }
+    }
+
+    #[test]
+    fn release_stop_and_stale_window_have_no_fling_velocity() {
+        let mut v = TouchVelocity::new();
+        v.reset(240, 600, 0);
+        v.sample(240, 500, 16);
+        v.sample(240, 400, 32);
+        let (_, vy) = v.sample(240, 400, 160);
+        assert_eq!(vy, 0);
+
+        let mut v = TouchVelocity::new();
+        v.reset(0, 0, 10_000);
+        v.sample(0, 100, 10_016);
+        let (_, vy) = v.sample(0, 100, 13_000);
+        assert_eq!(vy, 0, "2.984s gap must not reuse old motion");
+    }
+
+    #[test]
+    fn quick_reversal_uses_recent_displacement() {
+        let mut v = TouchVelocity::new();
+        v.reset(0, 0, 0);
+        for i in 1..=6 {
+            v.sample(0, i * 20, (i * 16) as u64);
+        }
+        let (_, down) = v.sample(0, 100, 6 * 16 + 16);
+        assert!(down > 0);
+        for i in 1..=6 {
+            let (_, up) = v.sample(0, 100 - i * 20, (112 + i * 16) as u64);
+            if i >= 3 {
+                assert!(up < 0, "recent upward motion should dominate: {up}");
+            }
+        }
+    }
+
+    #[test]
+    fn duplicate_syn_and_clock_rollback_do_not_create_spikes() {
+        let mut v = TouchVelocity::new();
+        v.reset(10, 10, 100);
+        v.sample(10, 20, 116);
+        let (_, vy) = v.sample(10, 20, 116);
+        assert_eq!(vy, 10);
+        let (_, vy) = v.sample(10, 20, 90);
+        assert_eq!(vy, 0);
+        let (_, vy) = v.sample(10, 300, 106);
+        assert_eq!(vy, 0, "rollback starts a new sequence, not a spike");
+    }
+
+    #[test]
+    fn click_and_low_velocity_release_do_not_fling() {
+        let mut s = ScrollState::new();
+        let mut scroll = 100;
+        s.start(scroll, 300);
+        assert!(!s.up(&mut scroll, 0, 1000, 16));
+        assert!(!s.animating());
+        assert_eq!(scroll, 100);
+
+        let mut s = ScrollState::new();
+        s.start(scroll, 300);
+        assert!(!s.mv(&mut scroll, 304, 1000), "within touch slop");
+        assert!(!s.up(&mut scroll, 3, 1000, 32));
+        assert!(!s.animating());
+    }
+
+    #[test]
+    fn scroll_tracks_absolute_motion_and_cancel_stops_tick() {
+        let mut s = ScrollState::new();
+        let mut scroll = 100;
+        s.start(scroll, 400);
+        assert!(s.mv(&mut scroll, 300, 1000));
+        assert_eq!(scroll, 200);
+        s.cancel();
+        let cancelled_at = scroll;
+        s.tick(&mut scroll, 5000);
+        assert_eq!(scroll, cancelled_at);
+        assert!(!s.animating());
+    }
+
+    #[test]
+    fn fling_is_clamped_and_large_late_steps_finish_without_overshoot() {
+        let mut s = ScrollState::new();
+        let mut scroll = 900;
+        s.start(scroll, 500);
+        s.mv(&mut scroll, 200, 10_000);
+        assert!(s.up(&mut scroll, -400, 10_000, 10_016));
+        assert!(s.animating());
+        s.tick(&mut scroll, 10_016 + 33);
+        assert!(scroll >= 900 && scroll <= 10_000);
+        s.tick(&mut scroll, 10_016 + 100);
+        assert!(scroll >= 900 && scroll <= 10_000);
+        s.tick(&mut scroll, 20_000);
+        assert_eq!(scroll, 6_000, "drag offset plus capped fling target");
+        assert!(!s.animating());
+    }
+
+    #[test]
+    fn tween_uses_real_elapsed_time_and_never_exceeds_target() {
+        let tw = Tween {
+            from: 100,
+            to: 900,
+            t0: 1000,
+            dur: 500,
+            curve: ease_out,
+        };
+        let at_33 = tw.value(1033);
+        let at_100 = tw.value(1100);
+        assert!(at_33 > 100 && at_33 < at_100 && at_100 < 900);
+        assert_eq!(tw.value(1500), 900);
+        assert_eq!(tw.value(9000), 900);
     }
 }

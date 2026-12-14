@@ -8,6 +8,19 @@ pub const fn rgb(r: u32, g: u32, b: u32) -> u16 {
     (((r >> 3) & 0x1f) << 11 | ((g >> 2) & 0x3f) << 5 | ((b >> 3) & 0x1f)) as u16
 }
 
+/// 精确计算 `v / 255`，适用于 `0 <= v <= 65025`（覆盖率与 alpha 的乘积）。
+/// 已对完整输入域验证与整数除法一致；MIPS 上避免逐像素调用慢速除法。
+#[inline]
+fn div255(v: u32) -> u32 {
+    debug_assert!(v <= 255 * 255);
+    (v + (v >> 8) + 1) >> 8
+}
+
+#[inline]
+pub fn div255_pub(v: u32) -> u32 {
+    div255(v)
+}
+
 #[inline]
 pub fn blend565(bg: u16, fg: u16, a: u32) -> u16 {
     // a / 255 approximated by (a + 1) / 256; exact at 0 and 255. This keeps
@@ -146,8 +159,44 @@ impl<'a> Canvas<'a> {
                     continue;
                 }
                 let idx = do_ + i;
-                let cov = if a >= 255 { cov } else { cov * a / 255 };
-                self.buf[idx] = blend565(self.buf[idx], c, cov);
+                let cov = if a >= 255 { cov } else { div255(cov * a) };
+                if cov >= 255 {
+                    self.buf[idx] = c;
+                } else {
+                    self.buf[idx] = blend565(self.buf[idx], c, cov);
+                }
+            }
+        }
+    }
+
+    /// 在已知纯色背景上绘制覆盖率字形。调用者必须保证目标行背景为 `bg`；
+    /// 用 256 项查表避免每个文字边缘像素重复做 RGB565 三通道插值。
+    pub fn blend_mask_on_solid(
+        &mut self,
+        m: &[u8],
+        mw: usize,
+        mh: usize,
+        dx: i32,
+        dy: i32,
+        lut: &[u16; 256],
+    ) {
+        let (cx0, cy0, cx1, cy1) = self.clip;
+        let x0 = dx.max(cx0);
+        let y0 = dy.max(cy0);
+        let x1 = (dx + mw as i32).min(cx1);
+        let y1 = (dy + mh as i32).min(cy1);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let w = (x1 - x0) as usize;
+        for y in y0..y1 {
+            let so = (y - dy) as usize * mw + (x0 - dx) as usize;
+            let do_ = y as usize * self.stride + x0 as usize;
+            for i in 0..w {
+                let cov = m[so + i] as usize;
+                if cov != 0 {
+                    self.buf[do_ + i] = lut[cov];
+                }
             }
         }
     }
@@ -271,7 +320,7 @@ impl<'a> Canvas<'a> {
                     continue;
                 }
                 let sp = src_row[xx as usize];
-                let a = if alpha >= 255 { cov } else { (cov * alpha / 255).min(255) };
+                let a = if alpha >= 255 { cov } else { div255(cov * alpha).min(255) };
                 if a >= 255 {
                     row[xx as usize] = sp;
                 } else {
@@ -313,10 +362,34 @@ impl<'a> Canvas<'a> {
         // 16.16 source stepping: one division per row (and one for the x
         // start), not one per pixel.
         let xstep = ((sw as u64) << 16) / dw as u64;
+        // 列表缩略图通常已经按目标尺寸解码。中间远离圆角的扫描行不需要
+        // 为每个像素重算 lx/ly/isqrt；直接复制整行，视觉结果完全一致。
+        let unscaled_identity = sw == dw as usize && sh == dh as usize;
         for y in y0..y1 {
-            let sy = (((y - dy) as u64 * sh as u64) / dh as u64).min(sh as u64 - 1) as usize;
+            let sy = if unscaled_identity {
+                (y - dy).max(0) as usize
+            } else {
+                (((y - dy) as u64 * sh as u64) / dh as u64).min(sh as u64 - 1) as usize
+            };
             let src_row = &src[sy * sw..][..sw];
             let row = &mut self.buf[y as usize * self.stride..];
+            let ly = if r > 0 {
+                if y < dy + r {
+                    dy + r - y
+                } else if y >= dy + dh - r {
+                    y - (dy + dh - r) + 1
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
+            if unscaled_identity && ly == 0 && alpha >= 255 {
+                let sx0 = (x0 - dx) as usize;
+                let n = (x1 - x0) as usize;
+                row[x0 as usize..x1 as usize].copy_from_slice(&src_row[sx0..sx0 + n]);
+                continue;
+            }
             let mut sxf = ((x0 - dx) as u64 * sw as u64) << 16;
             sxf /= dw as u64;
             for x in x0..x1 {
@@ -355,7 +428,7 @@ impl<'a> Canvas<'a> {
                 let a = if alpha >= 255 {
                     cov
                 } else {
-                    (cov * alpha / 255).min(255)
+                    div255(cov * alpha).min(255)
                 };
                 if a >= 255 {
                     row[x as usize] = sp;
@@ -435,7 +508,7 @@ impl<'a> Canvas<'a> {
                 let a = if alpha >= 255 {
                     cov
                 } else {
-                    (cov * alpha / 255).min(255)
+                    div255(cov * alpha).min(255)
                 };
                 if a >= 255 {
                     row[x as usize] = sp;
@@ -491,7 +564,7 @@ impl<'a> Canvas<'a> {
                     }
                 }
                 if cov > 0 {
-                    row[xx as usize] = blend565(row[xx as usize], c, cov * a / 255);
+                    row[xx as usize] = blend565(row[xx as usize], c, div255(cov * a));
                 }
             }
         }
@@ -708,7 +781,7 @@ impl<'a> Canvas<'a> {
                     let d = (s - (2 * r - 1)).abs();
                     let cov = ((2 - d).max(0) * 127).min(255) as u32;
                     if cov > 0 {
-                        self.blend(px, py, c, cov * a / 255);
+                        self.blend(px, py, c, div255(cov * a));
                     }
                 }
             }

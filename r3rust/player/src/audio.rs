@@ -1420,20 +1420,55 @@ fn build_mp3_index(path: &str) -> Option<Mp3Index> {
     })
 }
 
-fn start_mp3(path: &str) -> Option<Arc<Shared>> {
-    let mut f = File::open(path).ok()?;
-    let mut tag = [0u8; 10];
-    let mut start = 0u64;
-    if f.read(&mut tag).ok()? == 10 && &tag[0..3] == b"ID3" {
-        let sz = ((tag[6] as u64 & 0x7f) << 21)
-            | ((tag[7] as u64 & 0x7f) << 14)
-            | ((tag[8] as u64 & 0x7f) << 7)
-            | (tag[9] as u64 & 0x7f);
-        start = 10 + sz + if tag[5] & 0x10 != 0 { 10 } else { 0 };
+/// 返回 ID3v2 标签总长度（10 字节头 + 主体 + 可选 footer）；非 ID3 头返回 None。
+fn id3v2_tag_len(tag: &[u8; 10]) -> Option<u64> {
+    if &tag[0..3] != b"ID3" {
+        return None;
     }
-    f.seek(SeekFrom::Start(start)).ok()?;
-    let mut buf = [0u8; 4096];
-    let n = f.read(&mut buf).ok()?;
+    let size = ((tag[6] as u64 & 0x7f) << 21)
+        | ((tag[7] as u64 & 0x7f) << 14)
+        | ((tag[8] as u64 & 0x7f) << 7)
+        | (tag[9] as u64 & 0x7f);
+    Some(10 + size + if tag[5] & 0x10 != 0 { 10 } else { 0 })
+}
+
+fn start_mp3(path: &str) -> Option<Arc<Shared>> {
+    let mut f = match File::open(path) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("audio: cannot open mp3 {}: {}", path, e);
+            return None;
+        }
+    };
+    // 有些文件会连续拼接多个 ID3v2 标签（本批 soak 在“堆伤.mp3”上遇到
+    // 两个标签，首帧位于 ~8.2KB）。必须逐个跳过，不能只看文件头一次。
+    let mut start = 0u64;
+    for _ in 0..8 {
+        if f.seek(SeekFrom::Start(start)).is_err() {
+            return None;
+        }
+        let mut tag = [0u8; 10];
+        if f.read_exact(&mut tag).is_err() {
+            break;
+        }
+        let Some(tag_len) = id3v2_tag_len(&tag) else {
+            break;
+        };
+        start = start.saturating_add(tag_len);
+    }
+    if f.seek(SeekFrom::Start(start)).is_err() {
+        return None;
+    }
+    // 标签之间可能还有少量填充/垃圾；给首帧搜索留出足够空间，但不要为
+    // 异常文件无限扫描。真正的完整索引仍由 build_mp3_index 负责。
+    let mut buf = [0u8; 65536];
+    let n = match f.read(&mut buf) {
+        Ok(n) => n,
+        Err(e) => {
+            eprintln!("audio: cannot read mp3 {}: {}", path, e);
+            return None;
+        }
+    };
     let mut hdr = None;
     for i in 0..n.saturating_sub(4) {
         if buf[i] == 0xff {
@@ -1443,7 +1478,13 @@ fn start_mp3(path: &str) -> Option<Arc<Shared>> {
             }
         }
     }
-    let hdr = hdr?;
+    let hdr = match hdr {
+        Some(h) => h,
+        None => {
+            eprintln!("audio: {}: no MP3 frame header near offset {}", path, start);
+            return None;
+        }
+    };
     let channels = if hdr.mono { 1 } else { 2 };
     let shared = Arc::new(Shared {
         pos_frames: AtomicU32::new(0),
@@ -1629,11 +1670,16 @@ fn run_mp3(path: &str, st: Arc<Shared>) {
                 continue;
             }
             pos += used as usize;
+            // 只要解码器消耗了索引帧就必须前进。 Xing/LAME 头、尾部残帧或
+            // 不产出样本的帧也会走到 n==0；若仍停在原索引项，EOF 后外层会
+            // 反复 seek 回同一位置，finished 永远不会置位。
+            let frame_at = at;
+            at = at.saturating_add(1);
             let n = n.max(0) as usize;
             if n == 0 {
                 continue;
             }
-            if at >= target {
+            if frame_at >= target {
                 let ch = ch.clamp(1, 2) as usize;
                 let bytes = n * ch * 2;
                 // minimp3 输出交织的 s16，直接攒批写给 ALSA。
@@ -1643,7 +1689,7 @@ fn run_mp3(path: &str, st: Arc<Shared>) {
                 pending += 1;
                 // 攒 4 帧（约 92ms 音频）就写给 ALSA：一次攒太多会让解码
                 // 连续占住单核几十毫秒，UI 那边就是一次卡顿。
-                if pending >= 4 || at + 1 >= idx.entries.len() {
+                if pending >= 4 || frame_at + 1 >= idx.entries.len() {
                     if !write_pcm(pcm, &mut out, channels, &st, &mut eqc) {
                         unsafe {
                             r3mp3_free(dec);
@@ -1657,8 +1703,11 @@ fn run_mp3(path: &str, st: Arc<Shared>) {
                     pending = 0;
                 }
             }
-            at += 1;
         }
+        // 能走到这里说明内层因 EOF、坏数据或无法继续而自然退出。新 seek
+        // 已在上面 `continue 'restart`；此处绝不能再从同一个 at 重新开始，
+        // 否则尾部无法解码的残帧会形成“seek→读→EOF”的忙循环。
+        break;
     }
     unsafe {
         r3mp3_free(dec);
@@ -1668,4 +1717,24 @@ fn run_mp3(path: &str, st: Arc<Shared>) {
     st.finished.store(1, Ordering::Relaxed);
     st.closed.store(1, Ordering::Relaxed);
     eprintln!("audio: mp3 finished");
+}
+
+#[cfg(test)]
+mod id3_tests {
+    use super::id3v2_tag_len;
+
+    #[test]
+    fn id3v2_syncsafe_size_and_footer() {
+        let mut tag = *b"ID3\x04\x00\x00\x00\x00\x1f\x76";
+        // 0x1f 0x76 是 syncsafe：31 * 128 + 118 = 4086。
+        assert_eq!(id3v2_tag_len(&tag), Some(10 + 4086));
+        tag[5] = 0x10;
+        assert_eq!(id3v2_tag_len(&tag), Some(20 + 4086));
+    }
+
+    #[test]
+    fn non_id3_header_is_not_skipped() {
+        let tag = *b"\xff\xfb\x90\x44\x00\x00\x00\x00\x00\x00";
+        assert_eq!(id3v2_tag_len(&tag), None);
+    }
 }

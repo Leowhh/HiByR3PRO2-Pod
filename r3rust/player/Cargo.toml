@@ -7,7 +7,7 @@ edition = "2021"
 libc = { path = "../vendor/libc-0.2.169" }
 claxon = "0.4"
 ab_glyph = "0.2"
-jpeg-decoder = "0.3"
+jpeg-decoder = { package = "r3-jpeg-decoder", path = "../vendor/jpeg-decoder-0.3.2", default-features = false }
 png = { version = "0.17", default-features = false }
 
 [profile.release]

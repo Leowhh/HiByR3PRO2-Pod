@@ -481,11 +481,16 @@ impl InputService {
         } else {
             None
         };
-        s.press = s
-            .key_rects(0)
-            .into_iter()
-            .find(|(r, _)| r.contains(x, y))
-            .map(|(r, k)| (k, r));
+        s.press = if s.cancel_rect().contains(x, y) {
+            // 取消在标题行，不属于底部 key_rects；漏掉这里会导致按钮可见
+            // 却永远无法点击（点面板外暗区仍然可以取消）。
+            Some((Key::Cancel, s.cancel_rect()))
+        } else {
+            s.key_rects(0)
+                .into_iter()
+                .find(|(r, _)| r.contains(x, y))
+                .map(|(r, k)| (k, r))
+        };
     }
 
     /// 手指抬起。返回 `Some` 表示这次输入结束了。
@@ -615,6 +620,28 @@ impl InputService {
     }
 
     /// 预览工具用：模拟敲一串按键，走的是和真机一样的处理路径。
+    #[cfg(test)]
+    fn for_test() -> Self {
+        let mut input = Self::new();
+        input.s = Some(Session {
+            owner: Route::Library,
+            title: "搜索音乐库".into(),
+            hint: String::new(),
+            accept: "搜索".into(),
+            mask: false,
+            max_len: 64,
+            text: String::new(),
+            comp: String::new(),
+            cands: Vec::new(),
+            cand_page: 0,
+            upper: false,
+            mode: M_EN,
+            press: None,
+        });
+        input.p = 1024;
+        input
+    }
+
     pub fn debug_type(&mut self, s: &str) {
         for ch in s.chars() {
             let _ = self.fire(Key::Ch(ch));
@@ -755,5 +782,41 @@ impl InputService {
                 255,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{InputService, Outcome, Route};
+
+    #[test]
+    fn cancel_button_press_and_release() {
+        let mut input = InputService::for_test();
+        let (x, y) = (425, 320);
+        input.down(x, y);
+        assert!(input.s.as_ref().unwrap().press.is_some());
+        assert!(matches!(input.up(x, y), Some(Outcome::Cancel)));
+    }
+
+    #[test]
+    fn cancel_drag_outside_does_not_fire() {
+        let mut input = InputService::for_test();
+        input.down(425, 320);
+        assert!(input.up(200, 500).is_none());
+    }
+
+    #[test]
+    fn letter_still_types_after_cancel_fix() {
+        let mut input = InputService::for_test();
+        // M_EN 下 q 位于第一排；使用真实命中矩形而不是硬编码中心。
+        let (r, _) = input.s.as_ref().unwrap().key_rects(0)
+            .into_iter()
+            .find(|(_, k)| matches!(k, super::Key::Ch('q')))
+            .unwrap();
+        let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+        input.down(x, y);
+        assert!(input.up(x, y).is_none());
+        assert_eq!(input.s.as_ref().unwrap().text, "q");
+        assert_eq!(input.s.as_ref().unwrap().owner, Route::Library);
     }
 }
