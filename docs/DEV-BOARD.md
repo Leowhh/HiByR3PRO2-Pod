@@ -90,6 +90,14 @@ P4 交付（2026-12-17）：充电上限、供电协商可见与校时。
 - 复刻中的三个硬点：① `fb0/blank` 这个 sysfs 节点读回为空、写它会卡死脚本，原厂走的是 `FBIOBLANK` ioctl（`(hgl_fb: W) fb has already suspended`），播放器 [panel_power.rs](../r3rust/player/src/panel_power.rs) 已是这条路径；② UDC 解绑必须放后台子 shell，前台执行会被 USB 断开把脚本一起带走；③ `mmc0: Error resetting SDIO communications (-1)` 是 Wi-Fi 的 SDIO 没复位成功，靠 `ifconfig wlan0 down/up` 补。
 - 残留问题：唤醒后播放器被 kill 重启时不会自己点屏（`backlight=0`），需要电源键；`/sys/power/state` 的 mem 在睡眠期间 `/proc/uptime` 仍连续计时，是否省电还要实测。本版代码仍未写 `/sys/power/state`，落地成“深度待机”要先解决唤醒后的点屏与计时口径。
 
+内核 suspend 显示恢复找到根因（2026-12-18，已上机验证）：
+
+- 反汇编 `soc_fb.ko`（`jzfb_blank`）：驱动里有一个“当前是否已点亮”的标志位（`par+4`），`FBIOBLANK(UNBLANK)` 在标志为 1 时**直接返回、什么都不做**。它只导入 `register_framebuffer`/`clk_*`/`cpm_*`，没有任何 PM 注册，所以休眠时 LCDC 状态丢失后只能靠这次 blank/unblank 状态机重建。
+- `FBIOBLANK(UNBLANK)` 在标志为 0 时会走完整重初始化：`auto_calculate_pixel_clock` → `clk_prepare/clk_enable/clk_set_rate` → GPIO/LCDC 寄存器配置（按面板类型分支）→ 调 `pdata` 回调（偏移 0x98）→ 按命令表（`pdata+0x90/0x94`）逐条发送面板初始化序列 → 置标志为 1。
+- 所以关键是**睡前必须先把屏幕真正熄掉**（`panel_power.rs` 的熄屏路径发 `FBIOBLANK(4)`，同时把该标志清 0）；如果只关背光直接睡，醒来标志仍是 1，`UNBLANK` 是空操作，画面永远黑。之前 v4/v7/v8 失败就是这个原因；v5b 能看到关机页面也印证了这一点。
+- 最终验证（v9）：短按电源键熄屏（`bl=0 gesture=1`）→ `bt_suspend` → arm 40 s RTC 闹钟 → `echo mem` 正常返回 → 后台重绑 UDC + `wlan0 down/up` + `bt_resume` → 醒来 `bl=41`、唤醒后画面恢复（用户确认有画面）。`/sys/power/state` 里的 `standby` 会整机卡死（RTC 闹钟与电源键都唤不醒，只能长按电源重启），不要用。
+- 产品化仍需处理：40 s 睡眠超过守护的 20 s 心跳门限，播放器会被重启（本次恢复靠新进程 `Fb::new` 的 UNBLANK 触发重建）；要保留播放状态就得在睡眠期间暂停/放宽心跳。代码目前仍不写 `/sys/power/state`；“定时唤醒不做”的决定不变。
+
 ## 下一次提交前
 1. 在同一份源码上更新版本，跑宿主测试和受影响的页面预览。确认新增的资源、锁文件、测试或本地依赖都能被 Git 收录。
 2. 交叉编译后记录程序指纹。涉及硬件行为的改动按[调试指南](guides/device.md)验证，并核对重启后的 ADB 和播放器进程。
