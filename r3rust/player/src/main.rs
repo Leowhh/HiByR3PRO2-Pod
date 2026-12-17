@@ -156,7 +156,8 @@ const BL_PATH: &str = "/sys/class/backlight/backlight_pwm0/brightness";
 const BL_MAX: &str = "/sys/class/backlight/backlight_pwm0/max_brightness";
 const MUSIC_ROOT: &str = MOUNT_POINT;
 const LEGACY_MUSIC_ROOT: &str = "/data/mnt/sd_0/MUSIC";
-const MOUNT_POINT: &str = "/data/mnt/sd_0";
+/// 卡的挂载点取自 `system::mounts`，历史路径只在那一处维护。
+const MOUNT_POINT: &str = system::mounts::CARD_POINTS[0];
 const CARD_BLOCKS: [&str; 4] = ["mmcblk0p1", "mmcblk1p1", "mmcblk0", "mmcblk1"];
 const CARD_CHECK: Duration = Duration::from_secs(2);
 const BUILD: &str = env!("R3_SYSTEM_VERSION");
@@ -851,6 +852,8 @@ struct CardState {
     mounted: bool,
     present: bool,
     mount_attempt: bool,
+    /// 挂载后的只读原因，未挂载为 None。
+    ro: Option<system::mounts::ReadOnly>,
 }
 
 /// Periodic card checks must not create a new thread in the middle of a
@@ -870,11 +873,17 @@ fn monitor_card(tx: std::sync::mpsc::Sender<CardState>, probe: fn() -> CardState
     request
 }
 fn card_sample() -> CardState {
-    CardState {
-        mounted: mounted_at(MOUNT_POINT),
+    // 这个函数只跑在 r3-card 线程上：一次读取同时得到挂载、在位与只读原因，
+    // 状态变化在后台线程里落盘，UI 线程只消费结果。
+    let table = read_mounts();
+    let state = CardState {
+        mounted: table_mounted(&table, MOUNT_POINT),
         present: card_present(),
         mount_attempt: false,
-    }
+        ro: card_ro(&table),
+    };
+    report_card(state.mounted, state.present, state.ro);
+    state
 }
 #[test]
 fn idle_card_monitor_reuses_the_same_worker_without_polling() {
@@ -882,7 +891,7 @@ fn idle_card_monitor_reuses_the_same_worker_without_polling() {
     static COUNT: AtomicUsize = AtomicUsize::new(0);
     fn sample()->CardState {
         let n=COUNT.fetch_add(1,Ordering::Relaxed);
-        CardState{mounted:n>0,present:true,mount_attempt:false}
+        CardState{mounted:n>0,present:true,mount_attempt:false,ro:None}
     }
     let (tx,rx)=mpsc::channel();
     let request=monitor_card(tx,sample);
@@ -965,17 +974,121 @@ fn spawn_scan(root: String, tx: std::sync::mpsc::Sender<ScanResult>, epoch: u64,
 }
 
 fn mounted_at(mp: &str) -> bool {
-    let want = std::fs::canonicalize(mp).unwrap_or_else(|_| PathBuf::from(mp));
-    std::fs::read_to_string("/proc/mounts")
-        .map(|s| {
-            s.lines().any(|l| {
-                l.split_whitespace()
-                    .nth(1)
-                    .map(|m| Path::new(m) == want.as_path())
-                    .unwrap_or(false)
-            })
-        })
-        .unwrap_or(false)
+    table_mounted(&read_mounts(), mp)
+}
+
+/// 一次 `/proc/mounts` 读取。解析与角色判定都在 `system::mounts`，这里只做 I/O。
+fn read_mounts() -> system::mounts::Table {
+    system::mounts::parse(&std::fs::read_to_string("/proc/mounts").unwrap_or_default())
+}
+
+fn table_mounted(table: &system::mounts::Table, point: &str) -> bool {
+    let want = std::fs::canonicalize(point).unwrap_or_else(|_| PathBuf::from(point));
+    table.entries.iter().any(|e| Path::new(&e.point) == want.as_path())
+}
+
+/// 卡的只读原因。`guarded` 来自本机卡标识，必须与内核只读分开说：前者是
+/// 我们主动保护，后者多半是文件系统自己出错，两者对用户的含义完全不同。
+fn card_ro(table: &system::mounts::Table) -> Option<system::mounts::ReadOnly> {
+    let dev = table.card()?.dev.rsplit('/').next().unwrap_or_default().to_string();
+    table.ro_reason(system::mounts::Role::Card, shell::card_guard::read_only(&dev))
+}
+
+/// 上一次上报过的卡状态。2 秒采样一次，只有状态变化才写事件和日志。
+static CARD_EDGE: std::sync::Mutex<Option<(bool, bool, u8)>> = std::sync::Mutex::new(None);
+
+fn ro_code(ro: Option<system::mounts::ReadOnly>) -> u8 {
+    use system::mounts::ReadOnly;
+    match ro {
+        None => 0,
+        Some(ReadOnly::Writable) => 1,
+        Some(ReadOnly::Guarded) => 2,
+        Some(ReadOnly::Kernel) => 3,
+    }
+}
+
+fn report_card(mounted: bool, present: bool, ro: Option<system::mounts::ReadOnly>) {
+    if !card_edge(mounted, present, ro) { return; }
+    use system::event::{report, Kind};
+    use system::mounts::ReadOnly;
+    let at = monotonic_us() / 1000;
+    match (mounted, ro) {
+        (true, Some(ReadOnly::Guarded)) =>
+            { report(at, Kind::Mount, "card_ro_guarded", "TF 卡只读 · 已主动保护"); }
+        (true, Some(ReadOnly::Kernel)) =>
+            { report(at, Kind::Mount, "card_ro_kernel", "TF 卡只读 · 内核报告"); }
+        (true, _) => { report(at, Kind::Mount, "card_ok", "TF 卡已挂载"); }
+        // 卡在位却没挂上，是很短的开机窗口，不能当故障报：真正的挂载失败由
+        // 那次挂载尝试自己上报（见 attempt_mount_card）。
+        (false, _) if present => {}
+        (false, _) => { report(at, Kind::Mount, "card_absent", "未检测到 TF 卡"); }
+    }
+}
+
+/// 采样是 2 秒一次，只有状态真的变了才让它变成一条事件。
+fn card_edge(mounted: bool, present: bool, ro: Option<system::mounts::ReadOnly>) -> bool {
+    let state = (mounted, present, ro_code(ro));
+    let mut last = CARD_EDGE.lock().unwrap_or_else(|e| e.into_inner());
+    if *last == Some(state) { return false; }
+    *last = Some(state);
+    true
+}
+
+#[test]
+fn repeated_card_samples_do_not_repeat_the_event() {
+    assert!(card_edge(true, true, None));
+    assert!(!card_edge(true, true, None));
+    // 只读原因变了就是新事件：主动保护与内核只读必须分开。
+    assert!(card_edge(true, true, Some(system::mounts::ReadOnly::Kernel)));
+    assert!(!card_edge(true, true, Some(system::mounts::ReadOnly::Kernel)));
+    assert!(card_edge(true, true, Some(system::mounts::ReadOnly::Guarded)));
+    // 卡在位但掉挂载也是一次变化。
+    assert!(card_edge(false, true, None));
+    assert!(!card_edge(false, true, None));
+}
+
+#[test]
+fn card_read_only_reason_comes_from_the_mount_table() {
+    // 宿主上没有 card-guard-v1，没被主动保护时只读就只能来自内核。
+    let ro = system::mounts::parse("/dev/mmcblk0p1 /data/mnt/sd_0 vfat ro 0 0\n");
+    assert_eq!(card_ro(&ro), Some(system::mounts::ReadOnly::Kernel));
+    let rw = system::mounts::parse("/dev/mmcblk0p1 /data/mnt/sd_0 vfat rw 0 0\n");
+    assert_eq!(card_ro(&rw), Some(system::mounts::ReadOnly::Writable));
+    assert_eq!(card_ro(&system::mounts::parse("")), None);
+}
+
+/// 扫描失败只在首次出现时报一次：卡停在坏状态时重扫很频繁。
+static SCAN_ERROR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 挂载成功但读不出曲库，通常是文件系统或目录枚举出错，必须让用户看到。
+fn report_scan_error(mounted: bool, root_readable: bool, root: &str) {
+    if !(mounted && !root_readable) {
+        SCAN_ERROR.store(false, Ordering::Relaxed);
+        return;
+    }
+    if SCAN_ERROR.swap(true, Ordering::Relaxed) { return; }
+    system::event::report(
+        monotonic_us() / 1000,
+        system::event::Kind::Mount,
+        "fs_error",
+        format!("曲库无法读取 · {root}"),
+    );
+}
+
+#[test]
+fn only_a_mounted_but_unreadable_card_is_a_filesystem_error() {
+    report_scan_error(true, true, MOUNT_POINT);
+    assert!(!SCAN_ERROR.load(Ordering::Relaxed));
+    report_scan_error(false, false, MOUNT_POINT);
+    assert!(!SCAN_ERROR.load(Ordering::Relaxed));
+    report_scan_error(true, false, MOUNT_POINT);
+    assert!(SCAN_ERROR.load(Ordering::Relaxed));
+    // 同一次故障里重扫不重复上报。
+    report_scan_error(true, false, MOUNT_POINT);
+    assert!(SCAN_ERROR.load(Ordering::Relaxed));
+    // 恢复之后再次出错仍要报。
+    report_scan_error(true, true, MOUNT_POINT);
+    assert!(!SCAN_ERROR.load(Ordering::Relaxed));
 }
 
 fn block_present(name: &str) -> bool {
@@ -1021,6 +1134,22 @@ fn try_mount_card() -> bool {
         }
     }
     false
+}
+
+/// UI 发现卡在位却没挂上时发起的那次尝试。只有这里失败才算“挂载失败”，
+/// 开机时卡还没挂上的那一小段窗口不算。
+fn attempt_mount_card() -> CardState {
+    let ok = try_mount_card();
+    let ro = if ok { card_ro(&read_mounts()) } else { None };
+    if !ok {
+        system::event::report(
+            monotonic_us() / 1000,
+            system::event::Kind::Mount,
+            "mount_fail",
+            "TF 卡挂载失败",
+        );
+    }
+    CardState { mounted: ok, present: true, mount_attempt: true, ro }
 }
 
 fn unmount_card() {
@@ -2104,7 +2233,12 @@ fn main() {
     let mut cache_fingerprint = cached_fingerprint(&cache_text);
     let cached_n = cached.len();
     shell.set_tracks(cached);
-    shell.device.card_ok = mounted_at(MOUNT_POINT);
+    // 事件流先建立：挂载、电源这些生产者都在后台线程，第一条记录应当来自这次启动。
+    system::event::init(system::event::LOG, monotonic_us() / 1000, realtime_us() / 1000);
+    let boot_mounts = read_mounts();
+    shell.device.card_ok = table_mounted(&boot_mounts, MOUNT_POINT);
+    shell.device.card_ro = card_ro(&boot_mounts);
+    report_card(shell.device.card_ok, card_present(), shell.device.card_ro);
     // 缓存曲库就是上次扫描的结果：先恢复上次播放状态，不等卡片挂载和走查。
     // 如果之后扫描发现曲库变了，publish_scan 会按路径重映射当前曲与队列。
     if let Some(txt) = saved_state.take() {
@@ -2126,6 +2260,8 @@ fn main() {
     let mut card_request = monitor_card(card_tx.clone(), card_sample);
     let mut card_check_inflight = false;
     let mut card_unmount_inflight = false;
+    // 已经提示过的新事件数，避免同一条记录重复弹提示。
+    let mut shown_events: u32 = 0;
     let mut scan_epoch = 1u64;
     let mut scan_inflight = true;
     let mut scan_pending = false;
@@ -2968,6 +3104,10 @@ fn main() {
                 let cancelled=shell.scan_job.cancelled();
                 shell.scan_complete(res.root_readable && res.mounted);
                 shell.device.card_ok = res.mounted;
+                // 被取消的扫描也会返回“不可读”，那不是文件系统出错。
+                if !cancelled {
+                    report_scan_error(res.mounted, res.root_readable, &res.root);
+                }
                 let changed = scan_changed(&res.tracks, &shell.tracks);
                 if changed && std::env::var_os("R3_UXPROBE").is_some() {
                     let mut first = None;
@@ -3088,6 +3228,21 @@ fn main() {
         // Device data every couple of seconds.
         if poller.refresh(&mut shell, false) {
             dirty = true;
+            // 事件流只读：真有新记录才提示一次。同一状态重复上报只是次数
+            // 增加，不重复弹提示，详情留给 `events.log` 与存储页。
+            if let Some(sink) = system::event::sink() {
+                let fresh = sink.fresh();
+                if fresh != shown_events {
+                    shown_events = fresh;
+                    if let Some(ev) = sink.latest(None) {
+                        // 正常挂载不打扰用户，只有故障与只读才弹提示。
+                        if ev.code != "card_ok" {
+                            shell.show_toast(ev.detail);
+                            dirty = true;
+                        }
+                    }
+                }
+            }
         }
 
         // Card insert / removal: /proc/mounts and mount/umount may block on
@@ -3107,6 +3262,10 @@ fn main() {
             card_check_inflight = false;
             let mounted = state.mounted;
             let present = state.present;
+            if shell.device.card_ro != state.ro {
+                shell.device.card_ro = state.ro;
+                dirty = true;
+            }
             let was_card_ok = shell.device.card_ok;
             if !mounted && !present {
                 card_unmount_inflight = false;
@@ -3116,8 +3275,7 @@ fn main() {
                 card_check_inflight = true;
                 std::thread::spawn(move || {
                     background_priority();
-                    let ok = try_mount_card();
-                    let _ = tx.send(CardState { mounted: ok, present: true, mount_attempt: true });
+                    let _ = tx.send(attempt_mount_card());
                 });
             } else if !mounted || !present {
                 if was_card_ok || !shell.tracks.is_empty() || scan_pending {

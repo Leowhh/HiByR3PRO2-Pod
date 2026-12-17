@@ -22,11 +22,9 @@ pub fn bus(plugged:bool)->Bus{
     let role=UsbRole::detect(attached,&read_trim("/sys/class/typec/port0/data_role").unwrap_or_default());
     let mut b=Bus {role,rtc:read_i64("/sys/class/rtc/rtc0/hctosys")==Some(1),..Bus::default()};
     if role==UsbRole::Host{
-        b.otg_disk=fs::read_to_string("/proc/mounts").is_ok_and(|s|s.lines().any(|l|{
-            let mut words=l.split_whitespace();
-            words.next().is_some_and(|p|p.starts_with("/dev/sd")||p.starts_with("/dev/block/sd")) &&
-            words.next().is_some_and(|m|["/data/mnt/","/usr/data/mnt/","/mnt/","/media/","/run/media/"].iter().any(|p|m.starts_with(p)))
-        }));
+        // 角色判定同样交给 system::mounts，这里不再维护第二份前缀表。
+        b.otg_disk=crate::system::mounts::parse(&fs::read_to_string("/proc/mounts").unwrap_or_default())
+            .usb().is_some();
     }
     if role!=UsbRole::Device{return b}
     b.mv=read_i64("/sys/class/power_supply/mp2731-charger/input_voltage_settled")

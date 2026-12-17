@@ -295,6 +295,8 @@ pub struct Device {
     pub card_used: u64,
     pub card_total: u64,
     pub card_ok: bool,
+    /// TF 卡的只读原因；未挂载为 None。用来在存储页解释为什么写不进去。
+    pub card_ro: Option<crate::system::mounts::ReadOnly>,
     pub data_used: u64,
     pub data_total: u64,
     pub serial: String,
@@ -335,6 +337,7 @@ impl Default for Device {
             card_used: 139_400_000_000,
             card_total: 255_800_000_000,
             card_ok: true,
+            card_ro: None,
             data_used: 0,
             data_total: 0,
             serial: "8bae2bfe8496c40".into(),

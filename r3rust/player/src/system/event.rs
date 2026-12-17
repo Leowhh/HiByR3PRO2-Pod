@@ -1,8 +1,10 @@
 //! 单一系统事件流：挂载、电源、看门狗与校时都往这里写，UI 只读最近的记录。
 //!
-//! 生产者是各自的后台线程，读者是 UI 与 `events.log`。这里是纯内存结构，
-//! 落在哪一行由调用方决定，便于宿主测试。
+//! 生产者是各自的后台线程，读者是 UI 与 `events.log`。`Log` 是纯内存结构，
+//! 便于宿主测试；`Sink` 把它包成跨线程共享并追加落盘的那一份。
 use std::collections::VecDeque;
+use std::io::Write;
+use std::sync::{Mutex, OnceLock};
 
 /// 落盘路径。与 ui.conf、preferences-v1.txt 同在 /usr/data/r3dev 下。
 pub const LOG: &str = "/usr/data/r3dev/events.log";
@@ -110,10 +112,111 @@ impl Log {
 
     /// 一行一条，字段顺序固定，便于 grep 与人工对读。
     pub fn line(e: &Event) -> String {
-        match e.count {
-            1 => format!("{} {} {} {}", e.at, e.kind.tag(), e.code, e.detail),
-            n => format!("{} {} {} x{} {}", e.at, e.kind.tag(), e.code, n, e.detail),
+        let head = match e.count {
+            1 => format!("{} {} {}", e.at, e.kind.tag(), e.code),
+            n => format!("{} {} {} x{}", e.at, e.kind.tag(), e.code, n),
+        };
+        // 有些事件只有类别没有细节，不要留一个空字段。
+        if e.detail.is_empty() { head } else { format!("{head} {}", e.detail) }
+    }
+}
+
+/// 进程级事件流：生产者来自各个后台线程，读者是 UI 与日志文件。
+///
+/// 生产者只在状态发生变化时上报，所以这里不需要额外限流；合并窗口只用来
+/// 抵挡“同一状态被短时间重复上报”，例如挂载失败后每 600 毫秒重试一次。
+/// 合并进来的重复只更新内存里的次数，不再写盘，避免卡在故障状态时把日志
+/// 无限拉长；`events.log` 记的是“什么时候开始出现什么故障”。
+pub struct Sink {
+    log: Mutex<Log>,
+    file: Mutex<Option<std::fs::File>>,
+    /// 落盘时间换算：单调毫秒 + 偏移 = 墙钟毫秒。
+    offset_ms: i64,
+    /// 新记录计数。UI 用它判断有没有该提示的事件，合并进来的重复不加。
+    fresh: std::sync::atomic::AtomicU32,
+}
+
+impl Sink {
+    /// 只在内存里记录，宿主预览与单测使用。
+    pub fn memory() -> Self {
+        Self {
+            log: Mutex::new(Log::new()),
+            file: Mutex::new(None),
+            offset_ms: 0,
+            fresh: std::sync::atomic::AtomicU32::new(0),
         }
+    }
+
+    /// 追加写入 `path`。`mono_ms` 与 `wall_ms` 取自同一时刻，用来把事件的
+    /// 单调时间换成日志里可读的墙钟。打不开就退化成只记内存。
+    pub fn open(path: &str, mono_ms: u64, wall_ms: u64) -> Self {
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .ok();
+        Self {
+            log: Mutex::new(Log::new()),
+            file: Mutex::new(file),
+            offset_ms: wall_ms as i64 - mono_ms as i64,
+            fresh: std::sync::atomic::AtomicU32::new(0),
+        }
+    }
+
+    /// 记录一条事件。返回 true 表示这是新的一条，false 表示合并进了上一条。
+    pub fn report(&self, at: u64, kind: Kind, code: &'static str, detail: impl Into<String>) -> bool {
+        let mut log = self.log.lock().unwrap_or_else(|e| e.into_inner());
+        let before = log.len();
+        let mut ev = log.push(at, kind, code, detail).clone();
+        let fresh = log.len() != before;
+        drop(log);
+        if !fresh {
+            return false;
+        }
+        self.fresh.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut file = self.file.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(file) = file.as_mut() {
+            ev.at = (ev.at as i64 + self.offset_ms).max(0) as u64;
+            // 写盘失败只是少一条诊断，不能反过来打断生产者。
+            let _ = writeln!(file, "{}", Log::line(&ev));
+        }
+        true
+    }
+
+    /// 到目前为止新建过多少条记录。
+    pub fn fresh(&self) -> u32 {
+        self.fresh.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn latest(&self, kind: Option<Kind>) -> Option<Event> {
+        self.log.lock().unwrap_or_else(|e| e.into_inner()).latest(kind).cloned()
+    }
+
+    pub fn len(&self) -> usize {
+        self.log.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    pub fn dropped(&self) -> u32 {
+        self.log.lock().unwrap_or_else(|e| e.into_inner()).dropped()
+    }
+}
+
+static SINK: OnceLock<Sink> = OnceLock::new();
+
+/// 初始化进程级事件流。重复调用保留第一次的实例。
+pub fn init(path: &str, mono_ms: u64, wall_ms: u64) {
+    let _ = SINK.set(Sink::open(path, mono_ms, wall_ms));
+}
+
+pub fn sink() -> Option<&'static Sink> {
+    SINK.get()
+}
+
+/// 生产者用的便捷入口。未初始化时静默丢弃，调用方不必各自判空。
+pub fn report(at: u64, kind: Kind, code: &'static str, detail: impl Into<String>) -> bool {
+    match SINK.get() {
+        Some(sink) => sink.report(at, kind, code, detail),
+        None => false,
     }
 }
 
@@ -171,5 +274,38 @@ mod tests {
         log.push(1_300, Kind::Mount, "mount_fail", "/dev/mmcblk0p1 vfat");
         let two = log.latest(None).unwrap();
         assert_eq!(Log::line(two), "1300 mount mount_fail x2 /dev/mmcblk0p1 vfat");
+    }
+
+    #[test]
+    fn a_repeat_updates_the_count_without_growing_the_file() {
+        let sink = Sink::memory();
+        assert!(sink.report(1_000, Kind::Mount, "mount_fail", "sd_0"));
+        assert_eq!(sink.fresh(), 1);
+        assert!(!sink.report(2_000, Kind::Mount, "mount_fail", "sd_0"));
+        // 合并进来的重复不能算新记录，否则 UI 会为同一个故障反复弹提示。
+        assert_eq!(sink.fresh(), 1);
+        assert_eq!(sink.len(), 1);
+        assert_eq!(sink.latest(None).unwrap().count, 2);
+        // 超窗后是一条新记录，读写端都应看到。
+        assert!(sink.report(9_000, Kind::Mount, "mount_fail", "sd_0"));
+        assert_eq!((sink.len(), sink.fresh()), (2, 2));
+    }
+
+    #[test]
+    fn the_log_file_keeps_only_new_events_in_wall_clock() {
+        let path = std::env::temp_dir().join(format!("r3-events-{}.log", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let name = path.to_string_lossy().into_owned();
+        // 单调 5 秒处对应墙钟 100000005000，落盘应写成墙钟毫秒。
+        let sink = Sink::open(&name, 5_000, 100_000_005_000);
+        sink.report(6_000, Kind::Mount, "card_ro_kernel", "TF 卡只读 · 内核");
+        sink.report(7_000, Kind::Mount, "card_ro_kernel", "TF 卡只读 · 内核");
+        sink.report(20_000, Kind::Clock, "rtc_written", "");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        assert_eq!(lines[0], "100000006000 mount card_ro_kernel TF 卡只读 · 内核");
+        assert_eq!(lines[1], "100000020000 clock rtc_written");
+        let _ = std::fs::remove_file(&path);
     }
 }

@@ -28,23 +28,13 @@ struct Drives {
     tf: Option<PathBuf>,
     usb: Option<PathBuf>,
 }
+/// 卡的挂载点与 U 盘的角色判定只在 `system::mounts` 实现一份。
 fn drives(s: &str) -> Drives {
-    let mut d = Drives::default();
-    for line in s.lines() {
-        let mut fields = line.split_whitespace();
-        let Some(src) = fields.next() else { continue };
-        let Some(m) = fields.next() else { continue };
-        if matches!(m,"/data/mnt/sd_0"|"/usr/data/mnt/sd_0") {
-            d.tf = Some(m.into())
-        } else if (src.starts_with("/dev/sd") || src.starts_with("/dev/block/sd"))
-            && ["/data/mnt/", "/usr/data/mnt/", "/mnt/", "/media/", "/run/media/"]
-                .iter()
-                .any(|p| m.starts_with(p))
-        {
-            d.usb = Some(m.replace("\\040", " ").into());
-        }
+    let table = crate::system::mounts::parse(s);
+    Drives {
+        tf: table.card().map(|e| PathBuf::from(&e.point)),
+        usb: table.usb().map(|e| PathBuf::from(&e.point)),
     }
-    d
 }
 fn book(t: &Track) -> bool {
     t.path.split('/').any(|p| {

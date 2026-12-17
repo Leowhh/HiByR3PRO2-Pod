@@ -373,7 +373,23 @@ pub(crate) fn storage_page(host: &Shell, c: &mut Canvas, font: &mut Text) {
             );
         }
         font.draw(c, MARGIN, 580, "存储卡为 TF 卡 · 内部为系统分区", 20.0, t.text3, 220);
+        card_status_line(host, c, font, 536);
     }
+}
+
+/// TF 卡出问题时才多一行说明。只读要指明原因：主动保护可以恢复，内核只读
+/// 多半是文件系统出错，两者对用户下一步该做什么完全不同。
+fn card_status_line(host: &Shell, c: &mut Canvas, font: &mut Text, y: i32) {
+    use crate::system::mounts::ReadOnly;
+    let t = host.th;
+    let text = match (host.device.card_ok, host.device.card_ro) {
+        (false, _) => "TF 卡未挂载",
+        (true, Some(ReadOnly::Guarded)) => "TF 卡只读 · 已主动保护",
+        (true, Some(ReadOnly::Kernel)) => "TF 卡只读 · 内核报告，请检查文件系统",
+        // 正常可写不额外占一行，页脚已经说明了卡的类型。
+        _ => return,
+    };
+    font.draw(c, MARGIN, y, text, 20.0, t.danger, 240);
 }
 
 // ---- 关于 ---------------------------------------------------------------

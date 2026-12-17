@@ -29,7 +29,7 @@
 | 电源状态机 | `Discharging/Charging/Full/ChargeLimited/UsbDacNoCharge`，输入 PMIC 状态、温度与 Type-C 协商结果 | 充电上限（阈值+回差+温度+拔线释放），默认关；供电协商可见（实际电压/限流/是否 PD）并据此设输入限流 |
 | 生命周期 | 看门狗外部心跳、启动健康检查、浅待机与 RTC 唤醒、RTC 回写与 NTP | 看门狗自恢复 + 浅待机 + 定时唤醒 |
 
-阶段划分（每阶段独立可真机验收、可回退）：**P0（已完成 2026-12-17）** 三模块接口与单测骨架，不动行为，并取证 Type-C 协商节点（`/sys/class/typec/port0`、`port0-partner`、`mp2731-charger` 的 `input_*` 与 `sdp_current_max`）；P1 故障可见；P2 看门狗（必须在待机之前）；P3 浅待机与唤醒源矩阵；P4 充电上限、供电协商联动与校时。
+阶段划分（每阶段独立可真机验收、可回退）：**P0（已完成 2026-12-17）** 三模块接口与单测骨架，不动行为，并取证 Type-C 协商节点（`/sys/class/typec/port0`、`port0-partner`、`mp2731-charger` 的 `input_*` 与 `sdp_current_max`）；**P1（已完成 2026-12-17）** 故障可见；P2 看门狗（必须在待机之前）；P3 浅待机与唤醒源矩阵；P4 充电上限、供电协商联动与校时。
 
 验收口径：卡死注入 ≤30 s 自恢复且 ADB 始终可救；断电/待机/重启 20 次播放位置与队列零丢失；浅待机 8 h 掉电达标（先测基线再定）；断电重启时间误差 ≤2 s；上述故障均有 UI 提示与事件记录。
 
@@ -38,6 +38,15 @@
 P0 交付（2026-12-17）：新增 `src/system/`，含 `event`（统一事件流与 3 秒合并窗口）、`mounts`（`/proc/mounts` 单一解析器，U 盘根补上原厂的 `/tmp/mass_storage/`，只读原因分“主动保护/内核只读”）、`power`（放电/充电/充满/限充/USB DAC 五态，限充阈值+3 点回差+温度上限）、`pd`（Type-C 协商只读，节点缺失降级为未知）。四个模块都没有调用方，宿主测试新增 20 条、总计 346 通过 / 24 忽略；交叉编译产物 sha256 `65ccb1c4d69ad769df136ed9e36574ba8fd268e6d4c86636fb3d26e936780e9d` 已上机，启动日志为 `1.0.0.145: normal scheduler`，曲库缓存命中 4628 首、挂载与翻页均正常。改完 `pd` 的布尔节点解析后重新交叉编译，产物哈希与改前完全一致，说明这四个模块没有进入二进制，本阶段确实没有改变运行行为。
 
 插线实测（充满态）：`port0` 为 `power_role=source [sink]`、`data_role=host [device]`、`usb_power_delivery_revision=3`、`usb_typec_revision=1.2`、`power_operation_mode=default`；`port0-partner` 只有 `accessory_mode`、`identity`、`power`、`supports_usb_power_delivery=no`，没有 `usb_power_delivery/` 子目录；`fusb302-typec-source-power` 为 `online=1`、`voltage_now=5000000`、`current_max=0`、`status=Not charging`；`mp2731-charger` 为 `input_current_limited=2000000`、`input_voltage_settled=4920000`、`sdp_current_max=0`、`input_suspend=0`、`typec_power_role=sink`、`real_type=USB`、`temp=20`；`battery` 为 `capacity=100`、`status=Full`。结论：内核有 PD 能力但没有 PD 契约，输入固定在 2A；布尔节点输出 `yes`/`no` 而非 `1`/`0`，解析层两种都接受。P4 的供电协商联动以此为准，不假设能切换到 PDO/PPS。
+
+P1 交付（2026-12-17）：把 `system::event` 与 `system::mounts` 接进三条真实路径。
+
+- 挂载表：`main.rs` 的 `mounted_at`/`try_mount_card`/`card_sample`、`shelf::drives`、`peripherals::bus` 全部改走 `system::mounts`，`/proc/mounts` 只剩一处解析，卡的挂载点只在 `mounts::CARD_POINTS` 维护。设备上卡实际挂在 `/usr/data/mnt/sd_0`，`/data` 是指向 `/usr/data` 的符号链接，比对挂载点前仍先 canonicalize。
+- 只读原因：`Table::ro_reason` 区分 `Guarded`（本机卡标识主动保护）与 `Kernel`（内核/文件系统给出），存储页在异常时多一行说明，正常可写不占位。
+- 事件与告警：卡状态按边沿上报（2 秒采样，状态不变不重复写盘），`events.log` 只在新事件时落一行、时间写墙钟毫秒，合并进来的重复只累加内存里的次数；UI 在新记录出现时弹一次底部提示，正常挂载不提示。
+- 曲库读不出来（已挂载但根目录不可读）记 `fs_error`，同一次故障只报一次；被取消的扫描不算故障。
+- 验证：宿主 351 通过 / 24 忽略，新增 5 条（事件落盘与合并、卡状态边沿、只读原因、扫描失败边沿）。真机用受控手段把同一张卡依次改成「主动保护」与「内核只读」再恢复，`/usr/data/r3dev/events.log` 依次为 `card_ok` → `card_ro_guarded` → `card_ok` → `card_ro_kernel` → `card_ok`，卡已恢复 rw、`card-guard-v1` 已删除。交叉编译产物 sha256 `aefb285bf20dfa68544e192da6d947934b9f780ff604713293d1b96aa4bd9f9e`（7675232 字节）已上机，启动与运行日志没有 `phase … ms` 停顿。
+- 已知限制：底部提示沿用既有绘制顺序，会被锁屏盖住，解锁状态下的提示外形本轮没有截图取证；`fs_error` 只有代码路径与单测，尚未注入真实坏文件系统。本次未改渲染与输入调度，[r144 的满帧证据](hardware/frames-r144.md)仍然适用。
 
 ## 下一次提交前
 
