@@ -251,7 +251,7 @@ impl Preferences {
             "width" => 100,
             "step" | "filter" => 2,
             "percentage" | "lock" | "clock24" | "memory" | "dsdReceiver" => 1,
-            "card" | "led" | "remote" => 1,
+            "card" | "led" | "remote" | "standby" => 1,
             "hz0" => 1,
             "hz1" => 3,
             "hz2" => 5,

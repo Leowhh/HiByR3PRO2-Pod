@@ -963,6 +963,32 @@ mod tests {
         }
     }
     #[test]
+    fn the_battery_page_switches_shallow_standby_and_defaults_on() {
+        let mut h = Shell::new();
+        h.lock = 0;
+        h.route = Route::Settings;
+        let mut app = SettingsApp::new();
+        app.page = Page::Menu("电池与关机");
+        assert_eq!(h.prefs.get("standby"), 1);
+        // 逐行找“浅待机”这一行，再点开关位置切换；写进偏好即调用方会落盘。
+        let mut target = None;
+        let mut y = 112;
+        while y < 1200 && target.is_none() {
+            if let Some((r, top)) = app.hit(&h, y) {
+                if matches!(r.kind, Switch("standby")) {
+                    target = Some((r, top));
+                }
+            }
+            y += 6;
+        }
+        let (row, top) = target.expect("浅待机开关");
+        assert!(!row.name.is_empty());
+        app.menu_tap(&mut h, 410, top + 20, 90);
+        assert_eq!(h.prefs.get("standby"), 0);
+        app.menu_tap(&mut h, 410, top + 20, 120);
+        assert_eq!(h.prefs.get("standby"), 1);
+    }
+    #[test]
     fn usage_drag_and_time_filter_are_separate_from_scroll(){
         let mut h=Shell::new();
         let mut a=SettingsApp::new();

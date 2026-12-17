@@ -614,9 +614,10 @@ pub(super) fn rows(id: S, h: &Shell) -> Vec<Row> {
             go("电量统计", "usageIO"),
             sw("电量百分比", "percentage"),
             group(""),
+            sw("浅待机","standby"),
             Row::new("省电关机","battery",Choice("off",&["关闭","5 分钟","10 分钟","15 分钟","30 分钟","60 分钟"])),
             Row::new("睡眠定时","moon",Choice("sleep",SLEEP)),
-            note("暂停且未接电时，空闲到期提示关机。\n睡眠定时只执行一次。"),
+            note(if v("standby")==1 {"熄屏且无播放两分钟后进入浅待机，按电源键或\n触摸即返回。暂停且未接电时空闲到期提示关机。"}else {"浅待机已关闭。暂停且未接电时空闲到期\n提示关机，睡眠定时只执行一次。"}),
             act("关机", "power", "power"),
         ],
         "电池状态" => vec![

@@ -3019,6 +3019,7 @@ fn main() {
         // 待机 = 面板已下电 + 背光 0 + 不渲染 + 记基线，任何输入立刻回亮屏。
         match standby_since {
             None => {
+                let on = shell.prefs.get("standby") == 1;
                 let info = system::standby::Idle {
                     lit: display.lit,
                     playing: active,
@@ -3026,7 +3027,11 @@ fn main() {
                     wireless_out: shell.device.wireless.is_some(),
                     idle_ms: clock.saturating_sub(activity),
                 };
-                if system::standby::gate(&info).ready() {
+                let verdict = system::standby::gate(&info);
+                if !on {
+                    // 设置里关掉后不再进待机，也不留被挡记录。
+                    standby_block = None;
+                } else if verdict.ready() {
                     standby_since = Some(clock);
                     standby_sample_at = Instant::now();
                     standby_block = None;
@@ -3046,7 +3051,6 @@ fn main() {
                 } else if !info.lit && info.idle_ms >= system::standby::STANDBY_IDLE_MS {
                     // 熄屏够久却没进待机时说明原因，否则“灯不灭”只能靠猜。
                     // 只在原因变化时记一条，避免日志刷屏。
-                    let verdict = system::standby::gate(&info);
                     if standby_block != Some(verdict) {
                         standby_block = Some(verdict);
                         system::event::report(monotonic_us() / 1000, system::event::Kind::Power,
