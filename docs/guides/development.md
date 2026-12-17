@@ -103,3 +103,47 @@ docker exec -e CARGO_NET_OFFLINE=true -e RUSTC_BOOTSTRAP=1 \
 修改 [Cargo.toml](../../r3rust/player/Cargo.toml) 的 `x.y.z+数字` 版本并同步锁文件。[build.rs](../../r3rust/player/build.rs) 生成设备版本号。编译时需要 `assets/`、`ape-decoder/`、`r3jpeg/`、`minimp3/` 和 `r3eq/`。用 `git status --short --untracked-files=all -- r3rust/player` 核对新增文件。
 
 保留一份可编辑源码。归档记录版本、Git 修订、工作区差异、二进制指纹、测试条件与日志。旧机上的 `out/r110` 至 `out/r140` 历史源码已压缩为各自目录下的 `player-source.tar.gz`，r141 留有 `r141.tar.gz`。这些本机归档不参与构建，旧脚本里的 `out/r版本/player` 路径已停用。
+
+## 6. 分支与发布
+
+每个版本走一条分支。`main` 只保留已验证的版本，改动在 `rNNN` 分支完成，合并后打同名 tag。
+
+**单一工作区**：始终在本仓库根目录开发，[r3rust/player](../../r3rust/player/) 是唯一源码目录。不要复制 crate，也不要从 `r3rust/out/` 拉出新的开发目录。
+
+```sh
+git fetch origin
+git switch main && git pull --ff-only
+git switch -c r142
+# 开发、测试、真机验证
+git switch main && git pull --ff-only
+git merge --no-ff r142
+git push origin main
+git push origin r142
+git tag r142 && git push origin r142
+```
+
+**提交信息**：标题用 `r142: <主题>`，正文写改动点、影响的阶段耗时与证据路径。
+
+**合并门禁**
+
+| 检查 | 要求 |
+| --- | --- |
+| 版本 | `Cargo.toml` 改 `x.y.z+NNN`，设备显示 `x.y.z.NNN`，锁文件同步 |
+| 新增文件 | `git status --short --untracked-files=all -- r3rust/player` 无遗漏 |
+| 宿主测试 | 默认 324 项通过；扩展 348 项按 [第 1 节](#1-宿主测试)环境执行 |
+| 预览 | `R3_SCENES` 导出 PPM，确认布局无回归 |
+| 交叉编译 | `sh r3rust/build.sh player`，记录 `file` 输出与 SHA-256 |
+| 真机 | 按[真机调试](device.md)验证，保留全部有效轮次与超限记录 |
+| 文档 | 更新[开发看板](../DEV-BOARD.md)，未达门槛不标通过 |
+
+**并行协作**
+
+- 开分支前与推送前都执行 `git fetch`；`main` 只用 `--ff-only` 更新，不改写已推送历史，不 force push。
+- 版本号先占先得：同一 `rNNN` 只由一个分支使用，另一处改动顺延到下一个版本号。
+- 冲突只在分支内解决，不在 `main` 上直接改代码。
+
+**证据归档**
+
+- 测量数据写入 `docs/measurements/rNNN-*.csv`，随仓库跟踪。
+- `r3rust/out/` 被 `.gitignore` 排除，确需入库的证据用 `git add -f` 显式添加。
+- 设备程序建议作为 GitHub Release 附件，避免仓库随时间累积数 MB 二进制。
