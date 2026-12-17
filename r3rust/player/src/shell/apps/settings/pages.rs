@@ -2,24 +2,30 @@ use crate::canvas::{blend565, mix, rgb, shade, Canvas};
 use crate::font::Text;
 use crate::shell::apps::tools::{battery_page, storage_page};
 use crate::shell::{
-    card, draw_slider_card, draw_switch, fmt_size, page_header, section_label, Rect, Shell, H, W,
+    card, draw_slider_card, draw_switch, page_header, section_label, Rect, Shell, H, W,
 };
 use crate::theme::{icon, Icon, Theme, CONTENT_W, MARGIN};
 
 use super::lists::RowKind;
 use super::{
-    eq_band_col, eq_knob_y, eq_preamp_row, eq_preset_rect, eq_switch_row, root_switch_rect,
-    slider_rect, toggle_switch_rect, Page, RootRow, SettingsApp, Target, LIST_TOP, ROOT, ROW_H, TOP,
+    eq_band_col, eq_knob_y, eq_preamp_row, eq_preset_rect, eq_switch_row, slider_rect,
+    toggle_switch_rect, Page, SettingsApp, LIST_TOP, TOP,
 };
-use super::{EQ_CARD_H, EQ_CARD_Y, EQ_FREQ_Y, EQ_LABEL_Y, EQ_PRE_H, EQ_PRESET_H, EQ_SW_H,
-    EQ_TRACK_H, EQ_TRACK_W, EQ_TRACK_Y, EQ_VAL_Y};
+use super::{
+    EQ_CARD_H, EQ_CARD_Y, EQ_FREQ_Y, EQ_LABEL_Y, EQ_PRESET_H, EQ_PRE_H, EQ_SW_H, EQ_TRACK_H,
+    EQ_TRACK_W, EQ_TRACK_Y, EQ_VAL_Y,
+};
 
 impl SettingsApp {
     // ---- 绘制 ------------------------------------------------------------
 
     pub(super) fn draw_page(&self, page: Page, host: &Shell, c: &mut Canvas, font: &mut Text) {
+        if super::picker::handles(page){
+            self.picker.draw(host,c,font,self.scroll,self.back_drag && self.slide.is_some_and(|s|s.from==s.to));return
+        }
+        if super::lab::handles(page){ self.lab.draw(host,c,font); return }
         match page {
-            Page::Root => self.draw_root(host, c, font),
+            Page::Root | Page::Menu(_) => self.draw_menu(super::menu::name(page), host, c, font),
             Page::Wifi => self.draw_wifi(host, c, font),
             Page::Bt => self.draw_bt(host, c, font),
             Page::Display => self.draw_display(host, c, font),
@@ -49,9 +55,9 @@ impl SettingsApp {
         };
         let rows = [
             ("型号", "HiBy R3 PRO II".to_string()),
-            ("芯片", "Ingenic X1600 · MIPS32".to_string()),
-            ("系统", "r3player shell 2".to_string()),
-            ("构建", host.device.build.clone()),
+            ("CPU 型号", "君正 X1600E".to_string()),
+            ("系统版本", host.device.build.clone()),
+            ("DAC 芯片", "CS43198 × 2".to_string()),
             ("内核", "Linux 4.4.94".to_string()),
             ("运行内存", mem),
             ("CPU", format!("{}%", self.cpu_pct)),
@@ -80,96 +86,6 @@ impl SettingsApp {
         c.gradient_v(0, 0, W, TOP, top, t.bg);
         icon(c, Icon::Back, 52, 92, 40, t.text2);
         font.draw(c, 104, 112, title, 52.0, t.text, 255);
-    }
-
-    fn draw_root(&self, host: &Shell, c: &mut Canvas, font: &mut Text) {
-        let t = host.th;
-        self.draw_header(host, c, font, "设置");
-        c.set_clip(0, TOP, W, H - TOP);
-        let mut y = 164 - self.scroll;
-        for sec in ROOT {
-            let n = sec.rows.len() as i32;
-            if y > TOP - 40 && y < H + 40 {
-                section_label(c, font, t, sec.label, y);
-            }
-            let card_y = y + 14;
-            let cr = Rect {
-                x: MARGIN,
-                y: card_y,
-                w: CONTENT_W,
-                h: n * ROW_H,
-            };
-            if cr.y < H && cr.y + cr.h > TOP {
-                card(c, t, cr);
-            }
-            for (i, row) in sec.rows.iter().enumerate() {
-                let r = Rect {
-                    x: MARGIN,
-                    y: card_y + i as i32 * ROW_H,
-                    w: CONTENT_W,
-                    h: ROW_H,
-                };
-                if r.y + r.h < TOP || r.y > H {
-                    continue;
-                }
-                self.draw_root_row(host, c, font, row, r);
-                if i as i32 + 1 < n {
-                    let sep = blend565(t.bg, t.rim, 14);
-                    c.rect(r.x + 96, r.y + r.h - 1, r.w - 116, 1, sep);
-                }
-            }
-            y = card_y + n * ROW_H + 42;
-        }
-        c.clear_clip();
-        self.draw_scrollbar(c, t, TOP, self.max_scroll(host));
-    }
-
-    fn draw_root_row(&self, host: &Shell, c: &mut Canvas, font: &mut Text, row: &RootRow, r: Rect) {
-        let t = host.th;
-        icon(c, row.ic, r.x + 46, r.y + r.h / 2, 30, t.text2);
-        font.draw(c, r.x + 96, r.y + r.h / 2 + 10, row.title, 28.0, t.text, 255);
-        if row.target == Target::Theme {
-            draw_switch(c, t, root_switch_rect(r), t.dark);
-            return;
-        }
-        let v = self.root_value(host, row.target);
-        if !v.is_empty() {
-            let v = font.ellipsize(&v, 20.0, 176);
-            font.draw_right(c, r.x + r.w - 52, r.y + r.h / 2 + 8, &v, 20.0, t.text3, 230);
-        }
-        icon(c, Icon::ChevronRight, r.x + r.w - 30, r.y + r.h / 2, 22, t.text3);
-    }
-
-    fn root_value(&self, host: &Shell, target: Target) -> String {
-        let d = &host.device;
-        match target {
-            Target::Wifi => {
-                if !d.wifi_up {
-                    "关闭".into()
-                } else if d.wifi_ssid.is_empty() {
-                    "已开启".into()
-                } else {
-                    d.wifi_ssid.clone()
-                }
-            }
-            Target::Bt => {
-                if !d.bt_up {
-                    "关闭".into()
-                } else if let Some(dev) = d.bt_devices.iter().find(|x| x.connected) {
-                    dev.name.clone()
-                } else {
-                    "已开启".into()
-                }
-            }
-            Target::Display => format!("{}%", host.brightness),
-            Target::Sound => format!("{}%", host.vol),
-            Target::Battery => format!("{}%", d.battery),
-            Target::Storage => format!(
-                "可用 {}",
-                fmt_size(d.card_total.saturating_sub(d.card_used))
-            ),
-            _ => String::new(),
-        }
     }
 
     fn draw_wifi(&self, host: &Shell, c: &mut Canvas, font: &mut Text) {
@@ -246,10 +162,13 @@ impl SettingsApp {
         signal_bars(c, t, r.x + 26, r.y + 38, ap.signal);
         let ssid = font.ellipsize(&ap.ssid, 26.0, 230);
         font.draw(c, r.x + 76, r.y + 42, &ssid, 26.0, t.text, 255);
-        let sub = if ap.saved { "已保存" } else { "点按连接" };
+        let sub = if ap.saved {
+            "已保存"
+        } else {
+            "点按连接"
+        };
         font.draw(c, r.x + 76, r.y + 70, sub, 18.0, t.text3, 215);
-        let connected =
-            !host.device.wifi_ssid.is_empty() && host.device.wifi_ssid == ap.ssid;
+        let connected = !host.device.wifi_ssid.is_empty() && host.device.wifi_ssid == ap.ssid;
         if connected {
             font.draw_right(c, r.x + r.w - 24, r.y + 42, "已连接", 20.0, t.accent, 255);
         } else if ap.secure {
@@ -257,98 +176,82 @@ impl SettingsApp {
         }
     }
 
-    fn draw_bt(&self, host: &Shell, c: &mut Canvas, font: &mut Text) {
-        let t = host.th;
-        self.draw_header(host, c, font, "蓝牙");
-        let r = Rect {
-            x: MARGIN,
-            y: 164,
-            w: CONTENT_W,
-            h: 104,
-        };
-        card(c, t, r);
-        icon(c, Icon::Bluetooth, r.x + 46, r.y + 52, 32, t.text2);
-        font.draw(c, r.x + 96, r.y + 62, "蓝牙", 28.0, t.text, 255);
-        draw_switch(c, t, toggle_switch_rect(), host.device.bt_up);
-        let status = if !host.device.bt_up {
-            "蓝牙已关闭".to_string()
-        } else if host.device.bt_busy {
-            "正在处理…".to_string()
-        } else if let Some(dev) = host.device.bt_devices.iter().find(|d| d.connected) {
-            format!("已连接 {}", dev.name)
-        } else if host.device.bt_scanning {
-            "正在搜索设备…".to_string()
-        } else {
-            "未连接".to_string()
-        };
-        font.draw(c, MARGIN, 334, &status, 20.0, t.text3, 235);
-        if !host.device.bt_up {
-            return;
-        }
-        c.set_clip(0, LIST_TOP, W, H - LIST_TOP);
-        for e in self.entries(host) {
-            let y = LIST_TOP + e.y - self.scroll;
-            if y + e.h < LIST_TOP || y > H {
-                continue;
-            }
-            match e.kind {
-                RowKind::Label(s) => {
-                    font.draw(c, MARGIN, y + 26, s, 22.0, t.text2, 210);
+    fn draw_bt(&self, host:&Shell,c:&mut Canvas,f:&mut Text){
+        use crate::shell::apps::{home::bold,icons::symbol};
+        let t=host.th;
+        let bg=if t.dark{rgb(11,11,11)}else{t.bg};
+        let paper=if t.dark{rgb(29,29,33)}else{0xffff};
+        let blue=rgb(20,128,245);
+        let green=rgb(45,181,96);
+        let rows=self.bt_entries(host);
+        c.fill(bg);
+        c.set_clip(0,107,W,H-126);
+        for (i,r) in rows.iter().enumerate(){
+            let y=107+r.y-self.scroll;
+            if y+r.h<107||y>H{continue;}
+            let cy=y+r.h/2;
+            match r.kind{
+                RowKind::Label(s)=>{
+                    f.draw(c,33,y+44,s,21.,t.text2,255);
+                    if s=="附近设备"{
+                        let searching=host.device.bt_scanning;
+                        f.draw_right(c,446,y+44,if searching{"搜索中…"}else{"重新搜索"},21.,if searching{t.text2}else{host.accent()},255);
+                    }
                 }
-                RowKind::Hint(s) => {
-                    font.draw(c, MARGIN, y + 28, s, 20.0, t.text3, 220);
+                RowKind::Hint(s)=>{f.draw(c,34,cy+7,s,21.,t.text2,255);}
+                RowKind::Act("耳机音量")=>{
+                    let Some(level)=host.device.bt_native else {continue};
+                    c.rrect(19,y,442,r.h,23,paper);
+                    c.rect(19,y,442,24,paper);
+                    c.rect(37,y,406,1,t.rim);
+                    f.draw(c,37,cy+8,"耳机音量",23.,t.text,255);
+                    f.draw_center(c,167,293,cy+8,&format!("{}%",(level*100+63)/127),24.,t.text2,255);
+                    c.rrect(302,cy-25,141,50,16,t.surf3);
+                    c.rect(372,cy-13,1,26,t.rim);
+                    for (x,plus,disabled) in [(337,false,level==0),(408,true,level==127)] {
+                        let ink=if disabled{t.text2}else{t.text};
+                        c.rrect(x-10,cy-2,21,4,2,ink);
+                        if plus{c.rrect(x-2,cy-10,4,21,2,ink);}
+                    }
                 }
-                RowKind::Dev(i) => self.draw_dev_row(host, c, font, i, y),
-                RowKind::Act(s) => {
-                    let r = Rect {
-                        x: MARGIN,
-                        y,
-                        w: CONTENT_W,
-                        h: 84,
-                    };
-                    card(c, t, r);
-                    font.draw_center(c, r.x, r.x + r.w, y + 52, s, 24.0, t.accent, 255);
+                RowKind::Act(label)=>{
+                    let bt=label=="蓝牙";
+                    let on=if bt{host.device.bt_up}else{host.prefs.get("autoBT")==1};
+                    c.rrect(19,y,442,r.h,23,paper);
+                    if bt {
+                        c.rrect(35,cy-24,48,48,13,blue);
+                        symbol(c,"bluetooth",59,cy,0xffff);
+                    }
+                    f.draw(c,if bt{100}else{37},cy+9,label,25.,t.text,255);
+                    if bt && host.device.bt_busy{f.draw_right(c,357,cy+7,"连接处理中…",20.,t.text2,255);}
+                    c.rrect(378,cy-18,64,36,18,if on {host.accent()}else{t.surf3});
+                    c.circle_aa(if on{424}else{396},cy,15,0xffff);
                 }
-                RowKind::Ap(_) => {}
+                RowKind::Dev(index)=>{
+                    let Some(d)=host.device.bt_devices.get(index)else{continue};
+                    let prev=i>0 && matches!(rows[i-1].kind,RowKind::Dev(_));
+                    let next=rows.get(i+1).is_some_and(|r|matches!(r.kind,RowKind::Dev(_)|RowKind::Act("耳机音量")));
+                    c.rrect(19,y,442,r.h,23,paper);
+                    if prev{c.rect(19,y,442,26,paper);c.rect(99,y,348,1,t.rim);}
+                    if next{c.rect(19,y+r.h-26,442,26,paper);}
+                    c.rrect(35,cy-24,48,48,13,if d.connected{green}else{blue});
+                    symbol(c,"phones",59,cy,0xffff);
+                    let name=f.ellipsize(&d.name,25.,if d.paired{222}else{330});
+                    f.draw(c,100,cy+if d.connected{-6}else{9},&name,25.,t.text,255);
+                    if d.connected{
+                        f.draw(c,100,cy+24,&host.bt_format(),20.,t.text2,255);
+                        symbol(c,"tick",430,cy,host.accent());
+                        f.draw_right(c,407,cy+8,"已连接",21.,t.text2,255);
+                    }else if d.paired{f.draw_right(c,441,cy+8,"已配对",21.,t.text2,255);}
+                }
+                _=>{}
             }
         }
         c.clear_clip();
-        self.draw_scrollbar(c, t, LIST_TOP, self.max_scroll(host));
-    }
-
-    fn draw_dev_row(&self, host: &Shell, c: &mut Canvas, font: &mut Text, i: usize, y: i32) {
-        let t = host.th;
-        let Some(dev) = host.device.bt_devices.get(i) else {
-            return;
-        };
-        let r = Rect {
-            x: MARGIN,
-            y,
-            w: CONTENT_W,
-            h: 96,
-        };
-        card(c, t, r);
-        let plate = if dev.connected { t.accent } else { t.surf2 };
-        c.rrect(r.x + 20, r.y + 24, 48, 48, 16, plate);
-        icon(
-            c,
-            Icon::Bluetooth,
-            r.x + 44,
-            r.y + 48,
-            24,
-            if dev.connected { t.on_accent } else { t.text2 },
-        );
-        let name = font.ellipsize(&dev.name, 24.0, 226);
-        font.draw(c, r.x + 84, r.y + 42, &name, 24.0, t.text, 255);
-        font.draw(c, r.x + 84, r.y + 68, &dev.mac, 18.0, t.text3, 210);
-        let (label, col) = if dev.connected {
-            ("断开", t.text2)
-        } else if dev.paired {
-            ("连接", t.accent)
-        } else {
-            ("配对", t.accent)
-        };
-        font.draw_right(c, r.x + r.w - 24, r.y + 46, label, 20.0, col, 255);
+        symbol(c,"back",35,80,t.text);
+        let x=240-f.width("蓝牙",30.)/2;
+        bold(f,c,x,92,"蓝牙",30.,t.text);
+        self.draw_scrollbar(c,t,107,self.max_scroll(host));
     }
 
     fn draw_display(&self, host: &Shell, c: &mut Canvas, font: &mut Text) {
@@ -357,7 +260,15 @@ impl SettingsApp {
         let r = slider_rect();
         draw_slider_card(c, font, t, r, Icon::Sun, host.brightness, t.accent);
         font.draw(c, MARGIN, 420, "拖动调节背光亮度", 20.0, t.text3, 225);
-        font.draw(c, MARGIN, 452, "最低亮度按 30 生效，避免屏幕熄灭", 18.0, t.text3, 215);
+        font.draw(
+            c,
+            MARGIN,
+            452,
+            "最低亮度按 30 生效，避免屏幕熄灭",
+            18.0,
+            t.text3,
+            215,
+        );
     }
 
     fn draw_sound(&self, host: &Shell, c: &mut Canvas, font: &mut Text) {
@@ -368,8 +279,21 @@ impl SettingsApp {
 
         let r = slider_rect();
         let vr = Rect { y: r.y - sc, ..r };
-        draw_slider_card(c, font, t, vr, Icon::Speaker, host.vol, t.accent);
-        font.draw(c, MARGIN, 340 - sc, "音量同时作用于耳机与扬声器", 20.0, t.text3, 225);
+        if host.device.line {
+            card(c,t,vr);
+            font.draw_center(c,vr.x,vr.x+vr.w,vr.y+74,"线路输出 · 固定电平",27.,t.text,255);
+        } else {
+            draw_slider_card(c, font, t, vr, Icon::Speaker, host.vol, t.accent);
+        }
+        font.draw(
+            c,
+            MARGIN,
+            340 - sc,
+            if host.device.line {"请在外接功放上调节音量"} else {"耳机音量"},
+            20.0,
+            t.text3,
+            225,
+        );
 
         section_label(c, font, t, "均衡器", EQ_LABEL_Y - sc);
         let cr = Rect {
@@ -382,8 +306,23 @@ impl SettingsApp {
 
         // 开关行：图标、标题、右侧开关（整行都能点）。
         let row = eq_switch_row();
-        icon(c, Icon::Sliders, cr.x + 46, row.y - sc + EQ_SW_H / 2, 34, t.text2);
-        font.draw(c, cr.x + 96, row.y - sc + EQ_SW_H / 2 + 10, "均衡器", 28.0, t.text, 255);
+        icon(
+            c,
+            Icon::Sliders,
+            cr.x + 46,
+            row.y - sc + EQ_SW_H / 2,
+            34,
+            t.text2,
+        );
+        font.draw(
+            c,
+            cr.x + 96,
+            row.y - sc + EQ_SW_H / 2 + 10,
+            "均衡器",
+            28.0,
+            t.text,
+            255,
+        );
         draw_switch(
             c,
             t,
@@ -455,7 +394,16 @@ impl SettingsApp {
             };
             font.draw_center(c, col.x, col.x + col.w, EQ_VAL_Y - sc, &v, 22.0, tone, 255);
             c.circle(cx, ky, 11, tone);
-            font.draw_center(c, col.x, col.x + col.w, EQ_FREQ_Y - sc, label, 18.0, t.text3, 230);
+            font.draw_center(
+                c,
+                col.x,
+                col.x + col.w,
+                EQ_FREQ_Y - sc,
+                label,
+                18.0,
+                t.text3,
+                230,
+            );
         }
 
         // 预设：当前增益与某个预设一致时高亮该预设。
@@ -502,30 +450,7 @@ impl SettingsApp {
     }
 
     // ---- 点击命中 --------------------------------------------------------
-
-    pub(super) fn root_hit(&self, x: i32, y: i32) -> Option<(Target, Rect)> {
-        let cy = y + self.scroll;
-        let mut ly = 164;
-        for sec in ROOT {
-            let n = sec.rows.len() as i32;
-            let card_y = ly + 14;
-            for (i, row) in sec.rows.iter().enumerate() {
-                let r = Rect {
-                    x: MARGIN,
-                    y: card_y + i as i32 * ROW_H,
-                    w: CONTENT_W,
-                    h: ROW_H,
-                };
-                if r.contains(x, cy) {
-                    return Some((row.target, r));
-                }
-            }
-            ly = card_y + n * ROW_H + 42;
-        }
-        None
-    }
 }
-
 /// 四格信号柱：-55 以内满格，越弱越少。
 fn signal_bars(c: &mut Canvas, t: Theme, x: i32, base: i32, signal: i32) {
     let filled = if signal >= -55 {

@@ -5,6 +5,13 @@
 //! 负责扫描、连接、配对，Wi-Fi 密码用系统的输入浮层（`Shell::request_input`）
 //! 输入。滚动与转场状态都由本 App 自持，设备和开关动作通过宿主的 `Action` 发出。
 
+mod catalog;
+mod menu;
+mod usage;
+mod lab;
+mod picker;
+mod tray;
+use catalog::S;
 mod lists;
 mod pages;
 
@@ -15,12 +22,11 @@ use crate::motion::{ease_in_out, ScrollState, Tween};
 use crate::shell::app::App;
 use crate::shell::input::InputRequest;
 use crate::shell::{slider_inner, Action, Rect, Route, Shell, H, W};
-use crate::theme::{Icon, CONTENT_W, MARGIN};
+use crate::theme::{CONTENT_W, MARGIN};
 
 use lists::RowKind;
 
 const TOP: i32 = 144;
-const ROW_H: i32 = 104;
 /// 二级页列表从这一行开始（开关卡片下方）。
 const LIST_TOP: i32 = 312;
 
@@ -52,6 +58,7 @@ const SOUND_CONTENT_H: i32 = EQ_CARD_Y + EQ_CARD_H + 24 - TOP;
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Root,
+    Menu(S),
     Wifi,
     Bt,
     Display,
@@ -60,98 +67,6 @@ enum Page {
     Storage,
     About,
 }
-
-#[derive(Clone, Copy, PartialEq)]
-enum Target {
-    Wifi,
-    Bt,
-    Display,
-    Sound,
-    Battery,
-    Storage,
-    About,
-    Theme,
-}
-
-struct RootRow {
-    ic: Icon,
-    title: &'static str,
-    target: Target,
-}
-
-struct RootSection {
-    label: &'static str,
-    rows: &'static [RootRow],
-}
-
-const NET_ROWS: &[RootRow] = &[
-    RootRow {
-        ic: Icon::Wifi,
-        title: "Wi-Fi",
-        target: Target::Wifi,
-    },
-    RootRow {
-        ic: Icon::Bluetooth,
-        title: "蓝牙",
-        target: Target::Bt,
-    },
-];
-
-const LOOK_ROWS: &[RootRow] = &[
-    RootRow {
-        ic: Icon::Sun,
-        title: "显示与亮度",
-        target: Target::Display,
-    },
-    RootRow {
-        ic: Icon::Speaker,
-        title: "声音",
-        target: Target::Sound,
-    },
-];
-
-const GENERAL_ROWS: &[RootRow] = &[
-    RootRow {
-        ic: Icon::Battery,
-        title: "电池",
-        target: Target::Battery,
-    },
-    RootRow {
-        ic: Icon::Storage,
-        title: "存储",
-        target: Target::Storage,
-    },
-    RootRow {
-        ic: Icon::Info,
-        title: "关于本机",
-        target: Target::About,
-    },
-];
-
-const THEME_ROWS: &[RootRow] = &[RootRow {
-    ic: Icon::Moon,
-    title: "深色模式",
-    target: Target::Theme,
-}];
-
-const ROOT: &[RootSection] = &[
-    RootSection {
-        label: "网络",
-        rows: NET_ROWS,
-    },
-    RootSection {
-        label: "显示与声音",
-        rows: LOOK_ROWS,
-    },
-    RootSection {
-        label: "通用",
-        rows: GENERAL_ROWS,
-    },
-    RootSection {
-        label: "外观",
-        rows: THEME_ROWS,
-    },
-];
 
 #[derive(Clone, Copy)]
 struct Slide {
@@ -174,6 +89,20 @@ enum DragMode {
 }
 
 pub struct SettingsApp {
+    picker:picker::Picker,
+    scan_due:Option<u64>,
+    lab:lab::Lab,
+    tray: tray::Tray,
+    choice: (S, &'static [S], S),
+    confirm: (S, S, S, i32),
+    slot: usize,
+    query: String,
+    searching: bool,
+    reorder: Option<(usize, i32, i32, i32)>,
+    slider: Option<(S, i32, i32)>,
+    adjusting:bool,
+
+    offsets: Vec<i32>,
     stack: Vec<Page>,
     page: Page,
     slide: Option<Slide>,
@@ -183,6 +112,7 @@ pub struct SettingsApp {
     snap: Option<Vec<u16>>,
     /// 进入页的离屏画布，避免每帧重画两页时反复分配。
     scratch: Option<Vec<u16>>,
+    refresh_live: bool,
     scroll: i32,
     /// 滚动列表的手势与惯性（统一动效模块，见 `motion::ScrollState`）。
     scroll_gesture: ScrollState,
@@ -192,6 +122,10 @@ pub struct SettingsApp {
     back_x0: i32,
     /// 正在等密码的那个热点（输入浮层确认后用它发起连接）。
     pending_ssid: Option<String>,
+    bt_press: Option<(String,u64)>,
+    level_press: Option<(String,bool)>,
+    chart_press: Option<bool>,
+    forget:Option<(String,String)>,
     /// 关于页的实时数据：CPU 占用、内存占用（KB）。
     cpu_pct: u32,
     mem_used: u64,
@@ -206,18 +140,33 @@ impl SettingsApp {
     pub fn new() -> SettingsApp {
         SettingsApp {
             stack: vec![Page::Root],
+            picker:picker::Picker::default(),scan_due:None,
+            lab:lab::Lab::default(),
+            tray: tray::Tray::default(),
+            choice: ("", &[], ""),
+            confirm: ("", "", "", 0),
+            slot: 0,
+            query: String::new(),
+            searching: false,
+            reorder: None,
+            slider: None,
+            adjusting:false,
+
+            offsets: vec![],
             page: Page::Root,
             slide: None,
             slide_p: 0,
             tween: None,
             snap: None,
             scratch: None,
+            refresh_live: false,
             scroll: 0,
             scroll_gesture: ScrollState::new(),
             drag: DragMode::None,
             back_drag: false,
             back_x0: 0,
             pending_ssid: None,
+            bt_press:None,level_press:None,chart_press:None,forget:None,
             cpu_pct: 0,
             mem_used: 0,
             mem_total: 0,
@@ -232,11 +181,17 @@ impl SettingsApp {
         if self.slide.is_some() {
             return;
         }
+        host.lamp_clear();
+        if self.page==tray::PAGE && to==Page::Menu("确认"){self.drop_option()}
         let from = self.page;
+        if lab::handles(to){ self.lab.begin(to,host) }
+        self.offsets.push(self.scroll);
         self.stack.push(to);
         self.page = to;
         self.scroll = 0;
+        if to==tray::PAGE{self.option_init(host)}
         self.scroll_gesture.cancel();
+        self.scratch = None;
         self.slide = Some(Slide { from, to, dir: 1 });
         self.slide_p = 0;
         self.tween = Some(Tween {
@@ -253,16 +208,21 @@ impl SettingsApp {
         }
     }
 
-    fn pop(&mut self, host: &mut Shell, now: u64) {
+    fn pop(&mut self, _host: &mut Shell, now: u64) {
+        _host.lamp_clear();
         if self.slide.is_some() || self.stack.len() < 2 {
             return;
         }
         let from = self.page;
+        if from==tray::PAGE{self.tray.offset=self.scroll}
+        if lab::handles(from){self.lab.exit(_host)}
+        if picker::handles(from){self.picker.pop()}
         self.stack.pop();
         let to = *self.stack.last().unwrap_or(&Page::Root);
         self.page = to;
-        self.scroll = 0;
+        self.scroll = self.offsets.pop().unwrap_or(0);
         self.scroll_gesture.cancel();
+        self.scratch = None;
         self.slide = Some(Slide { from, to, dir: -1 });
         self.slide_p = 0;
         self.tween = Some(Tween {
@@ -275,30 +235,19 @@ impl SettingsApp {
     }
 
     fn finish_slide(&mut self) {
+        if self.page!=tray::PAGE{self.tray=tray::Tray::default()}
         self.slide = None;
         self.slide_p = 0;
         self.tween = None;
-        self.snap = None;
+        self.refresh_live = true;
+        self.scratch = None;
     }
 
     // ---- 点击动作 --------------------------------------------------------
 
     fn tap(&mut self, host: &mut Shell, x: i32, y: i32, now: u64) {
         match self.page {
-            Page::Root => {
-                if let Some((target, _)) = self.root_hit(x, y) {
-                    match target {
-                        Target::Theme => host.push_action(Action::Theme(!host.th.dark)),
-                        Target::Wifi => self.open(host, Page::Wifi, now),
-                        Target::Bt => self.open(host, Page::Bt, now),
-                        Target::Display => self.open(host, Page::Display, now),
-                        Target::Sound => self.open(host, Page::Sound, now),
-                        Target::Battery => self.open(host, Page::Battery, now),
-                        Target::Storage => self.open(host, Page::Storage, now),
-                        Target::About => self.open(host, Page::About, now),
-                    }
-                }
-            }
+            Page::Root | Page::Menu(_) => self.menu_tap(host, x, y, now),
             Page::Wifi => {
                 if toggle_rect().contains(x, y) {
                     host.push_action(Action::Wifi(!host.device.wifi_up));
@@ -321,13 +270,10 @@ impl SettingsApp {
                         } else {
                             self.pending_ssid = Some(ssid.clone());
                             host.request_input(
-                                InputRequest::new(
-                                    format!("连接「{}」", ssid),
-                                    "请输入 Wi-Fi 密码",
-                                )
-                                .mask(true)
-                                .max_len(63)
-                                .accept("连接"),
+                                InputRequest::new(format!("连接「{}」", ssid), "请输入 Wi-Fi 密码")
+                                    .mask(true)
+                                    .max_len(63)
+                                    .accept("连接"),
                             );
                         }
                     }
@@ -336,32 +282,37 @@ impl SettingsApp {
                 }
             }
             Page::Bt => {
-                if toggle_rect().contains(x, y) {
-                    host.push_action(Action::Bt(!host.device.bt_up));
-                    return;
-                }
-                match self.list_hit(host, x, y) {
-                    Some(RowKind::Dev(i)) => {
-                        let (mac, paired, connected) = match host.device.bt_devices.get(i) {
-                            Some(d) => (d.mac.clone(), d.paired, d.connected),
-                            None => return,
-                        };
-                        if connected {
-                            host.push_action(Action::BtLink {
-                                mac,
-                                connect: false,
-                            });
-                        } else if paired {
-                            host.push_action(Action::BtLink {
-                                mac,
-                                connect: true,
-                            });
-                        } else {
-                            host.push_action(Action::BtPair { mac });
+                if y<107{return;}
+                if host.device.bt_busy {host.show_toast("正在处理蓝牙连接".into());return;}
+                match self.list_hit(host,x,y){
+                    Some(RowKind::Act("蓝牙"))=>host.push_action(Action::Bt(!host.device.bt_up)),
+                    Some(RowKind::Act("耳机音量"))=>{
+                        let Some((mac,plus))=self.level_press.take() else{return};
+                        if x>=302 && (x>=373)==plus && host.device.wireless.as_ref().is_some_and(|e|e.mac==mac){
+                            host.push_action(Action::BtLevel(mac,if plus{4}else{-4}));
                         }
                     }
-                    Some(RowKind::Act(_)) => host.push_action(Action::BtScan),
-                    _ => {}
+                    Some(RowKind::Act("自动重连"))=>{
+                        let on=host.prefs.get("autoBT")!=1;
+                        host.prefs.set("autoBT",on as i32);host.save_prefs();
+                        host.push_action(Action::BtAuto(on));
+                    }
+                    Some(RowKind::Label("附近设备"))|Some(RowKind::Hint(_)) if host.device.bt_up=>{
+                        if !host.device.bt_scanning{host.push_action(Action::BtScan);}
+                    }
+                    Some(RowKind::Dev(i))=>{
+                        let Some(d)=host.device.bt_devices.get(i) else{return};
+                        let Some((mac,down))=self.bt_press.take() else{return};
+                        if mac!=d.mac{return;}
+                        if d.paired && now.saturating_sub(down)>=520 {
+                            self.forget=Some((mac,d.name.clone()));
+                            self.confirm=("忘记这台设备","再次使用需要重新配对","forget",0);
+                            self.open(host,Page::Menu("确认"),now);
+                        }else if d.paired{
+                            host.push_action(Action::BtLink{mac,connect:!d.connected});
+                        }else{host.push_action(Action::BtPair{mac});}
+                    }
+                    _=>{}
                 }
             }
             Page::Sound => {
@@ -424,15 +375,73 @@ impl SettingsApp {
 }
 
 impl App for SettingsApp {
+    fn shortcut(&mut self, _host: &mut Shell, id: u8, _now: u64) {
+        if lab::handles(self.page){self.lab.exit(_host)}
+        *self = Self::new();
+        _host.lamp_clear();
+        let to = match id {
+            7 => Page::Menu("均衡器"),
+            20 => Page::Menu("控制中心"),
+            21 => Page::Wifi,
+            22 => Page::Bt,
+            23 => Page::Menu("听感调校"),
+            24 => Page::Menu("播放界面"),
+            25 => Page::Menu("播放与衔接"),
+            26 => Page::Menu("声场"),
+            27 => Page::Menu("播放设置"),
+            28 => Page::Menu("电池与关机"),
+            29 => Page::Menu("LED 指示灯"),
+            30 => Page::Menu("音量与增益"),
+            31 => Page::Menu("输出与解码"),
+            32 => Page::Menu("音效与声场"),
+            33 => Page::Menu("听歌统计"),
+            34 => {self.choice=("sleep",catalog::SLEEP,"睡眠定时");Page::Menu("选项")},
+            _ => return,
+        };
+        self.stack.push(to);
+        self.page = to;
+        if to==tray::PAGE{self.option_init(_host)}
+        if lab::handles(to){self.lab.begin(to,_host)}
+        if to == Page::Wifi && _host.device.wifi_up {
+            _host.push_action(Action::WifiScan)
+        }
+        if to == Page::Bt && _host.device.bt_up {
+            _host.push_action(Action::BtScan)
+        }
+    }
+
     fn id(&self) -> Route {
         Route::Settings
     }
 
     fn draw(&mut self, host: &mut Shell, c: &mut Canvas, font: &mut Text, _now: u64) {
+        self.scan_due=(self.page==Page::Menu("更新音乐库") && host.scanning && host.saver_since.is_none()).then_some(_now+350);
+        self.lab.prepare(self.page,host);
+        if self.option_overlay(){self.draw_option(host,c,font);return}
         match self.slide {
             None => {
-                let h: &Shell = host;
-                self.draw_page(self.page, h, c, font);
+                if self.refresh_live {
+                    if let Some(snap) = &self.snap {
+                        c.blit(snap, W as usize);
+                        return;
+                    }
+                }
+                self.draw_page(self.page, host, c, font);
+                // Preserve the settled page before the shell adds its status bar.
+                // Snapshot includes the actual scroll position of the outgoing page.
+                if !self.scroll_gesture.animating()
+                    && matches!(self.drag, DragMode::None | DragMode::Scroll)
+                {
+                    let snap = self.snap.get_or_insert_with(|| vec![0; (W * H) as usize]);
+                    for (dst, src) in snap
+                        .chunks_exact_mut(W as usize)
+                        .zip(c.buf.chunks_exact(c.stride))
+                    {
+                        dst.copy_from_slice(&src[..W as usize]);
+                    }
+                } else {
+                    self.snap = None;
+                }
             }
             Some(s) => {
                 if self.snap.is_none() {
@@ -445,25 +454,28 @@ impl App for SettingsApp {
                     self.snap = Some(buf);
                 }
                 let p = self.slide_p.clamp(0, 1024);
+                let px = crate::motion::pixels(p,W);
                 let (dx_from, dx_to) = if s.dir > 0 {
-                    (-W * p / 1024, W - W * p / 1024)
+                    (-px, W-px)
                 } else {
-                    (W * p / 1024, -W + W * p / 1024)
+                    (px, -W+px)
                 };
-                c.fill(host.th.bg);
                 if let Some(snap) = &self.snap {
                     c.blit_at(snap, W as usize, dx_from, 0, W, H, 255);
                 }
-                let mut buf = self
-                    .scratch
-                    .take()
-                    .unwrap_or_else(|| vec![0u16; (W * H) as usize]);
-                {
+                if self.scratch.is_none() {
+                    let mut buf = vec![0u16; (W * H) as usize];
                     let mut cv = Canvas::new(&mut buf, W as usize, W, H);
-                    let h: &Shell = host;
-                    self.draw_page(s.to, h, &mut cv, font);
+                    let scroll = self.scroll;
+                    self.scroll = if self.back_drag {
+                        self.offsets.last().copied().unwrap_or(0)
+                    } else {
+                        scroll
+                    };
+                    self.draw_page(s.to, host, &mut cv, font);
+                    self.scroll = scroll;
+                    self.scratch = Some(buf);
                 }
-                self.scratch = Some(buf);
                 if let Some(scr) = &self.scratch {
                     c.blit_at(scr, W as usize, dx_to, 0, W, H, 255);
                 }
@@ -476,9 +488,29 @@ impl App for SettingsApp {
         if self.slide.is_some() {
             return true;
         }
-        self.scroll_gesture.start(self.scroll, y);
+        if lab::handles(self.page) {
+            self.lab.prepare(self.page,host);
+            self.lab.press(x,y,now,host);return true
+        }
+        self.bt_press=None;
+        self.level_press=None;
+        self.chart_press=None;
+        if self.page==Page::Bt{
+            if x>=302 && matches!(self.list_hit(host,x,y),Some(RowKind::Act("耳机音量"))){
+                self.level_press=host.device.wireless.as_ref().map(|e|(e.mac.clone(),x>=373));
+            }
+            if let Some(RowKind::Dev(i))=self.list_hit(host,x,y){
+                self.bt_press=host.device.bt_devices.get(i).map(|d|(d.mac.clone(),now));
+            }
+        }
+        self.adjusting=false;
+        self.scroll_gesture.start(self.scroll,y);
+        if self.page==tray::PAGE {self.tray.press=Some((x,y,self.scroll));self.drag=DragMode::Scroll;return true}
+        if matches!(self.page, Page::Root | Page::Menu(_)) && self.special_down(host, x, y) {
+            return true;
+        }
         self.drag = DragMode::Scroll;
-        if let Some((bright, rect)) = self.slider_at(x, y) {
+        if let Some((bright, rect)) = self.slider_at(x, y).filter(|(bright,_)|*bright || !host.device.line) {
             self.drag = DragMode::Slide { bright, rect };
             return true;
         }
@@ -491,8 +523,26 @@ impl App for SettingsApp {
     }
 
     fn touch_move(&mut self, host: &mut Shell, x: i32, y: i32, _now: u64) {
+        if self.slide.is_some() && !self.back_drag{return}
+        if self.page==tray::PAGE && !self.back_drag && self.option_motion(x,y){return}
+        if lab::handles(self.page)&&!self.back_drag{
+            if self.slide.is_none(){self.lab.motion(host,x,y)}
+            return
+        }
+        if !self.adjusting && (self.slider.is_some() || self.chart_press.is_some() || matches!(self.drag,DragMode::Slide{..})) {
+            let (dx,dy)=((x-host.tx0).abs(),(y-host.ty0).abs());
+            if dy.max(dx)<=7 {return;}
+            if dy>dx {
+                self.slider=None;
+                self.chart_press=None;
+                self.drag=DragMode::Scroll;
+            } else { self.adjusting=true; }
+        }
+        if self.special_move(host, x, y) {
+            return;
+        }
         if self.back_drag {
-            let p = ((x - self.back_x0) * 1024 / W).clamp(0, 1024);
+            let p = crate::motion::follow(0,x-self.back_x0,W);
             self.slide_p = p;
             return;
         }
@@ -517,14 +567,35 @@ impl App for SettingsApp {
     }
 
     fn touch_up(&mut self, host: &mut Shell, x: i32, y: i32, now: u64) {
+        if self.slide.is_some() && !self.back_drag{return}
+        if self.page==tray::PAGE && !self.back_drag && self.option_release(host,x,y,now){return}
+        if lab::handles(self.page)&&!self.back_drag {
+            if self.slide.is_some(){return}
+            if self.lab.guard_edge{self.lab.guard_edge=false;self.lab.intercept_back(host);return}
+            match self.lab.release(host,x,y,now){
+                lab::Event::Stay=>{},
+                lab::Event::Back=>{self.back(host);},
+                lab::Event::Output=>self.open(host,Page::Menu("输出与解码"),now),
+            }
+            return
+        }
+        if self.slider.is_some() && !self.adjusting { self.special_move(host,x,y); }
+        if self.special_up(host, x, y, now) {
+            return;
+        }
         if self.back_drag {
             self.back_drag = false;
             let p = self.slide_p;
-            let commit = p > 400 || host.gvx > 6;
+            let commit = crate::motion::finish(crate::motion::pixels(p,W),host.gvx,W/3);
             if commit {
                 if let Some(s) = self.slide {
                     self.stack.pop();
+                    if self.page==tray::PAGE{self.tray.offset=self.scroll}
+                    if lab::handles(self.page){self.lab.exit(host)}
+                    if picker::handles(self.page){self.picker.pop()}
+                    host.lamp_clear();
                     self.page = s.to;
+                    self.scroll = self.offsets.pop().unwrap_or(0);
                 }
                 self.tween = Some(Tween {
                     from: p,
@@ -534,10 +605,13 @@ impl App for SettingsApp {
                     curve: ease_in_out,
                 });
             } else {
-                self.slide = None;
-                self.snap = None;
-                self.slide_p = 0;
-                self.tween = None;
+                self.tween = Some(Tween {
+                    from: p,
+                    to: 0,
+                    t0: now,
+                    dur: 180,
+                    curve: ease_in_out,
+                });
             }
             self.drag = DragMode::None;
             return;
@@ -562,6 +636,12 @@ impl App for SettingsApp {
     }
 
     fn touch_cancel(&mut self) {
+        self.tray.press=None;self.tray.dy=0;
+        self.lab.cancel();
+        self.bt_press=None;
+        self.chart_press=None;
+        self.reorder = None;
+        self.slider = None;
         self.drag = DragMode::None;
         self.back_drag = false;
         self.scroll_gesture.cancel();
@@ -573,8 +653,11 @@ impl App for SettingsApp {
     }
 
     fn tick(&mut self, _host: &mut Shell, now: u64) {
+        if self.page==Page::Bt && self.slide.is_none() && matches!(self.drag,DragMode::None) && !self.scroll_gesture.animating(){
+            self.scroll=self.scroll.clamp(0,self.max_scroll(_host));
+        }
         // 关于页的系统数据每秒采样一次，读 /proc 两次求差值。
-        if now >= self.sys_next {
+        if self.page == Page::About && now >= self.sys_next {
             let (cpu, prev) = read_cpu(self.cpu_prev);
             self.cpu_prev = prev;
             self.cpu_pct = cpu;
@@ -587,9 +670,10 @@ impl App for SettingsApp {
             if a.done(now) {
                 self.slide_p = a.to;
                 self.tween = None;
-                if a.to >= 1024 {
-                    self.finish_slide();
+                if a.to == 1024 {
+                    self.snap = self.scratch.take();
                 }
+                self.finish_slide();
             } else {
                 self.slide_p = a.value(now);
             }
@@ -597,15 +681,32 @@ impl App for SettingsApp {
         self.scroll_gesture.tick(&mut self.scroll, now);
     }
 
-    fn animating(&self, _now: u64) -> bool {
-        // 关于页要实时显示 CPU 与内存，停留时保持重绘。
-        self.slide.is_some()
-            || self.tween.is_some()
-            || self.scroll_gesture.animating()
-            || self.page == Page::About
+    fn poll_assets(&mut self) -> bool {
+        std::mem::take(&mut self.refresh_live) | self.picker.poll()
     }
 
+    fn assets_pending(&self) -> bool {
+        self.refresh_live || self.picker.waiting()
+    }
+
+    fn animating(&self, now: u64) -> bool {
+        self.tween.is_some()
+            || self.scroll_gesture.animating()
+            || self.wake_after_ms(now) == Some(0)
+    }
+
+    fn wake_after_ms(&self, now: u64) -> Option<u64> {
+        if self.page==Page::Menu("更新音乐库"){return self.scan_due.map(|t|t.saturating_sub(now))}
+        (self.page == Page::About).then(|| self.sys_next.saturating_sub(now))
+    }
+
+    fn host_back(&self)->bool{self.page!=tray::PAGE && !lab::handles(self.page)}
+    fn depth(&self)->usize{self.stack.len().saturating_sub(1)+usize::from(lab::handles(self.page)&&self.lab.guarded())}
     fn back(&mut self, host: &mut Shell) -> bool {
+        if self.slide.is_none() && lab::handles(self.page) && self.lab.intercept_back(host){return true}
+        if self.stack.len()==2 && self.slide.is_none() && host.linked(crate::shell::Route::Settings){
+            *self=Self::new();host.return_player();return true
+        }
         if self.slide.is_some() {
             return true;
         }
@@ -618,13 +719,19 @@ impl App for SettingsApp {
     }
 
     fn back_begin(&mut self, _host: &mut Shell, x0: i32) -> bool {
+        if self.slide.is_none() && lab::handles(self.page) && self.lab.guarded() {
+            self.touch_cancel();self.lab.guard_edge=true;return true
+        }
+        if self.stack.len()==2 && self.slide.is_none() && _host.linked(crate::shell::Route::Settings){return true}
         if self.slide.is_some() || self.stack.len() < 2 {
             return false;
         }
+        self.touch_cancel();
         let from = self.page;
         let to = self.stack[self.stack.len() - 2];
         self.scroll_gesture.cancel();
         self.drag = DragMode::None;
+        self.scratch = None;
         self.slide = Some(Slide { from, to, dir: -1 });
         self.slide_p = 0;
         self.tween = None;
@@ -638,6 +745,19 @@ impl App for SettingsApp {
     }
 
     fn on_input(&mut self, host: &mut Shell, text: Option<String>) {
+        if self.lab.name_input(host,text.as_deref()){return}
+        if self.searching {
+            self.searching = false;
+            if let Some(s) = text {
+                self.query = s.trim().into();
+                if self.page != Page::Menu("搜索设置") {
+                    self.open(host, Page::Menu("搜索设置"), host.frame_now())
+                } else {
+                    self.scroll = 0
+                }
+            }
+            return;
+        }
         let Some(ssid) = self.pending_ssid.take() else {
             return;
         };
@@ -657,7 +777,14 @@ impl App for SettingsApp {
     }
 
     fn debug_page(&mut self, v: i32) {
+        self.lab=lab::Lab::default();
         self.page = match v {
+            40=>{self.picker.sample("选择目录");Page::Menu("选择目录")},
+            41=>{self.picker.sample("选择照片");Page::Menu("选择照片")},
+            42=>Page::Menu("曲库与备份"),
+            32=>Page::Menu("均衡器"),33=>Page::Menu("参数均衡"),34=>Page::Menu("十段均衡"),
+            35=>Page::Menu("声场"),36=>Page::Menu("声道平衡"),37=>Page::Menu("更新音乐库"),
+            38=>Page::Menu("蓝牙与网络"),39=>Page::Menu("DSD 输出模式"),
             1 => Page::Wifi,
             2 => Page::Bt,
             3 => Page::Display,
@@ -665,21 +792,33 @@ impl App for SettingsApp {
             5 => Page::Battery,
             6 => Page::Storage,
             7 => Page::About,
+            8 => Page::Menu("播放设置"),
+            9 => Page::Menu("输出与解码"),
+            10 => Page::Menu("控制中心"),
+            11 => Page::Menu("通用"),
+            12 => Page::Menu("音效与声场"),
+            13 => Page::Menu("音量与增益"),
+            14 => Page::Menu("播放与衔接"),
+            15 => Page::Menu("播放界面"),
+            16 => Page::Menu("外观与显示"),
+            17 => Page::Menu("电池与关机"),
+            18 => Page::Menu("关于本机"),
+            19 => Page::Menu("听感调校"),
+            20 => Page::Menu("电量统计"),
+            21 => Page::Menu("LED 指示灯"),
+            22 => Page::Menu("USB 工作模式"),
+            23 => Page::Menu("按键与转轮"),
+            24 => Page::Menu("关于 NOS"),
+            25 => Page::Menu("日期与时间"),
+            26 => Page::Menu("电池状态"),
+            27=>Page::Menu("听歌统计"),28=>Page::Menu("屏保"),29=>Page::Menu("锁定屏幕"),
+            30=>Page::Menu("曲库与备份"),31=>Page::Menu("壁纸与图标"),
             _ => Page::Root,
         };
         self.stack.clear();
         self.stack.push(self.page);
         self.slide = None;
         self.scroll = 0;
-    }
-}
-
-fn root_switch_rect(r: Rect) -> Rect {
-    Rect {
-        x: r.x + r.w - 104,
-        y: r.y + (r.h - 48) / 2,
-        w: 80,
-        h: 48,
     }
 }
 
@@ -774,7 +913,10 @@ fn read_cpu(prev: (u64, u64)) -> (u32, (u64, u64)) {
     let Some(line) = s.lines().next() else {
         return (0, prev);
     };
-    let mut nums = line.split_whitespace().skip(1).filter_map(|x| x.parse::<u64>().ok());
+    let mut nums = line
+        .split_whitespace()
+        .skip(1)
+        .filter_map(|x| x.parse::<u64>().ok());
     let mut total = 0u64;
     let mut idle = 0u64;
     for (i, v) in nums.by_ref().enumerate() {
@@ -806,10 +948,83 @@ fn read_mem() -> (u64, u64) {
     let mut avail = 0u64;
     for l in s.lines() {
         if let Some(v) = l.strip_prefix("MemTotal:") {
-            total = v.split_whitespace().next().and_then(|x| x.parse().ok()).unwrap_or(0);
+            total = v
+                .split_whitespace()
+                .next()
+                .and_then(|x| x.parse().ok())
+                .unwrap_or(0);
         } else if let Some(v) = l.strip_prefix("MemAvailable:") {
-            avail = v.split_whitespace().next().and_then(|x| x.parse().ok()).unwrap_or(0);
+            avail = v
+                .split_whitespace()
+                .next()
+                .and_then(|x| x.parse().ok())
+                .unwrap_or(0);
         }
     }
     (total.saturating_sub(avail), total)
+}
+
+#[cfg(test)]
+mod refresh_tests {
+    use super::*;
+    #[test]
+    fn only_about_polls_and_only_on_its_second() {
+        let mut app = SettingsApp::new();
+        let mut shell = Shell::new();
+        app.tick(&mut shell, 8_000);
+        assert_eq!(app.sys_next, 0);
+        assert_eq!(app.wake_after_ms(8000), None);
+        app.page = Page::About;
+        assert!(app.animating(8000));
+        app.tick(&mut shell, 8000);
+        assert_eq!(app.sys_next, 9000);
+        assert_eq!(app.wake_after_ms(8850), Some(150));
+        assert!(!app.animating(8999));
+        assert!(app.animating(9000));
+        app.page = Page::Root;
+        assert_eq!(app.wake_after_ms(9001), None);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn settings_back_interactive_displacement_is_exact_and_reversible() {
+    let (mut a,mut h)=(SettingsApp::new(),Shell::new());
+    a.stack=vec![Page::Root,Page::Menu("通用")];
+    a.page=Page::Menu("通用");
+    assert!(a.back_begin(&mut h,13));
+    for x in [31,422,255,91,14,13] {
+        a.touch_move(&mut h,x,307,10);
+        assert_eq!(crate::motion::pixels(a.slide_p,W),x-13);
+    }
+    a.touch_up(&mut h,13,307,600);
+    assert_eq!(a.stack.len(),2);
+}
+
+#[cfg(test)]
+#[test]
+fn bluetooth_controls_are_bound_to_the_device_pressed(){
+    use crate::shell::BtDevice;
+    let mut h=Shell::new();
+    h.lock=0;
+    h.device.bt_up=true;
+    h.device.bt_devices=vec![BtDevice{mac:"01:23:45:67:89:AB".into(),name:"A".into(),paired:true,connected:false}];
+    let mut a=SettingsApp::new();
+    a.page=Page::Bt;
+    a.stack.push(Page::Bt);
+    let row=|a:&SettingsApp,h:&Shell|a.bt_entries(h).into_iter().find(|r|matches!(r.kind,RowKind::Dev(0))).unwrap().y+107+30;
+    let y=row(&a,&h);
+    h.actions();
+    a.touch_down(&mut h,230,y,50);
+    h.device.bt_devices[0].mac="00:01:02:03:04:05".into();
+    a.touch_up(&mut h,230,y,90);
+    assert!(h.actions().is_empty());
+    a.touch_down(&mut h,230,y,100);
+    a.touch_up(&mut h,230,y,150);
+    assert!(matches!(h.actions().as_slice(),[Action::BtLink{connect:true,..}]));
+    a.touch_down(&mut h,230,y,300);
+    a.touch_up(&mut h,230,y,990);
+    assert!(a.page==Page::Menu("确认"));
+    assert!(h.actions().iter().all(|v|!matches!(v,Action::BtForget(_))));
+    assert_eq!(a.forget.unwrap().0,"00:01:02:03:04:05");
 }

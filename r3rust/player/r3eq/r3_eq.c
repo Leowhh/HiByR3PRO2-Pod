@@ -1,4 +1,4 @@
-/* 5 段图形均衡器：biquad 级联，硬浮点编译。
+/* 图示、参数均衡与听感调校：biquad 级联，硬浮点编译。
  *
  * 整个 Rust 工具链是 soft-float ABI，浮点全走软件模拟，所以 DSP 照
  * minimp3 的做法用 -mhard-float 编进 FPU。正因为两个 ABI 混用，这里的
@@ -16,10 +16,10 @@
 
 #include <stdlib.h>
 
-#define R3EQ_MAX_BANDS 5
+#define R3EQ_MAX_BANDS 46 /* 30 PEQ + 16 voicing */
 #define R3EQ_MAX_CH 2
 
-#define R3_PI 3.14159265358979f
+#define R3_PI 3.141592653589793
 
 /* 系数切换的过渡时长（毫秒）。 */
 #define R3EQ_RAMP_MS 15
@@ -43,37 +43,27 @@ typedef struct {
     /* 预放大，同样走斜坡。 */
     float pre_cur, pre_tgt, pre_stp;
     int ramp_left;
+    unsigned char side[R3EQ_MAX_BANDS]; /* 0 both, 1 L, 2 R */
+    float fast, slow, attack, request, up, down, smooth, slew;
 } R3Eq;
 
 /* ---- 自带初等函数（不碰 libm） ---------------------------------------- */
 
-/* [0, pi/2] 上的正弦，9 阶泰勒，最大误差 < 1e-7。 */
-static float r3_sin_q(float x)
+/* Coefficient design only. Computing cos(w) via sin(pi/2-w) with
+ * the former short Taylor series could exceed 1 at 31 Hz / 192 kHz.
+ * Use a half-angle identity for cosine, double precision until the
+ * small differences have been formed. No libm calls across the ABI. */
+static double r3_sin(double x)
 {
-    float x2 = x * x;
-    return x * (1.0f - x2 * (1.0f / 6.0f
-                - x2 * (1.0f / 120.0f
-                - x2 * (1.0f / 5040.0f - x2 / 362880.0f))));
-}
-
-/* 只用于 w0 ∈ (0, pi]，用对称性折到 [0, pi/2]。 */
-static float r3_sin(float w)
-{
-    if (w > R3_PI * 0.5f) {
-        w = R3_PI - w;
-    }
-    return r3_sin_q(w);
-}
-
-/* 同上，折到 [0, pi/2] 后取负。注意是 -cos(pi-w)，不是 -sin(pi-w)：
- * 14 kHz 段在 44.1K 下 w0≈1.99 rad，正好走这个分支，写错会让高架段的
- * 系数完全失真（a0 可能接近 0，增益直接炸掉）。 */
-static float r3_cos(float w)
-{
-    if (w <= R3_PI * 0.5f) {
-        return r3_sin_q(R3_PI * 0.5f - w);
-    }
-    return -r3_sin_q(w - R3_PI * 0.5f);
+    if (x > R3_PI * 0.5) x = R3_PI - x;
+    double z = x*x;
+    double p = 1.0 / 1307674368000.0;
+    p = 1.0 / 6227020800.0 - z*p;
+    p = 1.0 / 39916800.0 - z*p;
+    p = 1.0 / 362880.0 - z*p;
+    p = 1.0 / 5040.0 - z*p;
+    p = 1.0 / 120.0 - z*p;
+    return x * (1.0 - z*(1.0/6.0-z*p));
 }
 
 /* 牛顿迭代开方：位运算给初值（约 5% 误差），四次迭代到满精度。 */
@@ -121,18 +111,19 @@ static float r3_pow10(float x)
 /* ---- 系数设计 --------------------------------------------------------- */
 
 /* kind: 0 = 低架, 1 = 峰值, 2 = 高架（RBJ cookbook，架子 S=1、峰值 Q=1.15）。 */
-static void r3eq_band_coef(R3EqCoef *c, int kind, float f0, float gain_db, float rate)
+static void r3eq_band_coef(R3EqCoef *c, int kind, float f0, float gain_db, float rate, int q10)
 {
-    float a = r3_pow10(gain_db * 0.025f); /* 10^(dB/40) */
-    float w0 = 2.0f * R3_PI * f0 / rate;
-    float cw = r3_cos(w0);
-    float sw = r3_sin(w0);
-    float b0, b1, b2, a0, a1, a2;
+    double a = r3_pow10(gain_db * 0.025f); /* 10^(dB/40) */
+    double w0 = 2.0f * R3_PI * f0 / rate;
+    double half = r3_sin(w0 * 0.5);
+    double cw = 1.0 - 2.0 * half * half;
+    double sw = r3_sin(w0);
+    double b0, b1, b2, a0, a1, a2;
 
     if (kind == 0 || kind == 2) {
         /* S=1 时 alpha = sin(w0)/2 * sqrt(2)，两种架子共用。 */
-        float alpha = sw * 0.5f * 1.41421356f;
-        float tsa = 2.0f * r3_sqrt(a) * alpha;
+        double alpha = sw * 0.5f * 1.41421356f;
+        double tsa = 2.0f * r3_sqrt(a) * alpha;
 
         if (kind == 0) {
             b0 = a * ((a + 1.0f) - (a - 1.0f) * cw + tsa);
@@ -151,7 +142,7 @@ static void r3eq_band_coef(R3EqCoef *c, int kind, float f0, float gain_db, float
         }
     } else {
         /* 峰值：alpha = sin(w0)/(2Q)，Q = 1.15（比 1 稍窄，抬升更有形）。 */
-        float alpha = sw * 0.43478261f;
+        double alpha = sw * (q10 >= 10000 ? 50.0f/(float)(q10-10000) : q10 > 0 ? 5.0f / (float)q10 : 0.43478261f);
 
         b0 = 1.0f + alpha * a;
         b1 = -2.0f * cw;
@@ -161,11 +152,17 @@ static void r3eq_band_coef(R3EqCoef *c, int kind, float f0, float gain_db, float
         a2 = 1.0f - alpha / a;
     }
 
-    c->b0 = b0 / a0;
-    c->b1 = b1 / a0;
-    c->b2 = b2 / a0;
-    c->a1 = a1 / a0;
-    c->a2 = a2 / a0;
+    /* DF2T in coordinates u=s1, v=s1+s2. Store the deltas directly:
+     * 1+a1+a2 can be less than 1e-6. Rounding a1 and a2 separately
+     * before summing would move the bass poles. Flat bands have zero
+     * input into both states, including on 24-bit material. */
+    double direct = b0 / a0;
+    double drive = b1 - a1 * direct;
+    c->b0 = (float)direct;
+    c->b1 = (float)(drive / a0);
+    c->b2 = (float)((drive + b2 - a2 * direct) / a0);
+    c->a1 = (float)((2*a0 + a1) / a0);
+    c->a2 = (float)((a0 + a1 + a2) / a0);
 }
 
 /* ---- 导出接口（只用整数与指针） --------------------------------------- */
@@ -188,12 +185,38 @@ void r3eq_reset(void *p)
     if (eq == NULL) {
         return;
     }
+    eq->fast = eq->slow = eq->attack = 0;
     for (b = 0; b < R3EQ_MAX_BANDS; b++) {
         for (ch = 0; ch < R3EQ_MAX_CH; ch++) {
             eq->s1[b][ch] = 0.0f;
             eq->s2[b][ch] = 0.0f;
         }
     }
+}
+
+/* Attack envelope, linked across channels. The input level is pre-EQ so
+ * moving a parametric peak does not change the detector threshold. */
+void r3eq_attack(void *p, int gain_mdb) {
+    R3Eq *eq=(R3Eq*)p;
+    if (!eq || eq->rate <= 0) return;
+    if (gain_mdb < -4350) gain_mdb=-4350;
+    if (gain_mdb > 4350) gain_mdb=4350;
+    eq->request=(float)gain_mdb/20000.0f;
+    if (!gain_mdb) { eq->fast=eq->slow=eq->attack=0; return; }
+    eq->up=1/(eq->rate*.0018f);
+    eq->down=1/(eq->rate*.021f);
+    eq->smooth=1/(eq->rate*.039f);
+    eq->slew=1/(eq->rate*.009f);
+}
+static float r3eq_edge(R3Eq *eq, float l, float r) {
+    float al=l<0?-l:l, ar=r<0?-r:r;
+    float level=al>ar?al:ar;
+    eq->fast+=(level-eq->fast)*(level>eq->fast?eq->up:eq->down);
+    eq->slow+=(level-eq->slow)*eq->smooth;
+    eq->attack+=(eq->request-eq->attack)*eq->slew;
+    float amount=(eq->fast-1.42f*eq->slow)/(eq->fast+32.768f);
+    if (amount <= 0) return 1;
+    return r3_pow10(amount*eq->attack);
 }
 
 /* 重建系数与预放大。
@@ -203,7 +226,7 @@ void r3eq_reset(void *p)
  * 直接置成恒等，但仍占一个槽位——槽位映射必须稳定，斜坡才能逐级插值。
  * 这样 44.1K 以上五段全部有效，只有 22.05K 这类极低采样率才会少段。 */
 int r3eq_config(void *p, int bands, const int *hz, const int *gain_mdb,
-                int pre_mdb, int rate, int channels)
+                int pre_mdb, int rate, int channels, const int *shape)
 {
     R3Eq *eq = (R3Eq *)p;
     int n, i, ramp;
@@ -229,22 +252,43 @@ int r3eq_config(void *p, int bands, const int *hz, const int *gain_mdb,
         c.b0 = 1.0f;
         c.b1 = 0.0f;
         c.b2 = 0.0f;
-        c.a1 = 0.0f;
-        c.a2 = 0.0f;
+        c.a1 = 2.0f;
+        c.a2 = 1.0f;
         if (i < n) {
             int g = gain_mdb[i];
             float f0 = (float)hz[i];
 
-            if (g > 12000) g = 12000;
-            if (g < -12000) g = -12000;
+            /* Legacy shapes are Q x10 or -1/-2. Detailed bands use a
+             * decimal channel tag plus Q x100 or 2001/2002 for shelves. */
+            int tag = shape[i], side = 0, max_gain=12000;
+            if (tag >= 10000 && tag < 40000) {
+                side=tag/10000-1;
+                int v=tag%10000;
+                tag=v==2001 ? -1 : v==2002 ? -2 : 10000+(v<10?10:v>1600?1600:v);
+                max_gain=24000;
+            }
+            if (eq->side[i]!=side) {
+                eq->side[i]=side;
+                eq->s1[i][0]=eq->s1[i][1]=eq->s2[i][0]=eq->s2[i][1]=0;
+            }
+            if (g > max_gain) g = max_gain;
+            if (g < -max_gain) g = -max_gain;
             if (f0 > 0.0f && f0 < (float)rate * 0.45f) {
-                int kind = (i == 0) ? 0 : ((i == n - 1) ? 2 : 1);
-                r3eq_band_coef(&c, kind, f0, (float)g / 1000.0f, (float)rate);
+                int kind = tag == -1 ? 0 : (tag == -2 ? 2 : 1);
+                r3eq_band_coef(&c, kind, f0, (float)g / 1000.0f, (float)rate, tag);
+                if (g == 0) {
+                    c.b0 = 1.0f;
+                    c.b1 = c.b2 = 0.0f;
+                }
             }
         }
         eq->tgt[i] = c;
     }
-    eq->bands = R3EQ_MAX_BANDS;
+    if (eq->bands != n) {
+        r3eq_reset(eq);
+        eq->started = 0;
+    }
+    eq->bands = n;
 
     if (pre_mdb > 0) {
         pre_mdb = 0;
@@ -304,58 +348,20 @@ static float r3_soft_clip(float x)
     return x < 0.0f ? -y : y;
 }
 
-/* 原地处理交织 16 位 PCM 样本。 */
-void r3eq_process(void *p, short *pcm, int frames, int channels)
-{
-    R3Eq *eq = (R3Eq *)p;
-    int n, ch, b;
+/* Two monomorphic loops. Scale only at the limiter so the original
+ * transfer curve and ramp time are identical at both sample depths. */
+#define R3_SAMPLE short
+#define R3_UNIT 1.0f
+#define R3_STEADY r3eq_stereo_steady
+#define R3_PROCESS r3eq_process
+#include "kernel.inc"
+#undef R3_SAMPLE
+#undef R3_UNIT
+#undef R3_STEADY
+#undef R3_PROCESS
 
-    if (eq == NULL || pcm == NULL || frames <= 0 || channels <= 0) {
-        return;
-    }
-    if (channels > R3EQ_MAX_CH || eq->channels != channels || eq->bands <= 0) {
-        return;
-    }
-
-    for (n = 0; n < frames; n++) {
-        short *fr = pcm + n * channels;
-
-        /* 斜坡按帧推进，逐样本插值，不会有台阶。 */
-        if (eq->ramp_left > 0) {
-            for (b = 0; b < R3EQ_MAX_BANDS; b++) {
-                eq->cur[b].b0 += eq->stp[b].b0;
-                eq->cur[b].b1 += eq->stp[b].b1;
-                eq->cur[b].b2 += eq->stp[b].b2;
-                eq->cur[b].a1 += eq->stp[b].a1;
-                eq->cur[b].a2 += eq->stp[b].a2;
-            }
-            eq->pre_cur += eq->pre_stp;
-            if (--eq->ramp_left == 0) {
-                for (b = 0; b < R3EQ_MAX_BANDS; b++) {
-                    eq->cur[b] = eq->tgt[b];
-                }
-                eq->pre_cur = eq->pre_tgt;
-            }
-        }
-
-        for (ch = 0; ch < channels; ch++) {
-            float x = (float)fr[ch] * eq->pre_cur;
-
-            for (b = 0; b < eq->bands; b++) {
-                const R3EqCoef *cf = &eq->cur[b];
-                float y = cf->b0 * x + eq->s1[b][ch];
-
-                eq->s1[b][ch] = cf->b1 * x - cf->a1 * y + eq->s2[b][ch];
-                eq->s2[b][ch] = cf->b2 * x - cf->a2 * y;
-                x = y;
-            }
-
-            /* 反规格化数在部分 FPU 上要慢几十倍，直接归零。 */
-            if (x < 1e-15f && x > -1e-15f) {
-                x = 0.0f;
-            }
-            x = r3_soft_clip(x);
-            fr[ch] = (short)(x >= 0.0f ? x + 0.5f : x - 0.5f);
-        }
-    }
-}
+#define R3_SAMPLE int
+#define R3_UNIT 256.0f
+#define R3_STEADY r3eq_stereo_steady24
+#define R3_PROCESS r3eq_process24
+#include "kernel.inc"

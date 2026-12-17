@@ -271,49 +271,118 @@ struct UserWord {
     full: String,
     init: String,
     word: String,
+    artist: bool,
 }
 
-static USER: OnceLock<Mutex<Vec<UserWord>>> = OnceLock::new();
+type WordJob = Box<dyn FnOnce() -> Vec<(String, bool)> + Send>;
 
-/// 注册用户词条：`items` 是 (汉字, 上屏文字)，例如 ("周杰伦", "周杰伦")。
-/// 汉字逐个用常用读音拼成全拼，同时预计算简拼，搜索时两种打法都能命中。
-pub fn add_user_words(items: Vec<(String, String)>) {
+#[derive(Default)]
+struct UserIndex {
+    pending: Option<WordJob>,
+    building: bool,
+    snapshot: std::sync::Arc<Vec<UserWord>>,
+}
+
+static USER: OnceLock<Mutex<UserIndex>> = OnceLock::new();
+
+fn build_words(items: Vec<(String, bool)>) -> Vec<UserWord> {
     let idx = index();
-    let m = USER.get_or_init(|| Mutex::new(Vec::new()));
-    let Ok(mut v) = m.lock() else { return };
-    for (cn, word) in items {
+    let mut v = Vec::new();
+    let mut add = |word: &str, artist: bool| {
         let mut full = String::new();
-        let mut ok = true;
-        for ch in cn.chars() {
-            match idx.chars.get(&ch) {
-                Some(syl) => full.push_str(syl),
-                None => {
-                    ok = false;
-                    break;
-                }
+        let mut init = String::new();
+        for ch in word.chars() {
+            let Some(syl) = idx.chars.get(&ch) else { return; };
+            full.push_str(syl);
+            init.push_str(&syl[..1]);
+        }
+        if !full.is_empty() {
+            v.push(UserWord { full, init, word: word.to_owned(), artist });
+        }
+    };
+    for (s, artist) in items {
+        if artist && !s.chars().all(|ch| idx.chars.contains_key(&ch)) {
+            // Mixed-script artist labels often have a Latin prefix. Keep each
+            // actual Han name, never join two names across punctuation.
+            for token in s.split(|ch| !idx.chars.contains_key(&ch)) {
+                if token.chars().count() >= 2 { add(token, true); }
             }
+        } else {
+            add(&s, artist);
         }
-        if !ok || full.is_empty() {
-            continue;
-        }
-        let init = initials_of(&full).unwrap_or_default();
-        v.push(UserWord { full, init, word });
     }
-    v.sort_by(|a, b| a.full.cmp(&b.full));
-    v.dedup_by(|a, b| a.word == b.word);
+    v.sort_unstable_by(|a,b| a.full.cmp(&b.full).then(a.word.cmp(&b.word)).then(b.artist.cmp(&a.artist)));
+    v.dedup_by(|a,b| a.word == b.word);
+    v
+}
+
+/// Keep one running job and only the latest pending library snapshot. The UI
+/// never holds this mutex while parsing, sorting, searching or freeing words.
+pub(crate) fn replace_user_words(build: impl FnOnce() -> Vec<(String, bool)> + Send + 'static) {
+    let index = USER.get_or_init(|| Mutex::new(UserIndex::default()));
+    enqueue_words(index, Box::new(build));
+}
+
+fn enqueue_words(index: &'static Mutex<UserIndex>, build: WordJob) {
+    let mut state = index.lock().unwrap_or_else(|e| e.into_inner());
+    let old = state.pending.replace(build);
+    let running = state.building;
+    state.building = true;
+    drop(state);
+    drop(old);
+    if running { return; }
+    let spawned = std::thread::Builder::new().name("r3-words".into()).spawn(move || {
+        unsafe { let _ = libc::setpriority(libc::PRIO_PROCESS, 0, 15); }
+        loop {
+            let job = index.lock().unwrap_or_else(|e| e.into_inner()).pending.take();
+            let Some(job) = job else { return; };
+            let measure = crate::shell::telemetry::start();
+            let words = std::sync::Arc::new(build_words(job()));
+            crate::shell::telemetry::finish(measure, "worker", "pinyin", 0, words.len(), 0, true);
+            let mut state = index.lock().unwrap_or_else(|e| e.into_inner());
+            if state.pending.is_none() {
+                let old = std::mem::replace(&mut state.snapshot, words);
+                state.building = false;
+                drop(state);
+                drop(old);
+                return;
+            }
+            // A newer library arrived. Discard this result before publication.
+        }
+    });
+    if let Err(err) = spawned {
+        let old = std::mem::take(&mut *index.lock().unwrap_or_else(|e| e.into_inner()));
+        drop(old);
+        eprintln!("pinyin worker unavailable: {err}");
+    }
+}
+
+fn match_words(words: &[UserWord], comp: &str, out: &mut Vec<String>, limit: usize) {
+    if out.len() >= limit || words.is_empty() { return; }
+    // Check an exact alternate pronunciation without generating the Cartesian
+    // product of all pronunciations of a name. CHARS only contains GB2312 Han.
+    let sounds = split(comp).map(|syllables| syllables.into_iter()
+        .filter_map(chars_for).collect::<Vec<_>>()).unwrap_or_default();
+    for u in words {
+        if out.len() >= limit { break; }
+        let direct = u.full.starts_with(comp) || u.init.starts_with(comp);
+        let alternate = u.artist && (
+            (sounds.len() >= 2 && u.word.len() == sounds.len()*3
+                && u.word.chars().zip(&sounds).all(|(ch,set)| set.contains(ch)))
+            || (comp.len() >= 2 && u.word.len() == comp.len()*3
+                && u.word.chars().zip(comp.bytes()).all(|(ch,key)| key.is_ascii_lowercase()
+                    && initial_mask(ch).is_some_and(|m| m & (1 << (key - b'a')) != 0))));
+        if direct || alternate { push_unique(out, &u.word, limit); }
+    }
 }
 
 fn user_matches(comp: &str, out: &mut Vec<String>, limit: usize) {
-    let Some(m) = USER.get() else { return };
-    let Ok(v) = m.lock() else { return };
-    for u in v.iter() {
-        if out.len() >= limit {
-            break;
-        }
-        if u.full.starts_with(comp) || (!u.init.is_empty() && u.init.starts_with(comp)) {
-            push_unique(out, &u.word, limit);
-        }
-    }
+    let Some(m) = USER.get() else { return; };
+    let state = m.lock().unwrap_or_else(|e| e.into_inner());
+    if state.building { return; }
+    let words = state.snapshot.clone();
+    drop(state);
+    match_words(&words, comp, out, limit);
 }
 
 /// 计算候选。顺序：
@@ -455,5 +524,70 @@ mod tests {
         assert!(checked > 6000, "字典覆盖数量异常: {checked}");
         assert_eq!(initial_mask('😀'), None);
         assert_eq!(syllable('A'), None);
+    }
+}
+
+#[cfg(test)]
+mod library_tests {
+    use super::*;
+
+    #[test]
+    fn mixed_script_artist_allows_alternate_full_and_initial_pronunciations() {
+        let words = build_words(vec![
+            ("G.E.M.邓紫棋".to_string(), true),
+            ("邓紫棋".to_string(), false),
+            ("嘉宾 / 其他".to_string(), true),
+            ("123".to_string(), false),
+        ]);
+        assert_eq!(words.len(),3);
+        for query in ["dengziqi","dzq","dengziji"] {
+            let mut out = Vec::new();
+            match_words(&words, query, &mut out, 8);
+            assert_eq!(out, vec!["邓紫棋"]);
+        }
+        assert!(!words.iter().any(|w| w.word=="嘉宾其他"));
+    }
+
+    #[test]
+    fn work_queue_replaces_the_previous_library_instead_of_accumulating() {
+        use std::sync::mpsc::channel;
+        use std::time::{Duration, Instant};
+        static TEST_INDEX: OnceLock<Mutex<UserIndex>> = OnceLock::new();
+        let index = TEST_INDEX.get_or_init(|| Mutex::new(UserIndex::default()));
+        let (started, waiting) = channel();
+        let (resume, proceed) = channel();
+        let (seen, executed) = channel();
+        let timeout = Duration::from_secs(8);
+        enqueue_words(index, Box::new(move || {
+            started.send(()).unwrap();
+            proceed.recv_timeout(timeout).unwrap();
+            vec![("张三".into(), true)]
+        }));
+        waiting.recv_timeout(timeout).unwrap();
+        for name in ["李四", "王五"] {
+            let seen = seen.clone();
+            enqueue_words(index, Box::new(move || {
+                seen.send(name).unwrap();
+                vec![(name.into(), true)]
+            }));
+        }
+        assert!(index.lock().unwrap().building);
+        resume.send(()).unwrap();
+        assert_eq!(executed.recv_timeout(timeout).unwrap(), "王五");
+        let start = Instant::now();
+        loop {
+            let state = index.lock().unwrap();
+            if !state.building {
+                assert!(state.pending.is_none());
+                assert_eq!(state.snapshot.len(), 1);
+                assert_eq!(state.snapshot[0].word, "王五");
+                break;
+            }
+            assert!(state.snapshot.is_empty(), "stale library published");
+            drop(state);
+            assert!(start.elapsed() < timeout);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(executed.try_recv().is_err());
     }
 }

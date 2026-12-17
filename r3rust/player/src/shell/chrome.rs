@@ -6,24 +6,38 @@
 // module's imports and privacy.
 
 impl Shell {
+    // Captures from the display already contain system chrome. Restore the
+    // narrow background strips from adjacent plain rows before compositing
+    // an overlay, otherwise the time and home pill appear a second time.
+    fn clear_frozen_chrome(c:&mut Canvas, frame:&[u16], dx:i32, dy:i32) {
+        let w=W as usize;
+        let top=(STATUS_H-4) as usize;
+        for y in 0..top {
+            c.blit_at(&frame[top*w..],w,dx,dy+y as i32,W,1,255);
+        }
+        let py=HOME_PILL_Y-3;
+        let x=(W-PILL_W)/2;
+        let src=((py-1)*W+x) as usize;
+        for y in 0..PILL_H {
+            c.blit_at(&frame[src..],w,dx+x,dy+py+y,PILL_W,1,255);
+        }
+    }
+
     // ---- transitions -----------------------------------------------------
 
     pub(crate) fn render_home_snapshot(&mut self, font: &mut Text) {
         let t_snap = std::time::Instant::now();
-        let mut buf = self
-            .home_snap
-            .take()
-            .unwrap_or_else(|| vec![0u16; (W * H) as usize]);
+        let mut buf = self.take_home_buffer(false);
         let now = self.now;
         {
             let mut cv = Canvas::new(&mut buf, W as usize, W, H);
             self.with_app(Route::Home, |app, host| app.draw(host, &mut cv, font, now));
         }
+        let mut dim = self.take_home_buffer(true);
+        dim.copy_from_slice(&buf);
+        crate::canvas::shade_blocks(&mut dim,191);
         self.home_snap = Some(buf);
-        if let Some(home) = &self.home_snap {
-            let dim = home.iter().map(|px| shade(*px, 191)).collect();
-            self.home_dim_snap = Some(dim);
-        }
+        self.home_dim_snap = Some(dim);
         if std::env::var_os("R3_PROF").is_some() {
             eprintln!("home_snap rendered in {}us", t_snap.elapsed().as_micros());
         }
@@ -42,6 +56,15 @@ impl Shell {
         let archived = self.last_frame_for(s.route).is_some();
         if !archived && (self.snap_route != Some(s.route) || self.snap.is_none()) {
             self.render_snapshot(s.route, font);
+        }
+        if s.axis != Edge::None {
+            let (dx,dy) = if s.axis==Edge::Left {(pixels(1024-p,W),0)}
+                else {(0,-pixels(1024-p,H))};
+            if let Some(frame) = self.last_frame_for(s.route).or(self.snap.as_ref()) {
+                c.blit_at(frame,W as usize,dx,dy,W,H,255);
+                if archived { Self::clear_frozen_chrome(c,frame,dx,dy); }
+            }
+            return;
         }
         if let Some(frame) = self.last_frame_for(s.route) {
             // Keep the app at its final 1:1 layout and reveal it through the
@@ -132,49 +155,52 @@ impl Shell {
 
     // ---- status bar ------------------------------------------------------
 
-    pub(crate) fn draw_status_bar(&mut self, c: &mut Canvas, font: &mut Text) {
-        let status_t0 = std::env::var_os("R3_UX_STAGE").is_some().then(std::time::Instant::now);
-        let t = self.th;
-        c.tint_v(0, 64, t.bg, 200, 0);
-        font.draw(c, MARGIN, 30, &self.device.time, 22.0, t.text2, 235);
-        let mut x = W - MARGIN;
-        let bw = 34;
-        let bh = 16;
-        let by = 13;
-        let bx = x - bw;
-        c.rrect_outline(bx, by, bw, bh, 5, t.text2, 150);
-        c.rrect(bx + bw, by + 4, 3, bh - 8, 1, t.text2);
-        let fill = (bw - 5) * self.device.battery.clamp(0, 100) / 100;
-        if fill > 0 {
-            let col = if self.device.charging {
-                t.ok
-            } else if self.device.battery <= 15 {
-                t.danger
-            } else {
-                t.text
-            };
-            c.rrect(bx + 2, by + 2, fill.max(2), bh - 4, 3, col);
-        }
-        x = bx - 8;
-        let pct = format!("{}%", self.device.battery);
-        font.draw_right(c, x, 28, &pct, 20.0, t.text2, 210);
-        x -= font.width(&pct, 20.0) + 12;
-        if self.device.bt_up {
-            icon(c, Icon::Bluetooth, x - 13, 21, 27, t.text2);
-            x -= 32;
-        }
-        if self.device.wifi_up {
-            icon(c, Icon::Wifi, x - 13, 21, 28, t.text2);
-        }
-        if let Some(t0) = status_t0 {
-            let us = t0.elapsed().as_micros();
-            if us > 1500 {
-                eprintln!("uxstage status_bar_us={us}");
+    fn on_wallpaper(&self)->bool{
+        self.route==Route::Home && self.modal_p==0 && self.sheet_p==0 &&
+            self.slot(Route::Home).and_then(|i|self.apps[i].as_ref()).is_some_and(|a|a.on_wallpaper())
+    }
+
+    pub(crate) fn draw_status_bar(&mut self,c:&mut Canvas,font:&mut Text){
+        self.indicators(c,font,0,false);
+    }
+
+    fn indicators(&self,c:&mut Canvas,font:&mut Text,y:i32,locked:bool){
+        use apps::icons::symbol;
+        let photo=locked||self.on_wallpaper();
+        let ink=if photo {0xffff}else{self.th.text};
+        let inverse=if photo||self.th.dark {rgb(16,17,20)}else{0xffff};
+        if locked {symbol(c,"lock",29,y+25,ink);}
+        else {
+            let clock=self.clock_label();apps::home::bold(font,c,22,y+29,&clock,24.,ink);
+            if self.prefs.sleeping() {
+                let x=22+font.width(&clock,24.)+if self.playback.is_loaded(){44}else{17};
+                c.crescent_aa(x,y+22,9,x+4,y+18,8,ink);
+            }
+            if self.playback.is_loaded() {
+                let x=22+font.width(&clock,24.)+19;
+                if self.playback.playing {c.triangle(x-6,y+14,x-6,y+29,x+7,y+21,ink);}
+                else {for dx in [-6,1] {c.rrect(x+dx,y+15,5,14,2,ink);}}
             }
         }
+        let pct=self.device.battery.clamp(0,100);
+        let fill=if self.device.charging {rgb(62,222,114)}else if pct<=15 {rgb(255,98,85)}else{ink};
+        c.rrect_alpha(415,y+12,38,21,6,ink,140);
+        c.rrect_alpha(455,y+18,3,9,1,ink,170);
+        if pct>0 {c.rrect(415,y+12,(38*pct/100).max(4),21,5,fill);}
+        let n=pct.to_string();
+        let px=if pct==100{18.}else{21.};
+        let left=434-font.width(&n,px)/2;
+        if self.prefs.get("percentage")==1{apps::home::bold(font,c,left,y+29,&n,px,inverse);}
+        let v=if self.device.line {"LO".into()} else {self.vol.to_string()};
+        font.draw_right(c,404,y+29,&v,22.,ink,255);
+        let mut x=385-font.width(&v,22.);
+        if self.device.line {x+=14;} else {symbol(c,if self.device.wireless.is_some(){"phones"}else{"speaker"},x,y+22,ink);}
+        if self.device.bt_up {x-=30;symbol(c,"bluetooth",x,y+22,ink);}
+        if self.device.wifi_up {symbol(c,"wifi",x-30,y+22,ink);}
     }
 
     fn draw_hud(&mut self, c: &mut Canvas, font: &mut Text, kind: HudKind, _now: u64) {
+        if self.device.line && matches!(kind,HudKind::Volume){return;}
         if self.route == Route::NowPlaying {
             return;
         }
@@ -219,9 +245,13 @@ impl Shell {
             return;
         }
         let over = 1024 - p;
-        let y = over * H / 1024;
+        let y = pixels(over,H);
         if p < 1024 {
-            c.dim_rect(0, 0, W, H, (over * 110 / 1024) as u32);
+            static CLIP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            let clip = *CLIP.get_or_init(|| std::env::var_os("R3_UX_PANEL_SHADE").is_none_or(|v| v != "0"));
+            // The drawer gradient covers every row below the rounded header.
+            let height = if clip { (y+44).min(H) } else { H };
+            c.dim_rect(0, 0, W, height, (over * 110 / 1024) as u32);
         }
         self.with_app(Route::NowPlaying, |app, host| {
             app.draw_layer(host, c, font, now, y, 255)
@@ -252,7 +282,7 @@ impl Shell {
             Some((px, _pal)) => px,
             None => gen_art(art_style(key), ART_B, ART_B),
         };
-        self.art = Some(Art { key: key.to_string(), big });
+        self.art = Some(Art { key: key.to_string(), big, player: std::sync::OnceLock::new() });
     }
 
     /// 当前封面的主色（播放器背景/氛围用）。
@@ -453,74 +483,52 @@ fn art_style_hash(key: &str) -> u32 {
 }
 
 pub fn art_style(key: &str) -> usize {
-    let h = art_style_hash(key);
-    (h % 3 * 6 + h % 6) as usize
+    art_style_for_hash(art_style_hash(key))
 }
 
-fn palette_for_style(style: usize) -> (u16, u16) {
-    const PAL: [(u16, u16); 6] = [
-        (rgb(255, 190, 120), rgb(62, 40, 118)),
-        (rgb(110, 231, 216), rgb(26, 58, 118)),
-        (rgb(255, 130, 180), rgb(70, 38, 118)),
-        (rgb(255, 205, 120), rgb(148, 50, 58)),
-        (rgb(120, 200, 255), rgb(20, 80, 92)),
-        (rgb(200, 160, 255), rgb(118, 48, 40)),
-    ];
-    PAL[style % 6]
+pub(crate) use artwork::art_style_for_hash;
+use artwork::{render_style, palette_for_style};
+
+#[cfg(r3_prepared_art)]
+include!(concat!(env!("OUT_DIR"), "/art_index.rs"));
+
+#[cfg(r3_prepared_art)]
+fn unpack_style(style: usize, size: i32) -> Option<Vec<u16>> {
+    let id = style % artwork::VARIANTS;
+    if art_style_for_hash(id as u32) != style { return None; }
+    let slot = artwork::SIZES.iter().position(|&x| x == size)?;
+    let encoded = PACKED_ART[slot * artwork::VARIANTS + id];
+    // The original dither frequently alternates two colours. Each triple
+    // repeats a pair of palette indices. Only the requested image expands.
+    let (palette, runs) = encoded.split_at_checked(512)?;
+    let mut colors = [0u16; 256];
+    for (v, bytes) in colors.iter_mut().zip(palette.as_chunks::<2>().0) {
+        *v = u16::from_le_bytes(*bytes);
+    }
+    let mut pixels = vec![0; (size*size) as usize];
+    let (mut dst, tail) = pixels.as_chunks_mut::<2>();
+    let (runs, rest) = runs.as_chunks::<3>();
+    if !tail.is_empty() || !rest.is_empty() { return None; }
+    for &[n, a, b] in runs {
+        let (head, next) = dst.split_at_mut_checked(usize::from(n))?;
+        head.fill([colors[usize::from(a)], colors[usize::from(b)]]);
+        dst = next;
+    }
+    if !dst.is_empty() { return None; }
+    Some(pixels)
 }
 
 pub fn gen_art(style: usize, w: i32, h: i32) -> Vec<u16> {
-    let n = w.max(h);
-    let mut out = vec![0u16; (w * h) as usize];
-    let (vivid, deep) = palette_for_style(style);
-    let variant = style / 6;
-    let mid = mix(deep, vivid, 120);
-    let end = shade(deep, 80);
-    const DITHER: [[i32; 2]; 2] = [[0, 2], [3, 1]];
-    for y in 0..h {
-        for x in 0..w {
-            let mut t = ((x * 3 + y * 5) * 255 / (w * 3 + h * 5)) as i32;
-            t += DITHER[(y & 1) as usize][(x & 1) as usize] - 2;
-            let t = t.clamp(0, 255) as u32;
-            out[(y * w + x) as usize] = mix(mid, end, t);
+    #[cfg(r3_prepared_art)]
+    if w == h {
+        static PACKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *PACKED.get_or_init(|| std::env::var_os("R3_UX_PACKED_ART").is_none_or(|v| v != "0")) {
+            if let Some(pixels) = unpack_style(style, w) { return pixels; }
         }
     }
-    {
-        let mut cv = Canvas::new(&mut out, w as usize, w, h);
-        let light = mix(0xffff, vivid, 90);
-        match variant {
-            0 => {
-                cv.circle_aa(n * 3 / 4, n * 2 / 5, n * 2 / 5, shade(vivid, 210));
-                cv.circle_aa(n / 3, n * 3 / 5, n / 5, shade(deep, 180));
-                cv.ring(n / 2, n / 2, n / 3, (n / 120).max(2), light);
-                cv.line(n / 10, n * 9 / 10, n * 9 / 10, n / 10, (n / 90).max(2), light);
-            }
-            1 => {
-                cv.line(n / 8, n * 7 / 8, n * 7 / 8, n / 8, (n / 9).max(8), shade(vivid, 220));
-                cv.circle_aa(n / 4, n / 4, n / 6, shade(deep, 210));
-                cv.ring(n * 3 / 4, n * 3 / 4, n / 5, (n / 110).max(2), light);
-                cv.circle_aa(n * 3 / 4, n / 4, n / 12, light);
-            }
-            _ => {
-                cv.circle_aa(n * 2 / 5, n * 2 / 5, n / 3, shade(vivid, 215));
-                cv.circle_aa(n * 3 / 5, n * 3 / 5, n / 4, shade(deep, 200));
-                cv.line(0, n / 2, n, n / 2, (n / 100).max(2), light);
-                cv.circle_aa(n * 3 / 4, n / 4, n / 12, mix(0xffff, vivid, 60));
-            }
-        }
-    }
-    for y in 0..h {
-        for x in 0..w {
-            let vx = (x - w / 2) * 2 * 100 / w;
-            let vy = (y - h / 2) * 2 * 100 / h;
-            let v = (vx * vx + vy * vy) / 100;
-            if v > 80 {
-                let i = (y * w + x) as usize;
-                out[i] = shade(out[i], 255 - ((v - 80).min(140) as u32 * 80 / 140));
-            }
-        }
-    }
-    out
+    static FAST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let fast = *FAST.get_or_init(|| std::env::var_os("R3_UX_FAST_ART").is_none_or(|v| v != "0"));
+    render_style(style, w, h, fast)
 }
 
 fn sin_q_pub(deg: i32) -> i32 {
@@ -547,4 +555,51 @@ fn sin_q_pub(deg: i32) -> i32 {
 
 fn cos_q_pub(deg: i32) -> i32 {
     sin_q_pub(deg + 90)
+}
+
+#[cfg(test)]
+#[test]
+fn prepared_artwork_matches_every_style_and_size() {
+    for style in 0..6 {
+        let style = art_style_for_hash(style);
+        for (w, h) in [(60,60), (132,132), (133,117), (ART_B,ART_B)] {
+            let old = render_style(style, w, h, false);
+            let fast = render_style(style, w, h, true);
+            assert!(old == fast, "style {style}, {w}x{h}");
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn dimming_only_exposed_drawer_rows_preserves_the_rounded_header() {
+    let original: Vec<_> = (0..W*H).map(|n| (n*51) as u16).collect();
+    for y in [0,1,2,43,44,333,512,676,677,719] {
+        let draw = |height, cap| {
+            let mut buf = original.clone();
+            let mut c = Canvas::new(&mut buf,W as usize,W,H);
+            c.dim_rect(0,0,W,height,97);
+            c.set_clip(0,y,W,H-y);
+            c.rrect(0,y,W,cap,44,0xcd76);
+            c.gradient_v(0,y+44,W,H-44,0xcd76,0x0832);
+            buf
+        };
+        assert!(draw(H, H) == draw((y+44).min(H), H), "dy={y}");
+        assert!(draw(H, H) == draw(H, 88), "gradient dy={y}");
+    }
+}
+
+
+#[cfg(all(test, r3_prepared_art))]
+#[test]
+fn packed_icons_match_every_rgb565_pixel() {
+    for size in artwork::SIZES {
+        for id in 0..artwork::VARIANTS {
+            let style = art_style_for_hash(id as u32);
+            let actual = unpack_style(style, size).unwrap();
+            assert!(actual == render_style(style, size, size, false), "style {style}, size {size}");
+        }
+    }
+    assert!(unpack_style(1, 336).is_none());
+    assert!(unpack_style(0, 335).is_none());
 }

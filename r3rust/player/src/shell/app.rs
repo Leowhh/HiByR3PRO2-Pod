@@ -38,10 +38,21 @@ pub trait App {
         None
     }
 
+    fn on_wallpaper(&self)->bool {false}
+    // Shared library thumbnails. Other routes never start independent decoders.
+    fn thumbnail(&mut self,_c:&mut Canvas,_path:&str,_x:i32,_y:i32,_size:i32,_round:bool){}
+    fn cached_art(&self,_path:&str)->Option<(&[u16],usize)>{None}
+    fn thumbnails_pending(&self)->bool{false}
+    fn poll_thumbnails(&mut self)->bool{false}
+    fn saved_grid(&self)->Option<String>{None}
+    fn restore_grid(&mut self, _text:&str)->bool { false }
+    fn shortcut(&mut self, _host:&mut Shell, _id:u8, _now:u64) {}
+
     /// 桌面布局从配置里恢复（小组件在上还是在下、四格的顺序）。
     fn set_home_layout(&mut self, _widget_bottom: bool, _order: [usize; 4]) {}
 
     /// 预览工具用：直接摆出桌面编辑态。
+    fn time_key(&mut self, _host:&mut Shell, _key:u16)->bool {false}
     fn debug_home_edit(&mut self) {}
 
     /// The page uses the standard header (back chevron at the top-left) and
@@ -53,6 +64,11 @@ pub trait App {
 
     /// Draw the page into `c` (full screen, origin 0,0).
     fn draw(&mut self, host: &mut Shell, c: &mut Canvas, font: &mut Text, now: u64);
+
+    /// A held progress slider follows input and needs no autonomous frames.
+    fn scrubbing(&self) -> bool { false }
+    fn bare_player(&self) -> bool { false }
+    fn draw_transport_rows(&self, _host:&Shell, _c:&mut Canvas, _font:&mut Text) -> bool { false }
 
     /// Draw as a sliding layer (the player sheet). `dy` is the vertical
     /// offset in pixels, `alpha` 0..=255. Defaults to a plain full-page draw.
@@ -96,14 +112,18 @@ pub trait App {
     /// pressed state and stop dragging.
     fn touch_cancel(&mut self) {}
 
-    /// 页内二级导航：有内部上一级并已退回时返回 true，宿主不再回桌面。
+    /// 页内层级用于在进入详情时保留上一页画面。
+    fn depth(&self) -> usize { 0 }
+    fn draw_parent(&mut self, _h:&mut Shell,_c:&mut Canvas,_f:&mut Text,_now:u64) {}
+
+    /// 回退成功时宿主不再回桌面。
+
     fn back(&mut self, host: &mut Shell) -> bool {
         let _ = host;
         false
     }
 
-    /// 左边缘右滑：APP 有内部上一级时接管这次手势，后续 move/up 会走
-    /// `touch_move` / `touch_up`。返回 true 表示已接管。
+    /// 设置页自行合成两层，其他二级页由宿主平移，完成后再调用 back。
     fn back_begin(&mut self, host: &mut Shell, x0: i32) -> bool {
         let _ = (host, x0);
         false
@@ -114,16 +134,28 @@ pub trait App {
         let _ = (host, now);
     }
 
+    /// A stationary contact can wait for an explicit press-feedback timer.
+    fn delayed_press(&self) -> bool { false }
+    /// A cached horizontal desktop drag can sample contacts at display cadence.
+    fn home_left(&self)->Option<i32>{None}
+    fn tracking_page(&self, _now: u64) -> bool { false }
     /// True while the app still owes frames.
     fn animating(&self, now: u64) -> bool {
         let _ = now;
         false
     }
 
+    /// Earliest timer-driven change, independent of continuous motion.
+    fn wake_after_ms(&self, _now: u64) -> Option<u64> { None }
+
     /// 是否有后台资源需要主循环定期接收，但尚未产生可见变化。
     fn assets_pending(&self) -> bool {
         false
     }
+
+    /// A quiet timeout, with no event or animation waiting for a frame.
+    fn discard_transient(&mut self) {}
+    fn prepare_idle(&mut self, _host:&Shell, _font: &mut Text) {}
 
     /// 非阻塞接收后台资源；返回 true 表示需要重绘一次。
     fn poll_assets(&mut self) -> bool {

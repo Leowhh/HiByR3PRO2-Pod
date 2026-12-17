@@ -1,81 +1,138 @@
-// Lock screen: big clock, today's date, the current track and a swipe-up
-// hint. Drawn on top of whatever screen is underneath; `dy` slides it up as
-// the user drags.
-//
-// Included into `shell.rs` with `include!`.
-
+// Draw the same local media as the launcher. Transport taps do not unlock.
 impl Shell {
-    pub(crate) fn draw_lock(&mut self, c: &mut Canvas, font: &mut Text, dy: i32) {
-        let t = self.th;
-        let top = if t.dark {
-            shade(t.bg, 236)
-        } else {
-            mix(t.bg, rgb(255, 255, 255), 90)
-        };
-        c.rect(0, dy, W, H, t.bg);
-        c.gradient_v(0, dy, W, H, top, t.bg);
-        // battery, like the status bar but without the clock
-        let pct = format!("{}%", self.device.battery);
-        font.draw_right(c, W - MARGIN, dy + 34, &pct, 20.0, t.text2, 225);
-        let bw = 34;
-        let bx = W - MARGIN;
-        let _ = bw;
-        let _ = bx;
-        // big clock
-        font.draw_center(c, 0, W, dy + 312, &self.device.time, 134.0, t.text, 255);
-        font.draw_center(
-            c,
-            0,
-            W,
-            dy + 360,
-            &self.device.date_line,
-            26.0,
-            t.text2,
-            225,
-        );
-        // now playing（媒体信息来自播放服务）
-        if self.playback.is_loaded() {
+    pub fn start_saver(&mut self,now:u64){
+        if self.lock==0 && self.power.is_none() && !self.input.active() {
+            self.saver_since=Some(now);
+        }
+    }
+    fn draw_saver(&mut self,c:&mut Canvas,f:&mut Text,elapsed:u64){
+        c.fill(0);
+        let style=self.prefs.get("saver");
+        if style==3 && !self.prefs.photos.is_empty() && self.device.card_ok {
+            if let Some(root)=self.library_root.as_deref(){
+                let i=(elapsed/10000) as usize % self.prefs.photos.len();
+                self.slideshow.load(root,i,&self.prefs.photos[i]);
+                if let Some(px)=self.slideshow.pixels.as_ref() {
+                    c.blit(px,W as usize);
+                    return
+                }
+            }
+        }
+        if style==3 && !self.tracks.is_empty(){
+            let i=(elapsed/10000)as usize%self.tracks.len();
+            self.with_app(Route::Library,|a,h|a.thumbnail(c,&h.tracks[i].path,20,140,440,false));
+            let title=f.ellipsize(&self.tracks[i].title,29.,420);
+            f.draw_center(c,0,W,645,&title,29.,0xffff,235);
+            return;
+        }
+        let loaded=style==2&&self.playback.is_loaded();
+        let y=if loaded{136}else{355};
+        let size=if self.clock_label().len()>5{72.}else{102.};
+        f.draw_center(c,0,W,y,&self.clock_label(),size,0xffff,255);
+        f.draw_center(c,0,W,y+52,&self.device.date_line,27.,0xffff,184);
+        if loaded{
             self.ensure_art_for_playback();
-            let r = Rect {
-                x: MARGIN + 16,
-                y: dy + 424,
-                w: W - 2 * (MARGIN + 16),
-                h: 92,
-            };
-            c.rrect(r.x, r.y, r.w, r.h, 28, t.surf);
-            c.rrect_outline(r.x, r.y, r.w, r.h, 28, t.rim, 14);
-            if let Some(a) = &self.art {
+            if let Some(a)=self.art(){c.blit_scaled_rrect(&a.big,ART_B as usize,ART_B as usize,72,242,336,336,23,255);}
+            let title=f.ellipsize(self.playback.title(),34.,420);
+            f.draw_center(c,0,W,640,&title,34.,0xffff,242);
+        }
+    }
+    pub(crate) fn draw_lock(&mut self, c: &mut Canvas, f: &mut Text, dy: i32) {
+        use apps::icons::symbol;
+        let paper=match self.prefs.get("lockPaper"){0=>self.prefs.get("paper"),n=>n};
+        apps::icons::wallpaper(c,self,paper,0,dy,W,H,0);
+        self.indicators(c, f, dy, true);
+        let loaded = self.playback.is_loaded()&&self.prefs.get("card")==1;
+        let y = dy + if loaded { 0 } else { 140 };
+        let s = &self.clock_label();
+        let sz = if s.len() > 5 { 68. } else { 99. };
+        let left = 240 - f.width(s, sz) / 2;
+        apps::home::bold(f, c, left, y + 126, s, sz, 0xffff);
+        f.draw_center(c, 0, W, y + 162, &self.device.date_line, 27., 0xffff, 240);
+        if loaded {
+            self.ensure_art_for_playback();
+            if let Some(a) = self.art() {
                 c.blit_scaled_rrect(
                     &a.big,
                     ART_B as usize,
                     ART_B as usize,
-                    r.x + 12,
-                    r.y + 12,
-                    68,
-                    68,
-                    18,
+                    135,
+                    y + 189,
+                    211,
+                    211,
+                    21,
                     255,
                 );
             }
-            let title = font.ellipsize(self.playback.title(), 26.0, r.w - 130);
-            font.draw(c, r.x + 96, r.y + 42, &title, 26.0, t.text, 255);
-            let sub = font.ellipsize(self.playback.subtitle(), 20.0, r.w - 130);
-            font.draw(c, r.x + 96, r.y + 70, &sub, 20.0, t.text2, 220);
-            // small transport dot
-            let cx = r.x + r.w - 44;
-            let cy = r.y + r.h / 2;
-            c.circle(cx, cy, 22, if self.playback.playing { t.accent } else { t.surf3 });
-            if self.playback.playing {
-                c.rrect(cx - 7, cy - 9, 5, 18, 2, t.on_accent);
-                c.rrect(cx + 2, cy - 9, 5, 18, 2, t.on_accent);
-            } else {
-                c.triangle(cx - 4, cy - 10, cx - 4, cy + 10, cx + 9, cy, t.on_accent);
+            let title = f.ellipsize(self.playback.title(), 38., 422);
+            let left = 240 - f.width(&title, 38.) / 2;
+            apps::home::bold(f, c, left, y + 446, &title, 38., 0xffff);
+            let sub = f.ellipsize(self.playback.subtitle(), 27., 424);
+            f.draw_center(c, 0, W, y + 476, &sub, 27., 0xffff, 220);
+            c.rrect_alpha(40, y + 499, 400, 6, 3, 0xffff, 90);
+            let fill = 400 * self.playback.progress_1024().clamp(0, 1024) / 1024;
+            if fill > 0 {
+                c.rrect(40, y + 499, fill, 6, 3, 0xffff);
+            }
+            let rate = self.playback.rate.max(1);
+            f.draw(
+                c,
+                40,
+                y + 533,
+                &fmt_time(self.playback.pos / rate),
+                23.,
+                0xffff,
+                230,
+            );
+            f.draw_right(
+                c,
+                440,
+                y + 533,
+                &format!(
+                    "-{}",
+                    fmt_time(self.playback.total.saturating_sub(self.playback.pos) / rate)
+                ),
+                23.,
+                0xffff,
+                220,
+            );
+            if let Some(i) = self.playback.track_index() {
+                let (pos, n) = if self.queue.is_empty() {
+                    (i, self.tracks.len())
+                } else {
+                    (self.queue_pos(i), self.queue.len())
+                };
+                if pos < n {
+                    f.draw_center(
+                        c,
+                        0,
+                        W,
+                        y + 533,
+                        &format!("{} / {}", pos + 1, n),
+                        23.,
+                        0xffff,
+                        230,
+                    );
+                }
+            }
+            for (label, x) in [
+                ("prev", 110),
+                (
+                    if self.playback.playing {
+                        "pause"
+                    } else {
+                        "play"
+                    },
+                    240,
+                ),
+                ("next", 370),
+            ] {
+                symbol(c, label, x, y + 577, 0xffff)
             }
         }
-        // swipe-up affordance
-        let hy = dy + 566;
-        c.line(W / 2 - 14, hy + 14, W / 2, hy, 4, t.text3);
-        c.line(W / 2, hy, W / 2 + 14, hy + 14, 4, t.text3);
-        font.draw_center(c, 0, W, dy + 620, "向上滑动解锁", 22.0, t.text3, 210);
+        c.rrect_alpha((W-PILL_W)/2,dy+HOME_PILL_Y-3,PILL_W,PILL_H,2,0xffff,210);
+        c.line(231, dy + 651, 240, dy + 642, 2, 0xffff);
+        c.line(240, dy + 642, 249, dy + 651, 2, 0xffff);
+        f.draw_center(c, 0, W, dy + 686, "上滑解锁", 26., 0xffff, 240);
     }
 }

@@ -7,22 +7,34 @@
 //! worker thread and played through alsa.
 
 mod audio;
+mod bluetooth;
+mod dac;
+mod peripherals;
+mod phase;
 mod canvas;
 mod cover;
+mod metadata;
 mod cue;
+mod current_cover;
+mod display_policy;
 mod eq;
 mod font;
 mod gbk;
+mod text_codec;
 mod media;
 mod motion;
 mod playback;
 mod shell;
 mod theme;
+mod touch;
+mod panel_power;
+use touch::Touch;
+use display_policy::TouchRoute;
 
 use canvas::Canvas;
 use font::Text;
 use media::PlaybackApi;
-use shell::{Action, BtDevice, Route, Shell, Track, WifiAp};
+use shell::{Action, Route, Shell, Track, WifiAp};
 use std::ffi::CString;
 use std::fs::write as fs_write;
 use std::mem::size_of;
@@ -139,11 +151,47 @@ const FB_BLANK_UNBLANK: c_int = 0;
 
 const BL_PATH: &str = "/sys/class/backlight/backlight_pwm0/brightness";
 const BL_MAX: &str = "/sys/class/backlight/backlight_pwm0/max_brightness";
-const MUSIC_ROOT: &str = "/data/mnt/sd_0/MUSIC";
+const MUSIC_ROOT: &str = MOUNT_POINT;
+const LEGACY_MUSIC_ROOT: &str = "/data/mnt/sd_0/MUSIC";
 const MOUNT_POINT: &str = "/data/mnt/sd_0";
 const CARD_BLOCKS: [&str; 4] = ["mmcblk0p1", "mmcblk1p1", "mmcblk0", "mmcblk1"];
 const CARD_CHECK: Duration = Duration::from_secs(2);
-const BUILD: &str = "0.2.0 shell";
+const BUILD: &str = env!("R3_SYSTEM_VERSION");
+// Short-lived hint. A stalled touch or a wrap cannot suppress housekeeping.
+static LAST_MOTION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+fn ui_busy() -> bool {
+    let last = LAST_MOTION.load(Ordering::Relaxed);
+    last != 0 && (monotonic_us() as u32).wrapping_sub(last) < 120_000
+}
+// Only the card worker waits. Input handling, playback and card removal
+// checks never block on metadata work. The hint expires even on a lost UP.
+static LAST_PAGE_MS: std::sync::atomic::AtomicU32=std::sync::atomic::AtomicU32::new(0);
+fn recently_swiping(last:u32, now:u32)->bool {
+    last!=0 && now.wrapping_sub(last)<100
+}
+fn defer_card_work()->bool {
+    let last=LAST_PAGE_MS.load(Ordering::Relaxed);
+    last!=0 && recently_swiping(last,(monotonic_us()/1000)as u32)
+}
+fn scan_yield(job:&shell::selection::Scan) {
+    while defer_card_work() && !job.cancelled() {
+        std::thread::sleep(Duration::from_millis(16));
+    }
+}
+#[test]
+fn scan_pause_expires_across_wrap_and_never_delays_startup() {
+    assert!(!recently_swiping(0,10));
+    assert!(recently_swiping(10,109));
+    assert!(!recently_swiping(10,110));
+    assert!(recently_swiping(u32::MAX-20,12));
+    assert!(!recently_swiping(u32::MAX-20,80));
+}
+static EXIT_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+extern "C" fn request_exit(_sig: c_int) {
+    EXIT_REQUESTED.store(true, Ordering::Relaxed);
+}
+
 static UX_EXPORT_REQUESTED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
@@ -280,34 +328,42 @@ fn realtime_us() -> u64 {
 /// 与其中一个当前时钟相近的样本；realtime 先换算到 monotonic，随后输入
 /// 延迟、手势速度和 CSV 都使用同一时钟域。
 fn event_time_to_mono_us(event_us: u64, mono_now: u64) -> Option<u64> {
-    if event_us + 60_000_000 >= mono_now && event_us <= mono_now + 50_000 {
-        return Some(event_us);
+    map_event_time(event_us, mono_now, realtime_us)
+}
+
+fn map_event_time(event_us: u64, mono_now: u64, real: impl FnOnce() -> u64) -> Option<u64> {
+    if event_us == 0 { return None; }
+    if let Some(age) = mono_now.checked_sub(event_us) {
+        if age <= 60_000_000 { return Some(event_us); }
     }
-    let real_now = realtime_us();
-    if event_us.abs_diff(real_now) > 60_000_000 {
-        return None;
+    let age = real().checked_sub(event_us)?;
+    if age > 60_000_000 { return None; }
+    mono_now.checked_sub(age)
+}
+
+impl InputEvent {
+    fn mono_time(&self, now: u64) -> Option<u64> {
+        if self.tv_sec < 0 || !(0..1_000_000).contains(&self.tv_usec) { return None; }
+        event_time_to_mono_us(self.tv_sec as u64 * 1_000_000 + self.tv_usec as u64, now)
     }
-    let offset = real_now as i128 - mono_now as i128;
-    let mapped = event_us as i128 - offset;
-    (mapped >= 0 && mapped <= mono_now as i128 + 50_000)
-        .then_some(mapped as u64)
 }
 
 // 高频探针只写定长内存记录。逐帧 eprintln 会在串口/慢速 stderr 上直接
 // 改变被测量的帧率；测试结束后由文件触发器一次性导出 CSV。
+const UX_FIELDS: usize = 85;
 const UX_FRAME_CAP: usize = 4096;
 #[derive(Clone, Copy)]
 struct UxFrame {
-    v: [i64; 48],
+    v: [i64; UX_FIELDS],
 }
 
 impl Default for UxFrame {
     fn default() -> Self {
-        Self { v: [0; 48] }
+        Self { v: [0; UX_FIELDS] }
     }
 }
 
-const UX_FRAME_HEADER: &str = "seq,now_ms,since_present_us,prior_to_loop_us,frame_gate_ms,loops_since_present,wake_code,input_events,input_readable_at_wake,input_age_at_read_us,input_to_draw_us,input_to_flip_return_us,select_us,input_stage_us,actions_us,poller_us,draw_us,present_us,total_to_flip_return_us,dirty,animating,playing,route_code,event_time_valid,idle_loops_since_frame,select_errors,script_us,persist_us,trim_us,prev_prefetch_us,scan_us,flip_mono_us,first_event_mono_us,gesture_id,gesture_phase,lib_sync_us,lib_art_poll_us,lib_chrome_us,lib_list_us,draw_cpu_us,flip_cpu_us,rows_written,rows_hit,lib_index_us,capture_us,capture_count,album_art_us,album_text_us";
+const UX_FRAME_HEADER: &str = "seq,now_ms,since_present_us,prior_to_loop_us,frame_gate_ms,loops_since_present,wake_code,input_events,input_readable_at_wake,input_age_at_read_us,input_to_draw_us,input_to_flip_return_us,select_us,input_stage_us,actions_us,poller_us,draw_us,present_us,total_to_flip_return_us,dirty,animating,playing,route_code,event_time_valid,idle_loops_since_frame,select_errors,script_us,persist_us,trim_us,prev_prefetch_us,scan_us,flip_mono_us,first_event_mono_us,gesture_id,gesture_phase,lib_sync_us,lib_art_poll_us,lib_chrome_us,lib_list_us,draw_cpu_us,flip_cpu_us,rows_written,rows_hit,lib_index_us,capture_us,capture_count,album_art_us,album_text_us,pan_start_us,flip_ok,touch_x,touch_y,read_cap_hits,invalid_times,keyboard,lib_tab,scroll_px,max_scroll_px,view_count,search_generation,search_pending,query_dzq,group_pending,art_pending,lib_pixels_bytes,scoped,chrome_rebuilt,album_request_us,album_lookup_us,album_blit_us,album_measure_us,album_draw_us,glyph_count,glyph_jobs,glyph_completed,glyph_pending,input_still_readable,gesture_moves,play_pos_frames,play_rate,search_compute_us,search_order_hit,search_cache_bytes,home_left_px,back_dx_px";
 // wake_code: 0=input,1=animation,2=dirty,3=progress,4=idle。
 // route_code 与 Route 声明顺序一致：Home=0,Library=1,NowPlaying=2,
 // Settings=3,Connect=4,Battery=5,Clock=6,Storage=7,About=8。
@@ -337,11 +393,37 @@ fn export_ux_frames(path: &Path, frames: &std::collections::VecDeque<UxFrame>, d
 }
 
 struct Fb {
+    panel: panel_power::Panel,
     fd: c_int,
     var: FbVarScreeninfo,
     fix: FbFixScreeninfo,
     map: *mut u8,
     front: usize,
+}
+
+fn front_page(v:&FbVarScreeninfo, f:&FbFixScreeninfo)->Option<usize> {
+    if (v.xres,v.yres)!=(W as u32,H as u32) || v.xres_virtual<v.xres ||
+        v.yres_virtual<2*v.yres || v.xoffset!=0 || ![0,v.yres].contains(&v.yoffset) ||
+        v.bits_per_pixel!=16 || (v.red.offset,v.green.offset,v.blue.offset)!=(11,5,0) ||
+        (v.red.length,v.green.length,v.blue.length)!=(5,6,5) ||
+        f.line_length<2*v.xres || f.line_length%2!=0 ||
+        f.line_length.checked_mul(2*v.yres)?>f.smem_len { return None; }
+    Some((v.yoffset/v.yres) as usize)
+}
+
+#[test]
+fn real_front_and_invalid_geometry(){
+    let mut v=FbVarScreeninfo::default();
+    let mut f=FbFixScreeninfo::default();
+    v.xres=480;v.yres=720;v.xres_virtual=480;v.yres_virtual=1440;
+    v.bits_per_pixel=16;v.red.offset=11;v.green.offset=5;
+    v.red.length=5;v.green.length=6;v.blue.length=5;
+    f.line_length=960;f.smem_len=960*1440;
+    assert_eq!(front_page(&v,&f),Some(0));
+    v.yoffset=720;assert_eq!(front_page(&v,&f),Some(1));
+    v.yoffset=719;assert_eq!(front_page(&v,&f),None);
+    v.yoffset=0;f.smem_len-=1;assert_eq!(front_page(&v,&f),None);
+    f.line_length=u32::MAX-1;assert_eq!(front_page(&v,&f),None);
 }
 
 impl Fb {
@@ -360,6 +442,7 @@ impl Fb {
                 libc::close(fd);
                 return None;
             }
+            let Some(front)=front_page(&var,&fix) else {libc::close(fd);return None;};
             let map = libc::mmap(
                 ptr::null_mut(),
                 fix.smem_len as usize,
@@ -374,12 +457,21 @@ impl Fb {
             }
             libc::ioctl(fd, FBIOBLANK, FB_BLANK_UNBLANK);
             Some(Fb {
+                panel: panel_power::Panel::default(),
                 fd,
                 var,
                 fix,
                 map: map as *mut u8,
-                front: 0,
+                front,
             })
+        }
+    }
+
+    fn wake_display(&mut self, display: &mut display_policy::Display, brightness: i32) {
+        if self.panel.resume(self.fd) {
+            self.sync_front();
+            display.wake();
+            set_backlight_percent(brightness);
         }
     }
 
@@ -392,12 +484,26 @@ impl Fb {
     }
 
     fn flip(&mut self, buf: usize) -> bool {
-        self.var.yoffset = buf as u32 * self.var.yres;
-        let ok = unsafe { libc::ioctl(self.fd, FBIOPAN_DISPLAY, &mut self.var) >= 0 };
+        let mut request=self.var;
+        request.yoffset = buf as u32 * request.yres;
+        let ok = unsafe { libc::ioctl(self.fd, FBIOPAN_DISPLAY, &mut request) >= 0 };
         if ok {
             self.front = buf;
+            self.var.yoffset = buf as u32 * self.var.yres;
+        } else {
+            self.sync_front();
         }
         ok
+    }
+
+    fn sync_front(&mut self) {
+        let mut current=self.var;
+        if unsafe{libc::ioctl(self.fd,FBIOGET_VSCREENINFO,&mut current)}>=0 {
+            if let Some(front)=front_page(&current,&self.fix){
+                self.var=current;
+                self.front=front;
+            }
+        }
     }
 
     fn stride(&self) -> usize {
@@ -439,45 +545,20 @@ fn splash(fb: &mut Fb, text: &mut Text, msg: &str) {
 
 // ---- library -------------------------------------------------------------
 
+mod card_scan;
 fn scan_tracks(root: &str) -> (Vec<Track>, bool) {
-    let root_readable = std::fs::read_dir(root).is_ok();
-    fn walk(dir: &Path, out: &mut Vec<(PathBuf, bool)>, seen: &mut usize) {
-        let rd = match std::fs::read_dir(dir) {
-            Ok(r) => r,
-            Err(_) => return,
-        };
-        for e in rd.flatten() {
-            // Yield the card between bursts of directory reads so the UI
-            // never waits on filesystem work.
-            *seen += 1;
-            if *seen % 128 == 0 {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            let p = e.path();
-            if p.is_dir() {
-                walk(&p, out, seen);
-            } else {
-                let ext = p
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
-                if ext == "flac" || ext == "wav" || ext == "mp3" {
-                    out.push((p, false));
-                } else if ext == "cue" {
-                    out.push((p, true));
-                }
-            }
-        }
-    }
-    let mut files = Vec::new();
-    let mut seen = 0usize;
-    walk(Path::new(root), &mut files, &mut seen);
+    scan_with(root,&shell::selection::Scan::default())
+}
+fn scan_with(root:&str,job:&shell::selection::Scan)->(Vec<Track>,bool){
+    let Some(mut files) = card_scan::collect_in(Path::new(root),job) else {return (Vec::new(),false)};
+    job.total.store(files.iter().filter(|(_,cue,_)|!*cue).count(),Ordering::Relaxed);
+    let root_readable = true;
     files.sort_by(|a, b| a.0.cmp(&b.0));
     // 先展开 CUE：一个整轨文件按时间拆成多条虚拟曲目，原整轨不再单独出现。
     let mut consumed: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
     let mut out: Vec<Track> = Vec::new();
-    for (p, is_cue) in &files {
+    for (p, is_cue,_) in &files {
+        if job.cancelled(){return (Vec::new(),false)}
         if !*is_cue {
             continue;
         }
@@ -487,7 +568,10 @@ fn scan_tracks(root: &str) -> (Vec<Track>, bool) {
         let Some(audio) = sheet.resolve_audio(p) else {
             continue;
         };
-        consumed.insert(audio.clone());
+        // Resolve the spelling actually returned by the card (FAT ignores case).
+        // A cue must refer to an audio file in this scan, including ignore rules.
+        let Some(audio)=card_scan::indexed_path(Path::new(root), &files, &audio) else {continue};
+        if !consumed.insert(audio.clone()){continue}
         let path = audio.to_string_lossy().to_string();
         for (k, t) in sheet.tracks.into_iter().enumerate() {
             // 有些 CUE 不写 TITLE，退化成“第 N 轨”，避免整张专辑一堆同名文件。
@@ -496,24 +580,97 @@ fn scan_tracks(root: &str) -> (Vec<Track>, bool) {
             } else {
                 t.title
             };
-            out.push(Track::from_cue(
+            let mut tr=Track::from_cue(
                 &path,
                 &title,
                 &t.artist,
                 t.start_ms,
                 t.end_ms,
-            ));
+            );
+            tr.album=sheet.album.clone();tr.album_artist=sheet.album_artist.clone();tr.number=(k+1)as u16;
+            out.push(tr);
         }
     }
-    for (p, is_cue) in files {
-        if is_cue || consumed.contains(&p) {
-            continue;
+    scan_yield(job);
+    let mut tags=metadata::load_with_yield(metadata::CACHE,||scan_yield(job));
+    let mut misses=0;
+    let mut keys=std::collections::HashSet::new();
+    for (idx,(p,is_cue,stamp)) in files.into_iter().enumerate() {
+        if idx%32==0 {scan_yield(job);}
+        if job.cancelled(){return (Vec::new(),false)}
+        if is_cue{continue}
+        let path=p.to_string_lossy();
+        let key=metadata::hash(&path);
+        keys.insert(key);
+        if job.full || tags.get(&key).is_none_or(|v|v.0!=stamp){
+            tags.remove(&key);
+            if let Some(t)=metadata::read(&path){tags.insert(key,(stamp,t));}
+            misses+=1;
+            job.refreshed.store(misses,Ordering::Relaxed);
+            if misses%64==0 {std::thread::sleep(Duration::from_millis(4))}
         }
-        out.push(Track::from_path(&p.to_string_lossy()));
+        if !consumed.contains(&p){out.push(Track::from_path(&path));}
+        job.done.fetch_add(1,Ordering::Relaxed);
     }
+    scan_yield(job);
+    let old=tags.len();
+    if job.cancelled(){return (Vec::new(),false)}
+    if job.folders.is_empty(){tags.retain(|k,_|keys.contains(k));}
+    if root_readable && !keys.is_empty() && (misses!=0||old!=tags.len()) && root==MUSIC_ROOT && mounted_at(MOUNT_POINT){
+        if let Err(e)=metadata::save(metadata::CACHE,&tags){eprintln!("tag cache: {e}")}
+    }
+    let mut tagged=0;
+    for (idx,tr) in out.iter_mut().enumerate() {
+        if idx%64==0 {scan_yield(job);}
+        if job.cancelled(){return (Vec::new(),false)}
+        if let Some((_,t))=tags.get(&metadata::hash(&tr.path)){tr.apply_tags(t)}
+        if !tr.album.is_empty(){tagged+=1}
+    }
+    eprintln!("tags: {} tracks, {} with album, {} refreshed",out.len(),tagged,misses);
     // 同一文件的多个分轨按起点排列，整体再按路径排序，保持列表稳定。
     out.sort_by(|a, b| a.path.cmp(&b.path).then(a.start_ms.cmp(&b.start_ms)));
     (out, root_readable)
+}
+
+// Old compact queues store positions in library.txt. Match both path and
+// CUE offset before publishing a new ordering, so removing sidecars cannot
+// move resume/queue entries onto unrelated tracks.
+fn remap_snapshot(text:&mut String, old:&[Track], new:&[Track]){
+    if old.is_empty() || new.is_empty() || (old.len()==new.len() &&
+        old.iter().zip(new).all(|(a,b)|a.path==b.path && a.start_ms==b.start_ms)){return}
+    let idx=|s:&str|->Option<usize>{
+        let t=old.get(s.parse::<usize>().ok()?)?;
+        new.binary_search_by(|v|v.path.cmp(&t.path).then(v.start_ms.cmp(&t.start_ms))).ok()
+    };
+    let mut out=String::with_capacity(text.len());
+    for line in text.lines(){
+        match line.split_once('='){
+            Some((key @ ("cur"|"sel"),s))=>{
+                if let Some(i)=idx(s){out.push_str(&format!("{key}={i}\n"))}
+            }
+            Some(("qidx",s))=>{
+                out.push_str("qidx=");
+                let mut first=true;
+                for n in s.split(',').filter_map(idx){
+                    if !first{out.push(',')}
+                    first=false;
+                    out.push_str(&n.to_string());
+                }
+                out.push('\n');
+            }
+            _=>{out.push_str(line);out.push('\n')}
+        }
+    }
+    *text=out;
+}
+
+#[test]
+fn sidecars_never_shift_resume_or_cue_queue(){
+    let old=[Track::from_path("/._one.flac"),Track::from_cue("/one.flac","one","",0,3000),
+        Track::from_cue("/one.flac","two","",3000,0)];
+    let mut s="v1\ncur=2\nsel=1\npos=6\nqidx=2,0,1\n".to_owned();
+    remap_snapshot(&mut s,&old,&old[1..]);
+    assert_eq!(s,"v1\ncur=1\nsel=0\npos=6\nqidx=1,0\n");
 }
 
 const DB_PATH: &str = "/usr/data/r3dev/library.txt";
@@ -526,17 +683,24 @@ fn load_cached(root: &str) -> Vec<Track> {
         Ok(s) => s,
         Err(_) => return Vec::new(),
     };
+    parse_cached(root, &s, t0)
+}
+
+fn parse_cached(root: &str, s: &str, t0: Instant) -> Vec<Track> {
     let mut lines = s.lines();
     let head = lines.next().unwrap_or("");
-    if !head.starts_with("#r3lib ") || &head[7..] != root {
+    let Some(saved_root)=head.strip_prefix("#r3lib ") else{return Vec::new()};
+    // A MUSIC-only cache is still the identity map for the old queue. It is
+    // never used as a scan boundary. Other custom roots remain isolated.
+    if saved_root != root && !(root==MUSIC_ROOT && saved_root==LEGACY_MUSIC_ROOT) {
         return Vec::new();
     }
     let tracks: Vec<Track> = lines
         .filter(|l| !l.is_empty())
         .map(|l| {
-            let mut it = l.splitn(5, '\t');
+            let mut it = l.split('\t');
             let p = it.next().unwrap_or("");
-            match (it.next(), it.next(), it.next(), it.next()) {
+            let mut tr=match (it.next(), it.next(), it.next(), it.next()) {
                 (Some(t), Some(a), Some(s), Some(e)) => Track::from_cue(
                     p,
                     t,
@@ -545,7 +709,14 @@ fn load_cached(root: &str) -> Vec<Track> {
                     e.parse().unwrap_or(0),
                 ),
                 _ => Track::from_path(p),
+            };
+            if let Some(album)=it.next(){
+                tr.album=album.into();tr.album_artist=it.next().unwrap_or("").into();
+                tr.number=it.next().and_then(|s|s.parse().ok()).unwrap_or(0);
+                tr.disc=it.next().and_then(|s|s.parse().ok()).unwrap_or(0);
+                tr.seconds=it.next().and_then(|s|s.parse().ok()).unwrap_or(0);
             }
+            tr
         })
         .collect();
     if std::env::var_os("R3_PROF").is_some() {
@@ -563,6 +734,7 @@ fn track_needs_cached_metadata(t: &Track) -> bool {
     let from_path = Track::from_path(&t.path);
     t.start_ms > 0
         || t.end_ms > 0
+        || !t.album.is_empty() || !t.album_artist.is_empty() || t.seconds!=0 || t.number!=0 || t.disc!=0
         || t.title != from_path.title
         || t.artist != from_path.artist
 }
@@ -576,27 +748,27 @@ fn save_cached(root: &str, tracks: &[Track]) {
     for t in tracks {
         // start=end=0 也可能是 CUE 的第一轨或未知终点轨；仅按时间判断会
         // 丢掉其标题/艺术家，导致下次扫描判 changed 并清空全部行/封面缓存。
-        // 普通整轨仍写兼容的一行路径，只有路径推导无法还原的元数据才写五列。
+        // 普通整轨仍写兼容的一行路径，附加标签列兼容旧版路径与五列读取。
         if track_needs_cached_metadata(t) {
             // CUE/特殊命名元数据需要把标题、艺术家与起止时间一起存下来。
             s.push_str(&t.path);
             s.push('\t');
-            s.push_str(&t.title);
+            s.push_str(&t.title.replace(['\t','\r','\n']," "));
             s.push('\t');
-            s.push_str(&t.artist);
+            s.push_str(&t.artist.replace(['\t','\r','\n']," "));
             s.push('\t');
             s.push_str(&t.start_ms.to_string());
             s.push('\t');
             s.push_str(&t.end_ms.to_string());
+            s.push_str(&format!("\t{}\t{}\t{}\t{}\t{}",t.album,t.album_artist,t.number,t.disc,t.seconds));
             s.push('\n');
         } else {
             s.push_str(&t.path);
             s.push('\n');
         }
     }
-    let tmp = format!("{}.tmp", DB_PATH);
-    if std::fs::write(&tmp, s.as_bytes()).is_ok() {
-        let _ = std::fs::rename(&tmp, DB_PATH);
+    if let Err(e) = shell::writer::replace(DB_PATH, &s) {
+        eprintln!("library write failed: {e}");
     }
     if std::env::var_os("R3_UXPROBE").is_some() {
         eprintln!(
@@ -608,58 +780,47 @@ fn save_cached(root: &str, tracks: &[Track]) {
     }
 }
 
-/// 全库缓存只保留一个待写快照。扫描/拔插卡连续发生时，后台线程始终写最新
-/// 版本，避免多个写线程竞争同一个 `.tmp`，也避免 UI 同步序列化几百 KB 文本。
-struct CacheWriter {
-    slot: std::sync::Mutex<Option<(String, Arc<Vec<Track>>)>>,
-    wake: std::sync::Condvar,
-}
-
-impl CacheWriter {
-    fn new() -> Arc<Self> {
-        let writer = Arc::new(Self {
-            slot: std::sync::Mutex::new(None),
-            wake: std::sync::Condvar::new(),
-        });
-        let worker = writer.clone();
-        let _ = std::thread::Builder::new()
-            .name("r3-cache".to_string())
-            .spawn(move || {
-                background_priority();
-                loop {
-                    let job = {
-                        let mut slot = worker
-                            .slot
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner());
-                        while slot.is_none() {
-                            slot = worker
-                                .wake
-                                .wait(slot)
-                                .unwrap_or_else(|e| e.into_inner());
-                        }
-                        slot.take()
-                    };
-                    if let Some((root, tracks)) = job {
-                        save_cached(&root, &tracks);
-                    }
-                }
-            });
-        writer
-    }
-
-    fn submit(&self, root: String, tracks: Arc<Vec<Track>>) {
-        *self.slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((root, tracks));
-        self.wake.notify_one();
-    }
-}
-
 struct ScanResult {
     root: String,
     mounted: bool,
     root_readable: bool,
-    tracks: Vec<Track>,
+    tracks: Arc<Vec<Track>>,
     epoch: u64,
+}
+
+// Reconcile with the exact immutable library used when the worker started.
+// A typical boot rescan finds no edits. Compare and drop its thousands of
+// duplicate strings on that worker, never in the first frame after a swipe.
+fn share_scan(fresh: Vec<Track>, baseline: &Arc<Vec<Track>>) -> Arc<Vec<Track>> {
+    if fresh.as_slice() == baseline.as_slice() {
+        Arc::clone(baseline)
+    } else {
+        Arc::new(fresh)
+    }
+}
+
+fn scan_changed(result: &Arc<Vec<Track>>, live: &Arc<Vec<Track>>) -> bool {
+    // A different library can have been installed while the worker was
+    // running. Never rely only on equality with the old baseline.
+    !Arc::ptr_eq(result, live) && result.as_slice() != live.as_slice()
+}
+
+#[test]
+fn unchanged_scan_shares_storage_but_a_new_live_library_is_compared_again() {
+    let original = Arc::new(vec![Track::from_path("/aa.flac"), Track::from_path("/bb.flac")]);
+    let same = share_scan(original.as_ref().clone(), &original);
+    assert!(Arc::ptr_eq(&original, &same));
+    assert!(!scan_changed(&same, &original));
+    let mut edited = original.as_ref().clone();
+    edited[1].album = "新专辑".to_owned();
+    let changed = share_scan(edited, &original);
+    assert!(!Arc::ptr_eq(&changed, &original));
+    assert!(scan_changed(&changed, &original));
+    assert!(scan_changed(&same, &changed));
+    let again = share_scan(changed.as_ref().clone(), &original);
+    assert!(!scan_changed(&again, &changed));
+    let empty = share_scan(Vec::new(), &original);
+    assert!(scan_changed(&empty, &same));
 }
 
 #[derive(Clone, Copy)]
@@ -669,26 +830,86 @@ struct CardState {
     mount_attempt: bool,
 }
 
+/// Periodic card checks must not create a new thread in the middle of a
+/// gesture. A single bounded request slot keeps the UI non-blocking, even
+/// when checking /proc/mounts or the SD slot takes seconds. Actual card
+/// changes still go through the existing epoch, mount and removal logic.
+fn monitor_card(tx: std::sync::mpsc::Sender<CardState>, probe: fn() -> CardState)
+    -> std::sync::mpsc::SyncSender<()> {
+    let (request, rx) = std::sync::mpsc::sync_channel(1);
+    let worker = std::thread::Builder::new().name("r3-card".into()).spawn(move || {
+        background_priority();
+        while rx.recv().is_ok() {
+            if tx.send(probe()).is_err() { break; }
+        }
+    });
+    if let Err(err)=worker { eprintln!("card monitor unavailable: {err}"); }
+    request
+}
+fn card_sample() -> CardState {
+    CardState {
+        mounted: mounted_at(MOUNT_POINT),
+        present: card_present(),
+        mount_attempt: false,
+    }
+}
+#[test]
+fn idle_card_monitor_reuses_the_same_worker_without_polling() {
+    use std::sync::{atomic::{AtomicUsize,Ordering},mpsc};
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    fn sample()->CardState {
+        let n=COUNT.fetch_add(1,Ordering::Relaxed);
+        CardState{mounted:n>0,present:true,mount_attempt:false}
+    }
+    let (tx,rx)=mpsc::channel();
+    let request=monitor_card(tx,sample);
+    assert!(rx.try_recv().is_err());
+    for mounted in [false,true,true] {
+        request.try_send(()).unwrap();
+        let state=rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(state.present && !state.mount_attempt);
+        assert_eq!(state.mounted,mounted);
+    }
+    drop(request);
+    assert!(matches!(rx.recv_timeout(Duration::from_secs(2)),Err(mpsc::RecvTimeoutError::Disconnected)));
+    assert_eq!(COUNT.load(Ordering::Relaxed),3);
+}
+
 /// Scan the card off the UI thread. Waits for the card at boot and retries
 /// while it is still empty, so the UI never blocks on the filesystem.
-fn spawn_scan(root: String, tx: std::sync::mpsc::Sender<ScanResult>, epoch: u64) {
+// Leave untouched folders (and root-level songs) in the library. This merge
+// runs off the UI thread and retains the exact CUE offsets used for remapping.
+fn merge_scoped(root:&Path,job:&shell::selection::Scan,tracks:&mut Vec<Track>,previous:&[Track]) {
+    if job.folders.is_empty(){return}
+    tracks.extend(previous.iter().filter(|t|{
+        Path::new(&t.path).strip_prefix(root).is_ok_and(|r|!job.within(r))
+    }).cloned());
+    tracks.sort_by(|a,b|a.path.cmp(&b.path).then(a.start_ms.cmp(&b.start_ms)));
+}
+fn spawn_scan(root: String, tx: std::sync::mpsc::Sender<ScanResult>, epoch: u64,
+              job:Arc<shell::selection::Scan>,previous:Arc<Vec<Track>>) {
     std::thread::spawn(move || {
         background_priority();
         let deadline = Instant::now() + Duration::from_secs(15);
         let mut mounted = mounted_at(MOUNT_POINT) || try_mount_card();
         let (mut tracks, mut root_readable) = if mounted {
-            scan_tracks(&root)
+            scan_with(&root,&job)
         } else {
             (Vec::new(), false)
         };
-        while tracks.is_empty() && !root_readable && Instant::now() < deadline {
+        while !job.cancelled() && !mounted && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(600));
             mounted = mounted_at(MOUNT_POINT) || try_mount_card();
             if mounted {
-                (tracks, root_readable) = scan_tracks(&root);
+                (tracks, root_readable) = scan_with(&root,&job);
             }
         }
+        if root_readable && !job.cancelled(){
+            merge_scoped(Path::new(&root),&job,&mut tracks,&previous);
+        }
         mounted = mounted_at(MOUNT_POINT);
+        if !mounted || job.cancelled(){tracks.clear();root_readable=false;}
+        let tracks = share_scan(tracks, &previous);
         let _ = tx.send(ScanResult {
             root,
             mounted,
@@ -738,8 +959,12 @@ fn try_mount_card() -> bool {
             continue;
         }
         for fstype in ["vfat", "exfat"] {
-            let ok = std::process::Command::new("/bin/mount")
-                .args(["-t", fstype, &dev, MOUNT_POINT])
+            let mut mount=std::process::Command::new("/bin/mount");
+            if shell::card_guard::read_only(name){
+                eprintln!("card guard: mounting {dev} read-only");
+                mount.args(["-o","ro"]);
+            }
+            let ok = mount.args(["-t", fstype, &dev, MOUNT_POINT])
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .status()
@@ -825,26 +1050,9 @@ fn wifi_ip() -> Option<String> {
     None
 }
 
-fn local_date() -> Option<(String, String)> {
-    // 每 20 秒 fork 一次 /bin/date 曾在设备上造成数十毫秒 UI 停顿。
-    // 直接走 libc，保持 localtime 的时区/TZ 语义。
-    let t = unsafe { libc::time(ptr::null_mut()) };
-    if t < 0 {
-        return None;
-    }
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
-        return None;
-    }
-    let wd = if tm.tm_wday == 0 { 7 } else { tm.tm_wday as usize };
-    let names = ["一", "二", "三", "四", "五", "六", "日"];
-    let date_line = format!(
-        "{}月{}日 星期{}",
-        tm.tm_mon + 1,
-        tm.tm_mday,
-        names.get(wd.saturating_sub(1)).copied().unwrap_or("一")
-    );
-    Some((format!("{:02}:{:02}", tm.tm_hour, tm.tm_min), date_line))
+fn local_date(zone:i32) -> Option<(String, String)> {
+    let utc=shell::timepiece::unix();
+    (utc>=0).then(||shell::timepiece::labels(zone,utc))
 }
 
 fn fmt_uptime(sec: u64) -> String {
@@ -862,18 +1070,81 @@ fn fmt_uptime(sec: u64) -> String {
 
 #[derive(Clone, Copy, Default)]
 struct BatterySample {
+    bus:shell::board::Bus,
+    plugged: bool,
     capacity: i32,
     charging: bool,
     voltage_mv: i32,
     temp_c: i32,
 }
 
+// Only one outstanding sample. The UI never waits for statfs, network commands
+// or a lock held by a network operation.
+#[derive(Default)]
+struct DetailSample {
+    card: Option<(u64, u64)>,
+    data: Option<(u64, u64)>,
+    wifi_up: bool,
+    ip: String,
+    ssid: String,
+    aps: Vec<WifiAp>,
+    wifi_scanning: bool,
+    uptime: Option<String>,
+}
+
+impl DetailSample {
+    fn read(net: &Mutex<NetState>, slow: bool) -> Self {
+        let op = read_trim("/sys/class/net/wlan0/operstate").unwrap_or_default();
+        let wifi_up = matches!(op.as_str(), "up" | "unknown" | "dormant");
+        let mut sample = Self {
+            card: fs_usage(MOUNT_POINT).filter(|&(_, total)| total > 0),
+            data: fs_usage("/usr/data").filter(|&(_, total)| total > 0),
+            wifi_up,
+            ip: if wifi_up { wifi_ip().unwrap_or_default() } else { String::new() },
+            ..Self::default()
+        };
+        if slow {
+            sample.uptime = std::fs::read_to_string("/proc/uptime").ok()
+                .and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok())
+                .map(|sec| fmt_uptime(sec as u64));
+        }
+        let n = net.lock().unwrap_or_else(|e| e.into_inner());
+        sample.aps = n.wifi_aps.clone();
+        for ap in &mut sample.aps {
+            if let Some((id, _)) = n.wifi_saved.iter().find(|(_, s)| *s == ap.ssid) {
+                ap.saved = true;
+                ap.saved_id = id.clone();
+            }
+        }
+        sample.wifi_scanning = n.wifi_scanning;
+        sample.ssid = n.wifi_ssid.clone();
+        drop(n);
+        sample.aps.sort_by(|a, b| b.signal.cmp(&a.signal));
+        sample
+    }
+
+    fn apply(self, d: &mut shell::Device) {
+        if let Some(usage) = self.card { (d.card_used, d.card_total) = usage; }
+        if let Some(usage) = self.data { (d.data_used, d.data_total) = usage; }
+        if let Some(uptime) = self.uptime { d.uptime = uptime; }
+        if !d.wifi_busy {
+            d.wifi_up = self.wifi_up;
+            d.wifi_ip = self.ip;
+            d.wifi_ssid = if self.wifi_up { self.ssid } else { String::new() };
+        }
+        d.wifi_aps = self.aps;
+        d.wifi_scanning = self.wifi_scanning;
+    }
+}
+
 struct Poller {
+    request: std::sync::mpsc::SyncSender<bool>,
+    results: std::sync::mpsc::Receiver<DetailSample>,
+    sampling: bool,
     t_fast: Instant,
     t_clock: Instant,
     t_slow: Instant,
     detailed: bool,
-    net: Arc<Mutex<NetState>>,
     battery_rx: std::sync::mpsc::Receiver<BatterySample>,
     /// 连接/配对这类长操作的忙碌提示过期时间。
     busy_until: Option<Instant>,
@@ -895,31 +1166,56 @@ impl Poller {
         sh.device.build = BUILD.to_string();
         let now = Instant::now();
         let (battery_tx, battery_rx) = std::sync::mpsc::sync_channel(1);
+        let (request, work) = std::sync::mpsc::sync_channel(1);
+        let (publish, results) = std::sync::mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            background_priority();
+            while let Ok(slow) = work.recv() {
+                let t = shell::telemetry::start();
+                let sample = DetailSample::read(&net, slow);
+                shell::telemetry::finish(t, "worker", "poll_detail", 0, 1, 0, true);
+                if publish.send(sample).is_err() { break; }
+            }
+        });
         let mut p = Poller {
+            request, results, sampling: false,
             t_fast: now - Duration::from_secs(10),
             t_clock: now - Duration::from_secs(100),
             t_slow: now - Duration::from_secs(100),
             detailed: true,
-            net,
             battery_rx,
             busy_until: None,
         };
         std::thread::spawn(move || {
             background_priority();
+            let mut history=shell::board::InputHistory::default();
+            let origin=Instant::now();
             loop {
+                let t = shell::telemetry::start();
+                // Sysfs may initiate synchronous I2C transfers. Prefer a quiet
+                // window, but continue reporting battery on long drags.
+                for _ in 0..12 {
+                    if !ui_busy() { break; }
+                    std::thread::sleep(Duration::from_millis(175));
+                }
+                let plugged=read_i64("/sys/class/power_supply/fusb302-typec-source-power/online")==Some(1);
+                let mut bus=peripherals::bus(plugged);
+                history.observe(&mut bus,origin.elapsed().as_secs());
                 let sample = BatterySample {
+                    plugged, bus,
                     capacity: read_i64("/sys/class/power_supply/battery/capacity")
                         .map(|v| v.clamp(0, 100) as i32).unwrap_or(-1),
                     charging: read_trim("/sys/class/power_supply/battery/status")
-                        .is_some_and(|s| s == "Charging" || s == "Full"),
+                        .is_some_and(|s| s == "Charging"),
                     voltage_mv: read_i64("/sys/class/power_supply/battery/voltage_now")
                         .map(|v| (v / 1000) as i32).unwrap_or(-1),
-                    temp_c: read_i64("/sys/class/power_supply/axp_battery/temp")
-                        .map(|v| v as i32).unwrap_or(i32::MIN),
+                    temp_c: read_i64("/sys/class/power_supply/mp2731-charger/temp")
+                        .filter(|v|(-50..=100).contains(v)).map(|v|v as i32*10).unwrap_or(i32::MIN),
                 };
+                shell::telemetry::finish(t, "worker", "poll_battery", 0, 1, 0, true);
                 // 通道满时跳过本次发布；下一轮 2 秒采样会覆盖。
-                if battery_tx.try_send(sample).is_err() {
-                    let _ = battery_tx.try_send(sample);
+                if let Err(std::sync::mpsc::TrySendError::Disconnected(_)) = battery_tx.try_send(sample) {
+                    break;
                 }
                 std::thread::sleep(Duration::from_secs(2));
             }
@@ -936,106 +1232,55 @@ impl Poller {
             Route::Home | Route::Settings | Route::Connect | Route::Storage | Route::About
         );
         if detailed != self.detailed {
-            self.t_fast = now - Duration::from_secs(10);
-            self.t_slow = now - Duration::from_secs(10);
+            // Do not start network/storage probes during the first frame
+            // of every return to Home. Existing samples remain usable.
+            self.t_fast = now + Duration::from_millis(160);
+            self.t_slow = self.t_fast;
             self.detailed = detailed;
         }
-        while let Ok(sample) = self.battery_rx.try_recv() {
-            if sample.capacity >= 0 {
-                sh.device.battery = sample.capacity;
-            }
-            if sample.voltage_mv >= 0 {
-                sh.device.voltage_mv = sample.voltage_mv;
-            }
-            if sample.temp_c != i32::MIN {
-                sh.device.temp_c = sample.temp_c;
-            }
-            sh.device.charging = sample.charging;
-        }
+        let battery = self.battery_rx.try_recv().ok();
+        let result = self.results.try_recv().ok();
+        if result.is_some() { self.sampling = false; }
         let busy_expired = self.busy_until.is_some_and(|t| now >= t);
-        let fast_due = force || now >= self.t_fast;
-        let slow_due = detailed && (force || now >= self.t_slow);
+        let slow_due = force || now >= self.t_slow;
+        if detailed && !self.sampling && (slow_due || now >= self.t_fast)
+            && (force || !ui_busy() || now.saturating_duration_since(self.t_fast) >= Duration::from_secs(3)) {
+            self.sampling = self.request.try_send(slow_due).is_ok();
+            self.t_fast = now + Duration::from_secs(2);
+            if slow_due { self.t_slow = now + Duration::from_secs(5); }
+        }
         let clock_due = force || now >= self.t_clock;
-        if !busy_expired && !fast_due && !slow_due && !clock_due {
+        if !busy_expired && battery.is_none() && result.is_none() && !clock_due {
             return false;
         }
         let before = sh.device.clone();
+        if let Some(sample) = battery {
+            sh.device.bus=sample.bus;
+            if sample.capacity >= 0 {
+                sh.device.battery = sample.capacity;
+                let unix=sh.wall();
+                if unix>0{
+                    let hour=(unix as i64+shell::zones::offset(sh.prefs.get("zone4"),unix as i64) as i64).div_euclid(3600);
+                    if sh.prefs.sample(hour,sample.capacity,sample.charging){sh.save_prefs()}
+                }
+            }
+            sh.device.voltage_mv=sample.voltage_mv;
+            sh.device.temp_c=sample.temp_c;
+            sh.device.charging = sample.charging;
+            sh.device.plugged = sample.plugged || sample.charging;
+        }
+        if let Some(sample) = result {
+            if detailed { sample.apply(&mut sh.device); }
+        }
         if let Some(t) = self.busy_until {
             if now >= t {
                 sh.device.wifi_busy = false;
-                sh.device.bt_busy = false;
                 self.busy_until = None;
             }
         }
-        if fast_due {
-            self.t_fast = now + Duration::from_secs(2);
-            // 挂载状态由独立低频卡片检测任务发布，不能在 UI 线程重读
-            // /proc/mounts；此处只消费主循环维护的状态。
-            if detailed {
-                if let Some((u, t)) = fs_usage(MOUNT_POINT) {
-                    if t > 0 {
-                        sh.device.card_used = u;
-                        sh.device.card_total = t;
-                    }
-                }
-                if let Some((u, t)) = fs_usage("/usr/data") {
-                    if t > 0 {
-                        sh.device.data_used = u;
-                        sh.device.data_total = t;
-                    }
-                }
-                let op = read_trim("/sys/class/net/wlan0/operstate").unwrap_or_default();
-                // 刚打开还没连上时 operstate 是 dormant，那也算「Wi-Fi 已打开」，
-                // 否则开关会立刻弹回去、看着像打不开。
-                sh.device.wifi_up = op == "up" || op == "unknown" || op == "dormant";
-                if sh.device.wifi_up {
-                    sh.device.wifi_ip = wifi_ip().unwrap_or_default();
-                } else {
-                    sh.device.wifi_ip.clear();
-                    sh.device.wifi_ssid.clear();
-                }
-                // 后台采集的热点/蓝牙列表；已保存标记按当前 supplicant 配置合并。
-                // 音乐库/播放页不展示这些列表，避免每 2 秒克隆和排序整份设备数据。
-                if let Ok(n) = self.net.lock() {
-                    let mut aps = n.wifi_aps.clone();
-                    for ap in aps.iter_mut() {
-                        if let Some((id, _)) = n.wifi_saved.iter().find(|(_, s)| *s == ap.ssid) {
-                            ap.saved = true;
-                            ap.saved_id = id.clone();
-                        }
-                    }
-                    aps.sort_by(|a, b| b.signal.cmp(&a.signal));
-                    sh.device.wifi_aps = aps;
-                    sh.device.wifi_scanning = n.wifi_scanning;
-                    if !n.wifi_ssid.is_empty() {
-                        sh.device.wifi_ssid = n.wifi_ssid.clone();
-                    }
-                    sh.device.bt_devices = n.bt_devices.clone();
-                    sh.device.bt_scanning = n.bt_scanning;
-                }
-            }
-        }
-        if slow_due {
-            self.t_slow = now + Duration::from_secs(5);
-            if let Some(out) = cmd_out("/usr/bin/hciconfig", &["hci0"]) {
-                sh.device.bt_up = out.contains("UP RUNNING");
-                if let Some(pos) = out.find("BD Address: ") {
-                    let rest = &out[pos + 12..];
-                    sh.device.bt_addr = rest.split_whitespace().next().unwrap_or("").to_string();
-                }
-            }
-        }
         if clock_due {
-            self.t_clock = now + Duration::from_secs(20);
-            if let Some((hm, md)) = local_date() {
-                sh.device.time = hm;
-                sh.device.date_line = md;
-            }
-            if let Ok(s) = std::fs::read_to_string("/proc/uptime") {
-                if let Some(secs) = s.split_whitespace().next().and_then(|v| v.parse::<f64>().ok()) {
-                    sh.device.uptime = fmt_uptime(secs as u64);
-                }
-            }
+            self.t_clock = now + Duration::from_secs(60-sh.wall().rem_euclid(60) as u64);
+            sh.refresh_clock();
         }
         sh.device != before
     }
@@ -1063,7 +1308,7 @@ fn set_hw_volume(v: i32) {
 }
 
 fn init_mixer(volume: i32) {
-    amixer(&["-c", "0", "cset", "numid=8", "3"]);
+    dac::poll_socket();
     amixer(&["-c", "0", "cset", "numid=9", "0"]);
     set_hw_volume(volume);
 }
@@ -1073,15 +1318,13 @@ fn init_mixer(volume: i32) {
 /// coalesced: only the newest queued job runs.
 #[derive(Clone)]
 enum SysJob {
-    Volume(i32),
+    Dac,
+    Line(bool,u32),
+    Lamp(u8),
     Wifi(bool),
-    Bt(bool),
     WifiScan,
     WifiSelect(String),
     WifiConnect { ssid: String, psk: String, open: bool },
-    BtScan,
-    BtPair(String),
-    BtLink { mac: String, connect: bool },
 }
 
 /// 后台线程采集、Poller 每 2 秒取一次的网络状态。
@@ -1091,8 +1334,6 @@ struct NetState {
     wifi_saved: Vec<(String, String)>,
     wifi_ssid: String,
     wifi_scanning: bool,
-    bt_devices: Vec<BtDevice>,
-    bt_scanning: bool,
 }
 
 /// Background helpers must never outrank the UI on this single-core SoC.
@@ -1102,23 +1343,31 @@ fn background_priority() {
     }
 }
 
-fn spawn_sys_worker(net: Arc<Mutex<NetState>>) -> std::sync::mpsc::Sender<SysJob> {
+fn spawn_sys_worker(net: Arc<Mutex<NetState>>,state:Arc<media::SharedState>) -> std::sync::mpsc::Sender<SysJob> {
     let (tx, rx) = std::sync::mpsc::channel::<SysJob>();
     std::thread::spawn(move || {
         background_priority();
-        while let Ok(mut job) = rx.recv() {
-            loop {
-                match rx.try_recv() {
-                    Ok(j) => job = j,
-                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
-                }
+        // Never drop an unrelated
+        // operation (e.g. a DAC change immediately followed by volume).
+        // The switch driver already debounces its ADC/GPIO for 200 ms.
+        // Only read its cached states here, without polling the DAC bus.
+        let mut probe = Instant::now();
+        loop {
+            if Instant::now()>=probe {
+                dac::poll_socket();
+                probe=Instant::now()+Duration::from_millis(if dac::socket().1{1000}else{125});
             }
+            let job=match rx.recv_timeout(probe.saturating_duration_since(Instant::now())){
+                Ok(job)=>job,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)=>continue,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected)=>break,
+            };
             let n = net.clone();
             match job {
-                SysJob::Volume(v) => set_hw_volume(v),
+                SysJob::Line(on,key)=>dac::choose_line(on,key,&state),
+                SysJob::Dac => dac::apply(false),
+                SysJob::Lamp(v) => peripherals::lamp(v),
                 SysJob::Wifi(on) => spawn_net(move || set_wifi(on)),
-                SysJob::Bt(on) => spawn_net(move || set_bt(on)),
                 SysJob::WifiScan => spawn_net(move || wifi_scan(&n)),
                 SysJob::WifiSelect(id) => spawn_net(move || {
                     wifi_apply(&id);
@@ -1127,15 +1376,6 @@ fn spawn_sys_worker(net: Arc<Mutex<NetState>>) -> std::sync::mpsc::Sender<SysJob
                 SysJob::WifiConnect { ssid, psk, open } => spawn_net(move || {
                     wifi_connect(&ssid, &psk, open);
                     wifi_scan(&n);
-                }),
-                SysJob::BtScan => spawn_net(move || bt_scan(&n)),
-                SysJob::BtPair(mac) => spawn_net(move || {
-                    bt_pair(&mac);
-                    refresh_bt(&n);
-                }),
-                SysJob::BtLink { mac, connect } => spawn_net(move || {
-                    bt_link(&mac, connect);
-                    refresh_bt(&n);
                 }),
             }
         }
@@ -1156,6 +1396,11 @@ fn bl_max() -> i32 {
     *MAX.get_or_init(|| read_i64(BL_MAX).unwrap_or(101).clamp(2, 255) as i32)
 }
 
+fn boot_brightness(saved:Option<i32>,raw:Option<i64>,max:i32)->i32 {
+    saved.filter(|v|(5..=100).contains(v)).or_else(||raw.filter(|v|*v>0)
+        .map(|v|(v.min(max as i64)*100/(max-1).max(1) as i64).clamp(5,100) as i32)).unwrap_or(60)
+}
+
 fn set_backlight_percent(v: i32) {
     let max = bl_max();
     // 这块屏在占空比写满（max_brightness=101）时背光会直接熄灭，所以
@@ -1172,12 +1417,12 @@ fn load_dark() -> bool {
     }
 }
 
-fn save_dark(dark: bool) {
-    let _ = fs_write(
-        "/usr/data/r3dev/ui.conf",
-        if dark { "dark=1\n" } else { "dark=0\n" },
-    );
-}
+const DARK_PATH:&str="/usr/data/r3dev/ui.conf";
+const BACKUP:&str="/usr/data/r3dev/backup-v1.txt";
+const PREFS:&str="/usr/data/r3dev/preferences-v1.txt";
+const LYRIC_OFFSETS:&str="/usr/data/r3dev/lyric-offsets-v1.txt";
+const LISTS:&str="/usr/data/r3dev/playlists-v1.txt";
+const LIKES_PATH:&str="/usr/data/r3dev/favorites.tsv";
 
 const EQ_PATH: &str = "/usr/data/r3dev/eq.conf";
 
@@ -1206,7 +1451,7 @@ fn load_eq() -> (bool, [i8; eq::BANDS], usize) {
     (on, gains, preamp)
 }
 
-fn save_eq(on: bool, gains: &[i8; eq::BANDS], preamp: usize) {
+fn eq_text(on: bool, gains: &[i8; eq::BANDS], preamp: usize) -> String {
     let mut s = if on { "on=1\n".to_string() } else { "on=0\n".to_string() };
     s.push_str(&format!("pre={}\n", preamp));
     s.push_str("g=");
@@ -1217,7 +1462,7 @@ fn save_eq(on: bool, gains: &[i8; eq::BANDS], preamp: usize) {
         s.push_str(&v.to_string());
     }
     s.push('\n');
-    let _ = fs_write(EQ_PATH, s);
+    s
 }
 
 /// 桌面布局（小组件在上/在下、四个格子的顺序）也放在小配置里，重启后保留。
@@ -1255,22 +1500,21 @@ fn load_home_layout() -> Option<(bool, [usize; 4])> {
     order.map(|o| (bottom, o))
 }
 
-fn save_home_layout(bottom: bool, order: [usize; 4]) {
-    let _ = fs_write(
-        HOME_CONF,
-        format!(
-            "#r3home v1\nwidget={}\norder={},{},{},{}\n",
-            if bottom { "bottom" } else { "top" },
-            order[0],
-            order[1],
-            order[2],
-            order[3]
-        ),
-    );
-}
+const GRID_CONF:&str = "/usr/data/r3dev/home-v2.conf";
 
 fn backlight_off() {
     let _ = fs_write(BL_PATH, "0\n");
+}
+
+// One transition for the power key, screen timeout and sleep timer. A
+// finger already on the display must not finish its action on the next wake.
+fn blank_display(display: &mut display_policy::Display, shell: &mut Shell, now: u64) {
+    shell.saver_since = None;
+    if display.lit {
+        backlight_off();
+        if display.asleep() { shell.cancel_touch(); }
+    }
+    if shell.prefs.get("lock") == 1 { shell.lock_now(now); }
 }
 
 fn run_cmd(prog: &str, args: &[&str]) -> Option<String> {
@@ -1318,21 +1562,6 @@ fn set_wifi(on: bool) {
         quiet_cmd("/sbin/ifconfig", &["wlan0", "down"]);
     }
     eprintln!("wifi {}", if on { "up" } else { "down" });
-}
-
-fn set_bt(on: bool) {
-    // BlueZ 在跑时用 bluetoothctl 管适配器电源；没有 dbus 时退回 hciconfig。
-    let ok = std::process::Command::new("/usr/bin/bluetoothctl")
-        .args(["power", if on { "on" } else { "off" }])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if !ok {
-        quiet_cmd("/usr/bin/hciconfig", &["hci0", if on { "up" } else { "down" }]);
-    }
-    eprintln!("bt {}", if on { "on" } else { "off" });
 }
 
 fn parse_scan_results(s: &str) -> Vec<WifiAp> {
@@ -1464,75 +1693,6 @@ fn wifi_connect(ssid: &str, psk: &str, open: bool) {
     wifi_apply(&id);
 }
 
-fn parse_bt(s: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for line in s.lines() {
-        if let Some(rest) = line.trim().strip_prefix("Device ") {
-            let mut it = rest.splitn(2, ' ');
-            if let (Some(mac), Some(name)) = (it.next(), it.next()) {
-                out.push((mac.to_string(), name.trim().to_string()));
-            }
-        }
-    }
-    out
-}
-
-fn refresh_bt(net: &Mutex<NetState>) {
-    let all = parse_bt(&run_cmd("/usr/bin/bluetoothctl", &["devices"]).unwrap_or_default());
-    let paired: Vec<(String, String)> = run_cmd("/usr/bin/bluetoothctl", &["devices", "Paired"])
-        .map(|s| parse_bt(&s))
-        .unwrap_or_default();
-    let conn: Vec<(String, String)> = run_cmd("/usr/bin/bluetoothctl", &["devices", "Connected"])
-        .map(|s| parse_bt(&s))
-        .unwrap_or_default();
-    let mut list: Vec<BtDevice> = all
-        .into_iter()
-        .map(|(mac, name)| BtDevice {
-            paired: paired.iter().any(|(m, _)| *m == mac),
-            connected: conn.iter().any(|(m, _)| *m == mac),
-            mac,
-            name,
-        })
-        .collect();
-    list.sort_by(|a, b| {
-        b.connected
-            .cmp(&a.connected)
-            .then(b.paired.cmp(&a.paired))
-            .then(a.name.cmp(&b.name))
-    });
-    if let Ok(mut n) = net.lock() {
-        n.bt_devices = list;
-        n.bt_scanning = false;
-    }
-}
-
-fn bt_scan(net: &Mutex<NetState>) {
-    if let Ok(mut n) = net.lock() {
-        if n.bt_scanning {
-            return;
-        }
-        n.bt_scanning = true;
-    }
-    quiet_cmd(
-        "/usr/bin/bluetoothctl",
-        &["--timeout", "8", "scan", "on"],
-    );
-    refresh_bt(net);
-}
-
-fn bt_pair(mac: &str) {
-    quiet_cmd("/usr/bin/bluetoothctl", &["pair", mac]);
-    quiet_cmd("/usr/bin/bluetoothctl", &["trust", mac]);
-    quiet_cmd("/usr/bin/bluetoothctl", &["connect", mac]);
-}
-
-fn bt_link(mac: &str, connect: bool) {
-    quiet_cmd(
-        "/usr/bin/bluetoothctl",
-        &[if connect { "connect" } else { "disconnect" }, mac],
-    );
-}
-
 // ---- scripted input (debug aid) ------------------------------------------
 
 #[derive(Clone, Copy)]
@@ -1627,8 +1787,49 @@ impl Script {
 
 // ---- main ----------------------------------------------------------------
 
+fn remote_allowed(code:u16,enabled:bool,jacks:shell::Jacks)->bool {
+    enabled && matches!(jacks,shell::Jacks::Phones|shell::Jacks::Both) &&
+        matches!(code,KEY_PLAYPAUSE|KEY_NEXTSONG|KEY_PREVIOUSSONG|KEY_VOLUMEUP|KEY_VOLUMEDOWN)
+}
 fn main() {
+    if std::env::var_os("R3_CARD_CHECK").is_some() {
+        // Enumeration only. Do not mount, publish, read tags, or touch the running UI.
+        background_priority();
+        if !mounted_at(MOUNT_POINT) { std::process::exit(2); }
+        let Some(items) = card_scan::collect(Path::new(MOUNT_POINT)) else { std::process::exit(3) };
+        eprintln!("card check {BUILD}: {} audio and cue files", items.len());
+        return;
+    }
+    if std::env::var_os("R3_BOARD_INFO").is_some(){
+        let plugged=read_i64("/sys/class/power_supply/fusb302-typec-source-power/online")==Some(1);
+        eprintln!("board: {:?} Shanghai={:?} UTC={:?} LED={:?} temp={:?}",peripherals::bus(plugged),
+            local_date(31),local_date(15),read_i64(shell::board::LED_PATH),read_i64("/sys/class/power_supply/mp2731-charger/temp"));
+        return;
+    }
+    #[cfg(target_arch="mips")]
+    if std::env::var_os("R3_DAC_SELFTEST").is_some(){
+        std::env::set_var("ALSA_CONFIG_PATH", "/usr/share/alsa/alsa.conf");
+        std::process::exit(if dac::selftest(){0}else{1});
+    }
+    #[cfg(target_arch="mips")]
+    if let Ok(path)=std::env::var("R3_WAVE_CHECK"){
+        std::process::exit(if audio::wave::probe(path){0}else{1})
+    }
+    #[cfg(target_arch="mips")]
+    if std::env::var_os("R3_TEMPO_SELFTEST").is_some() {
+        std::process::exit(if audio::check_tempo(){0}else{1});
+    }
+    #[cfg(target_arch="mips")]
+    if std::env::var_os("R3_EQ_SELFTEST").is_some() {
+        std::process::exit(if audio::check_graphic_eq(){0}else{1});
+    }
     memlog::init();
+    let mut task_path = std::env::var("R3_UX_TASKS").ok().filter(|p| !p.is_empty()
+        && std::env::var_os("R3_UXPROBE").is_some() && std::env::var_os("R3_PROF").is_some());
+    if task_path.is_some() {
+        shell::telemetry::enable(monotonic_us, std::env::var_os("R3_UX_STRESS").is_some());
+    }
+    let mut next_cache_sample = 0;
     let t_app = Instant::now();
     // 拼音简拼索引在后台建好，避免第一次打开输入法时卡一下。
     std::thread::spawn(crate::shell::input::warm_up);
@@ -1655,12 +1856,50 @@ fn main() {
     }
 
     if std::env::var_os("R3_AUDIO_ONLY").is_some() {
+        if let Some(mode)=std::env::var_os("R3_MUTED_EQ_CHECK") {
+            audio::set_volume(0);
+            let bands=match mode.to_str() {
+                Some("5")=>5, Some("10")=>10, Some("20")=>20, _=>std::process::exit(2),
+            };
+            audio::configure_eq_check(bands);
+        }
         let path = std::env::args().nth(1).unwrap_or_default();
+        let check_pause=std::env::var_os("R3_CHECK_PAUSE").is_some();
+        if check_pause {
+            audio::set_volume(0);
+            if dac::socket().2 { std::process::exit(2); }
+        }
         let seek_test: Option<u32> = std::env::var("R3_SEEK_TEST")
             .ok()
             .and_then(|v| v.parse().ok());
         match audio::start_playback(&path) {
             Some(st) => {
+                if check_pause {
+                    use std::sync::atomic::Ordering::{Acquire, Release};
+                    let sleep=|n|std::thread::sleep(Duration::from_millis(n));
+                    let pos=||st.pos_frames.load(Acquire);
+                    let mut start=0;
+                    for i in 1..=5 {
+                        sleep(850);
+                        let running=pos();
+                        st.playing.store(audio::PAUSED,Release);
+                        sleep(650);
+                        let p=pos();
+                        sleep(450);
+                        let end=pos();
+                        eprintln!("pause-test cycle={i} from={start} playing={running} parked={p} end={end}");
+                        if p!=end || running<=start || st.finished.load(Acquire)!=0 || st.error.lock().unwrap().is_some(){std::process::exit(3)}
+                        start=end;
+                        st.playing.store(audio::PLAYING,Release);
+                    }
+                    sleep(750);
+                    let end=pos();
+                    st.finished.store(1,Release);
+                    for _ in 0..100 {if st.closed.load(Acquire)!=0 {break} sleep(20);}
+                    if end<=start || st.closed.load(Acquire)==0 || st.error.lock().unwrap().is_some(){std::process::exit(4)}
+                    eprintln!("pause-test PASS final={end}");
+                    return;
+                }
                 let mut ticks = 0;
                 loop {
                     std::thread::sleep(Duration::from_millis(500));
@@ -1755,52 +1994,86 @@ fn main() {
     let mut text = Text::load();
     eprintln!("font at {}ms", t_app.elapsed().as_millis());
     let mut shell = Shell::new();
+    let mut waves=audio::wave::Worker::new();
     // 播放状态持久化：队列、当前曲目、断点、模式与音量（Sprint 1 FR-1.1）。
     const STATE_PATH: &str = "/usr/data/r3dev/state.txt";
-    shell.set_persist_path(STATE_PATH);
+    let mut qa_track = std::env::var("R3_QA_TRACK").ok()
+        .filter(|_| std::env::var_os("R3_UXPROBE").is_some());
+    if qa_track.is_none() { shell.set_persist_path(STATE_PATH); }
+    shell.backup=std::fs::read_to_string(BACKUP).ok();
+    if let Some(p)=std::fs::read_to_string(PREFS).ok().and_then(|t|shell::preferences::Preferences::decode(&t)){shell.prefs=p;}
+    if let Some(c)=std::fs::read_to_string(LISTS).ok().and_then(|t|shell::preferences::Collection::decode(&t)){shell.collection=c;}
+    if let Ok(text)=std::fs::read_to_string(LYRIC_OFFSETS){
+        if !shell.collection.load_offsets(&text){eprintln!("ignoring malformed lyric offsets");}
+    }
+    if let Ok(text)=std::fs::read_to_string(LIKES_PATH){shell.restore_favorites(&text);}
+    let config=shell::writer::SettingsWriter::new().map_err(|e|eprintln!("settings writer: {e}")).ok();
+    let preview_only=qa_track.is_some();
+    let store=|path:&'static str,text:String|{
+        if preview_only{return}
+        if let Some(w)=&config{w.save(path,text)}
+        else if let Err(e)=shell::writer::replace(path,&text){eprintln!("save {path}: {e}");}
+    };
     let mut saved_state = std::fs::read_to_string(STATE_PATH).ok();
     if let Some(txt) = saved_state.as_deref() {
         shell.apply_saved_prefs(txt);
     }
+    if shell.prefs.get("fixed")==1{shell.vol=shell.prefs.get("boot").clamp(0,shell.cap())}
+    shell.vol=shell.vol.min(shell.cap());
+    if let Some(txt)=saved_state.as_mut(){
+        if shell.migrate_volume(txt) {
+            *txt=txt.replacen("\nactive=1\n","\nactive=0\n",1);
+            eprintln!("audio: legacy shared volume limited once to {}",shell.vol);
+        }
+    }
     if std::env::var_os("R3_NOLOCK").is_some() {
         shell.lock = 0;
     }
-    if let Some((widget_bottom, order)) = load_home_layout() {
-        shell.set_home_layout(widget_bottom, order);
+    if !std::fs::read_to_string(GRID_CONF).is_ok_and(|s| shell.restore_grid(&s)) {
+        if let Some((widget_bottom, order)) = load_home_layout() {
+            shell.set_home_layout(widget_bottom, order);
+        }
+    }
+    // Apply a probe layout only to the non-persisting playback fixture.
+    if preview_only {
+        if let Ok(grid)=std::env::var("R3_QA_GRID"){assert!(shell.restore_grid(&grid));}
     }
     if !load_dark() {
         shell.set_dark(false);
     }
-    if let Some(v) = read_i64(BL_PATH) {
-        let max = bl_max() as i64;
-        shell.brightness = (((v + 1) * 100 / max) as i32).clamp(0, 100);
-    }
-    set_backlight_percent(shell.brightness.max(30));
+    shell.brightness = boot_brightness(shell.prefs.data.get("brightness").copied(),read_i64(BL_PATH),bl_max());
+    set_backlight_percent(shell.brightness);
 
     // 系统播放服务：独立线程持有解码与输出，UI 只发指令、只读快照。
     let service = playback::PlaybackService::new();
     let pb_state = service.state();
     let pb_api: Arc<dyn PlaybackApi> = Arc::new(service);
-    shell.attach_playback(pb_api, pb_state);
+    dac::attach(Arc::downgrade(&pb_api));
+    shell.attach_playback(pb_api, pb_state.clone());
 
     // Start from last scan's list so the UI comes up immediately; the card is
     // mounted and rescanned on a worker thread.
     let root = std::env::var("R3_MUSIC_DIR").unwrap_or_else(|_| MUSIC_ROOT.to_string());
+    shell.library_root=Some(root.clone());
     let cached = load_cached(&root);
     let cached_n = cached.len();
     shell.set_tracks(cached);
     shell.device.card_ok = mounted_at(MOUNT_POINT);
     shell.scanning = true;
     let (scan_tx, scan_rx) = std::sync::mpsc::channel();
-    let cache_writer = CacheWriter::new();
+    let cache_writer = shell::writer::LatestWriter::new("r3-cache", |(root, tracks): (String, Arc<Vec<Track>>)| {
+        save_cached(&root, &tracks);
+    }).map_err(|e| eprintln!("library writer unavailable: {e}")).ok();
+    unsafe { libc::signal(libc::SIGTERM, request_exit as *const () as usize); }
     let (card_tx, card_rx) = std::sync::mpsc::channel::<CardState>();
+    let mut card_request = monitor_card(card_tx.clone(), card_sample);
     let mut card_check_inflight = false;
     let mut card_unmount_inflight = false;
     let mut scan_epoch = 1u64;
     let mut scan_inflight = true;
     let mut scan_pending = false;
     let mut card_removal_observed = false;
-    spawn_scan(root.clone(), scan_tx.clone(), scan_epoch);
+    spawn_scan(root.clone(), scan_tx.clone(), scan_epoch,shell.scan_job.clone(),shell.tracks.clone());
     eprintln!(
         "library: {} cached tracks under {} (card mounted: {}), scanning",
         cached_n, root, shell.device.card_ok
@@ -1820,15 +2093,14 @@ fn main() {
         .and_then(|p| std::fs::read_to_string(p).ok())
         .or_else(|| std::env::var("R3_SCRIPT").ok());
     let mut script = script_text.map(|v| Script::parse(&v));
-    let prof = std::env::var_os("R3_PROF").is_some();
     // 旧 R3_PROF 每帧向 stderr/串口写一行，在本机实测足以把连续交互从
     // ~60fps 打到 ~30fps。计数仍归 prof，但逐帧文本必须显式打开；CSV 探针
     // 也只在内存环形缓冲记录，导出时才写文件。
-    let prof_verbose = std::env::var_os("R3_PROF_VERBOSE").is_some();
+    let prof_verbose = std::env::var_os("R3_PROF").is_some() && std::env::var_os("R3_PROF_VERBOSE").is_some();
     // uxprobe 输出逐帧 CSV；它比旧 phase 行更高频，单独开关以免改变
     // 正式轻量性能轮的 I/O 时序。
     let uxprobe = std::env::var_os("R3_UXPROBE").is_some();
-    let ux_stall = std::env::var_os("R3_UX_STALL").is_some();
+    let ux_stall = prof_verbose && std::env::var_os("R3_UX_STALL").is_some();
     let ux_heap_back = std::env::var_os("R3_UX_HEAPBACK").is_some();
     let mut heap_back = if ux_heap_back {
         vec![0u16; W as usize * H as usize]
@@ -1842,16 +2114,22 @@ fn main() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(35_000);
-    let mut ux_frames: std::collections::VecDeque<UxFrame> =
-        std::collections::VecDeque::with_capacity(UX_FRAME_CAP);
+    let stress = uxprobe && std::env::var_os("R3_UX_STRESS").is_some();
+    let frame_cap = if stress { 8192 } else { UX_FRAME_CAP };
+    let mut ux_frames = std::collections::VecDeque::with_capacity(if uxprobe { frame_cap } else { 0 });
+    if stress {
+        // Touch the fixed allocation before RSS sampling, not progressively over 20 rounds.
+        ux_frames.resize(frame_cap, UxFrame { v: [-1; UX_FIELDS] });
+        ux_frames.clear();
+    }
     let mut ux_dropped: u64 = 0;
     let mut ux_exported = false;
     if uxprobe {
         eprintln!(
-            "uxprobe memory_cap={UX_FRAME_CAP} dump_at_ms={ux_dump_at_ms} path={ux_dump_path}"
+            "uxprobe memory_cap={frame_cap} dump_at_ms={ux_dump_at_ms} path={ux_dump_path}"
         );
         unsafe {
-            libc::signal(libc::SIGUSR1, request_ux_export as usize);
+            libc::signal(libc::SIGUSR1, request_ux_export as *const () as usize);
         }
     }
 
@@ -1870,36 +2148,30 @@ fn main() {
         }
     }
 
+    if qa_track.is_some() {
+        saved_state = None;
+        shell.vol = shell.vol.min(4);
+    }
+    std::env::set_var("ALSA_CONFIG_PATH", "/usr/share/alsa/alsa.conf");
+    dac::publish(&shell.prefs,shell.device.wireless.is_some());
     init_mixer(shell.vol);
     let (eq_on, eq_gains, eq_pre) = load_eq();
     shell.eq_on = eq_on;
     shell.eq_gains = eq_gains;
     shell.eq_preamp = eq_pre;
+    eq::publish(eq::Profile::new(|k|shell.prefs.get(k)));
     eq::set_enabled(eq_on);
     eq::set_gains(eq_gains);
     eq::set_preamp(eq::preamp_db(eq_pre, eq_gains));
     let net = Arc::new(Mutex::new(NetState::default()));
-    let sys_tx = spawn_sys_worker(net.clone());
+    shell.device.bt_addr=std::fs::read_to_string("/sys/class/bluetooth/hci0/address").unwrap_or_default().trim().to_ascii_uppercase();
+    let (bt_tx,bt_events)=bluetooth::start(shell.prefs.get("autoBT")==1);
+    let mut bt_save=None;
+    let sys_tx = spawn_sys_worker(net.clone(),pb_state);
+    let _ = sys_tx.send(SysJob::Dac);
 
-    // Artwork worker: decoding a cover takes a while on the X1600, so it never
-    // runs on the UI thread. Only the newest request is kept.
-    let (cover_req_tx, cover_req_rx) = std::sync::mpsc::channel::<String>();
-    let (cover_tx, cover_rx) = std::sync::mpsc::channel::<(String, Option<cover::Cover>)>();
-    std::thread::spawn(move || {
-        background_priority();
-        while let Ok(mut path) = cover_req_rx.recv() {
-            loop {
-                match cover_req_rx.try_recv() {
-                    Ok(p) => path = p,
-                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
-                }
-            }
-            let cov = cover::load(&path, 336);
-            let _ = cover_tx.send((path, cov));
-        }
-    });
-    let mut cover_key = String::new();
+    let mut current_cover = current_cover::CurrentCover::new()
+        .map_err(|e| eprintln!("cover worker failed: {e}")).ok();
     let mut warm_pending = true;
     let mut poller = Poller::new(&mut shell, net.clone());
     shell.device.card_ok = card_mounted;
@@ -1911,12 +2183,22 @@ fn main() {
         }
     }
 
-    let ev_names = ["/dev/input/event1", "/dev/input/event0", "/dev/input/event2"];
+    let mut remote_fd=None;
+    let ev_names = ["/dev/input/event1", "/dev/input/event0", "/dev/input/event2", "/dev/input/event3"];
     let mut fds: Vec<c_int> = Vec::new();
+    let mut panel_fd = None;
     for name in ev_names {
+        let remote=name=="/dev/input/event3";
+        if remote && read_trim("/sys/class/input/event3/device/name").as_deref()!=Some("earpods_adc"){continue}
         if let Ok(c) = CString::new(name) {
             let fd = unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_NONBLOCK) };
             if fd >= 0 {
+                // Goodix has its own KEY_POWER source, separate from GPIO.
+                let input = name.trim_start_matches("/dev/input/");
+                if read_trim(&format!("/sys/class/input/{input}/device/name")).as_deref() == Some("goodix-ts") {
+                    panel_fd = Some(fd);
+                }
+                if remote { remote_fd=Some(fd); shell.device.wired_keys=true; }
                 fds.push(fd);
             }
         }
@@ -1925,47 +2207,45 @@ fn main() {
 
     let t0 = Instant::now();
     let t0_mono_us = monotonic_us();
-    // 默认启用生产输入路径；R3_UX_INPUT=0 仅用于 A/B 回退到旧的
-    // 截断累加坐标与读取时刻。
-    let ux_input = std::env::var_os("R3_UX_INPUT")
-        .map(|v| v != "0")
-        .unwrap_or(true);
+    // Legacy control keeps the coherent SYN parser but uses the original
+    // movement limit and the time at which the input was read.
+    let ux_input = std::env::var_os("R3_UX_LEGACY").is_none_or(|v| v != "1")
+        && std::env::var_os("R3_UX_INPUT").is_none_or(|v| v != "0");
     eprintln!("ux input absolute+event_time={ux_input}");
-    let mut pending_down = false;
-    let mut pending_up = false;
-    let mut touch_down = false;
-    // 息屏后的第一整个触摸序列只负责点亮屏幕；若把 up 继续交给 Shell，
-    // 会在没有对应 down 的情况下误触发图标或按钮。
-    let mut wake_only = false;
-    let mut cx = 0i32;
-    let mut cy = 0i32;
-    let mut have_x = false;
-    let mut have_y = false;
-    let mut last_x = 0i32;
-    let mut last_y = 0i32;
-    let mut backlight_on = true;
+    let mut touches: Vec<_> = fds.iter().map(|_| touch::Stream::default()).collect();
+    let mut touch_pos = (0, 0);
+    let mut gesture_moves: i64 = 0;
+    let mut display = display_policy::Display::new();
     // 电源键长按：按住超过 800ms 弹滑动关机页，短按仍然是息屏/亮屏。
+    let mut activity=0u64;
+    let mut guarded=None;
+    let mut held_play=None;
+    let mut saver_frame=0;
+    let mut sleeping=false;
+    let mut idle_since=0u64;
     let mut power_down: Option<u64> = None;
     let mut power_fired = false;
     let mut next_card_check = Instant::now() + CARD_CHECK;
     let mut dirty = true;
-    let mut assets_dirty = false;
+    let mut seek_pages=shell::seek_pages::SeekPages::default();
+    let use_damage = !ux_heap_back && std::env::var_os("R3_UX_SEEK_ROWS").is_none_or(|v| v!="0");
     let mut auto_ended = false;
     let mut first_flip = true;
     let mut dump_ticks = 0u32;
     let mut last_draw = Instant::now() - Duration::from_secs(1);
-    // 实验开关：默认保留旧 12ms 门槛；R3_UX_FRAME=1 时不在 select 之后
-    // 额外等待，仅由 dirty/动画与显示驱动的实际节拍决定提交频率。
-    let ux_frame = std::env::var_os("R3_UX_FRAME")
-        .map(|v| v != "0")
-        .unwrap_or(false);
+    // The pan ioctl already waits for the controller. Keep the old 12 ms
+    // draw gate available for displays where this is not the case.
+    let ux_frame = std::env::var_os("R3_UX_FRAME").is_none_or(|v| v != "0");
     let frame_gate_ms = if ux_frame { 0 } else { 12 };
-    eprintln!("ux frame gate={frame_gate_ms}ms experimental={ux_frame}");
+    eprintln!("ux frame gate={frame_gate_ms}ms");
     let mut last_progress = Instant::now() - Duration::from_secs(1);
-    let mut pending_vol: Option<i32> = None;
-    let mut last_vol_apply = Instant::now() - Duration::from_secs(1);
-    let mut hw_vol = shell.vol;
+    let mut lamp_sent=0u8;
+    let mut lamp_retry=Instant::now();
+    let mut zone=shell.prefs.get("zone4");
+    let mut correction=shell.prefs.get("clockOffset");
+    let mut listen_sample=None;
     let mut hw_bright = shell.brightness;
+    let mut save_bright_at:Option<Instant>=None;
     let touch_log = std::env::var_os("R3_TOUCH_LOG").is_some();
     let memprof = std::env::var_os("R3_MEMPROF").is_some();
     let mut next_memprof = Instant::now();
@@ -1980,13 +2260,15 @@ fn main() {
     // 画得慢、翻页慢还是等事件拖住的。
     let mut sel_us: u64 = 0;
     // UX 诊断计数：只在 R3_UXPROBE 下输出，不参与交互状态机。
-    let mut input_batch_events: u64 = 0;
-    let mut input_backlog_events: u64 = 0;
-    let mut input_last_age_us: Option<u64> = None;
     let mut input_first_event_us: Option<u64> = None;
+    let mut input_last_age_us: Option<u64> = None;
+    let mut invalid_times = 0;
+    let mut pending_events = 0u64;
+    let mut read_cap_hits = 0;
+    let mut still_readable = 0;
     let mut gesture_id: u64 = 0;
     let mut gesture_phase: i64 = 0; // 0=idle,1=down,2=move,3=up,4=fling
-    let mut last_touch_up_mono_us: Option<u64> = None;
+    let mut previous_flip = None;
     let mut input_stage_us: u64 = 0;
     let mut input_read_stage_us: u64 = 0;
     let mut input_dispatch_stage_us: u64 = 0;
@@ -1997,6 +2279,12 @@ fn main() {
     let mut trim_stage_us: u64 = 0;
     let mut scan_stage_us: u64 = 0;
     let mut prev_prefetch_us: u64 = 0;
+    // A blocking pan is not proof of idle CPU time. Under load the LCD
+    // driver can keep the CPU occupied. Never run the next draw, input
+    // dispatch, persistence or a worker at realtime priority.
+    let nice_rc = unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, -12) };
+    eprintln!("{BUILD}: normal scheduler, UI nice -12 rc={nice_rc}");
+    let mut scan_clock = phase::Phase::default();
     let mut last_present = Instant::now();
     let mut loops_since_present: u64 = 0;
     let mut ux_rc_errors: u64 = 0;
@@ -2005,12 +2293,42 @@ fn main() {
 
     let mut tp = Instant::now();
     loop {
+        if EXIT_REQUESTED.load(Ordering::Relaxed) {
+            if !shell.tracks.is_empty() { shell.persist_now(); }
+            return; // Drop joins both writers outside the signal handler.
+        }
+        while let Ok(status)=bt_events.try_recv(){
+            shell.device.bt_up=status.on;
+            shell.device.bt_devices=status.devices;
+            shell.device.bt_busy=status.busy;
+            shell.device.bt_native=status.level;
+            shell.device.bt_scanning=status.scanning;
+            if shell.device.wireless!=status.output {
+                shell.change_output(status.output);
+                if dac::publish(&shell.prefs,shell.device.wireless.is_some()){let _=sys_tx.send(SysJob::Dac);}
+                audio::set_volume(shell.wired_volume());
+                audio::set_wireless_volume(if shell.device.wireless.is_some(){shell.vol}else{0});
+                eprintln!("bt: output {}",shell.bt_format());
+            }
+            if let Some(mac)=status.forgotten{
+                shell.prefs.data.remove(&shell::bt_key(&mac));
+                shell.save_prefs();
+            }
+            if !status.message.is_empty(){shell.show_toast(status.message);}
+            dirty=true;
+        }
         let t_loop = Instant::now();
         let loop_now_ms = t0.elapsed().as_millis() as u64;
         if uxprobe
             && (!ux_exported && loop_now_ms >= ux_dump_at_ms
                 || UX_EXPORT_REQUESTED.swap(false, Ordering::Relaxed))
         {
+            if let Some(path) = task_path.take() {
+                match shell::telemetry::export(&path) {
+                    Ok((rows, dropped)) => eprintln!("uxtasks exported rows={rows} dropped={dropped}"),
+                    Err(err) => eprintln!("uxtasks export failed: {err}"),
+                }
+            }
             export_ux_frames(Path::new(&ux_dump_path), &ux_frames, ux_dropped);
             ux_exported = true;
         }
@@ -2035,7 +2353,7 @@ fn main() {
         }
         // 播放状态落盘：关键状态变化立刻写，其余最多 5 秒一次。
         let t_persist = Instant::now();
-        shell.persist_tick();
+        if saved_state.is_none(){shell.persist_tick();}
         persist_stage_us = t_persist.elapsed().as_micros() as u64;
         let t_trim = Instant::now();
         shell.maybe_trim_memory(now);
@@ -2044,12 +2362,15 @@ fn main() {
             eprintln!("{}", shell.debug_mem_line(now));
             next_memprof = Instant::now() + Duration::from_millis(1000);
         }
-        let animating = shell.needs_frame(now) || pending_vol.is_some();
+        let mut animating = display.may_draw() && shell.frame_due(now);
         let assets_pending = shell.assets_pending();
         // 电源键按住到 800ms 就立刻弹关机页，不等松手。
         if let Some(t) = power_down {
             if !power_fired && (t0.elapsed().as_millis() as u64).saturating_sub(t) >= 800 {
                 power_fired = true;
+                if !display.lit {
+                    fb.wake_display(&mut display, hw_bright);
+                }
                 shell.open_power();
                 dirty = true;
             }
@@ -2058,30 +2379,37 @@ fn main() {
         // loop ticking while it is replaying a gesture.
         let script_live = script.as_ref().map(|s| s.active()).unwrap_or(false);
         let glyph_waiting = text.as_ref().is_some_and(|t| t.async_waiting());
-        let refresh_pending = dirty || animating || script_live || power_down.is_some();
-        // 上一轮 poll_assets 已收到封面/字形并置 dirty；不能在绘制前再
-        // 按 assets_pending 睡 8ms。该标志只跳过一次等待。
-        let immediate_assets = assets_dirty;
-        assets_dirty = false;
-        // 旧路径在动画期固定 select(2ms)，即使 12ms 绘制门槛早已过去，也会
-        // 白丢 2ms，把 14ms 的一帧推过 16.1ms 周期。无输入时直接睡到门槛
-        // 到期；门槛已过则立即返回。脚本仍保持 2ms 粒度以准确执行时间点。
-        let gate_elapsed = last_draw.elapsed();
-        let gate_remaining =
-            Duration::from_millis(frame_gate_ms).saturating_sub(gate_elapsed);
-        let refresh_timeout_us = if immediate_assets {
-            0
-        } else if refresh_pending {
-            if script_live || power_down.is_some() {
-                2_000
-            } else {
-                gate_remaining.as_micros().min(16_000) as i64
-            }
-        } else if assets_pending || glyph_waiting {
-            8_000
-        } else {
-            200_000
-        };
+        let gate_remaining = Duration::from_millis(frame_gate_ms).saturating_sub(last_draw.elapsed());
+        let power_us = power_down.filter(|_| !power_fired)
+            .map(|start| (start + 800).saturating_sub(now) * 1000);
+        let volume_us = None;
+        let progress_us = shell.progress_visible()
+            .then(|| Duration::from_millis(250).saturating_sub(last_progress.elapsed()).as_micros() as u64);
+        let timer_us = [shell.quiet_wait_us(now), progress_us].into_iter().flatten().min();
+        // The cached desktop draws in one scan. Keep evdev in select and
+        // collect contacts for that scan instead of painting an old point
+        // immediately after the previous pan. Initial touch, release and
+        // every other route retain the normal immediate input path.
+        // Under concurrent cover/SD work the main thread can lose several
+        // milliseconds between select and the blocking pan. Give a moving
+        // desk more time to reach that scan, without polling or raising its
+        // priority. The initial contact, re-grab and other screens bypass it.
+        const HOME_LEAD_US:u64 = phase::HOME_LEAD_US;
+        let page_latch = ux_frame && display.lit && !script_live
+            && shell.tracking_home_page(now);
+        let home_wait = if page_latch {
+            scan_clock.wait_us(monotonic_us(),HOME_LEAD_US,false)
+        } else {0};
+        let refresh_timeout_us = display_policy::Wait {
+            display: display.may_draw(),
+            refresh: dirty || animating,
+            script: script_live,
+            assets: assets_pending || glyph_waiting,
+            gate_us: (gate_remaining.as_micros() as u64).max(home_wait),
+            timer_us,
+            volume_us,
+            power_us,
+        }.micros();
         let mut tv = libc::timeval {
             tv_sec: 0,
             tv_usec: refresh_timeout_us as _,
@@ -2101,10 +2429,6 @@ fn main() {
             ux_rc_errors = ux_rc_errors.saturating_add(1);
             continue;
         }
-        if shell.poll_assets() {
-            dirty = true;
-            assets_dirty = true;
-        }
         if prof_verbose && tp.elapsed().as_millis() > 40 {
             eprintln!("phase select+script {}ms", tp.elapsed().as_millis());
         }
@@ -2114,14 +2438,16 @@ fn main() {
         let mut input_read_us = 0u64;
         let mut input_dispatch_us = 0u64;
         let mut input_dispatch_cpu_us = 0u64;
-        input_batch_events = 0;
-        input_backlog_events = 0;
-        input_last_age_us = None;
-        input_first_event_us = None;
-        for &fd in &fds {
+        let mut input_batch_events = 0u64;
+        let mut input_backlog_events = 0u64;
+        let mut backlog_known = true;
+        for (stream, &fd) in touches.iter_mut().zip(&fds) {
+            let panel = panel_fd == Some(fd);
             if uxprobe {
                 let mut readable: libc::c_int = 0;
-                if unsafe { libc::ioctl(fd, libc::FIONREAD, &mut readable) } == 0 && readable > 0 {
+                if unsafe { libc::ioctl(fd, libc::FIONREAD, &mut readable) } != 0 {
+                    backlog_known = false;
+                } else if readable > 0 {
                     input_backlog_events = input_backlog_events.saturating_add(
                         (readable as u64).div_ceil(size_of::<InputEvent>() as u64),
                     );
@@ -2134,6 +2460,7 @@ fn main() {
             loop {
                 reads += 1;
                 if ux_input && reads > 256 {
+                    read_cap_hits += 1;
                     // 本轮已处理足够多输入，让绘制和后台动作有机会运行；
                     // fd 保持可读，下一轮 select 会立即继续读取。
                     break;
@@ -2153,87 +2480,76 @@ fn main() {
                 if n != size_of::<InputEvent>() as isize {
                     break;
                 }
-                if ev.type_ != EV_SYN {
+                if remote_fd==Some(fd) && (ev.type_!=EV_KEY || !remote_allowed(ev.code,
+                    shell.prefs.get("remote")==1,shell.device.jacks)){ continue; }
+                if panel && ev.type_ == EV_KEY && ev.code == KEY_POWER {
+                    let allowed = !display.lit && power_down.is_none()
+                        && shell.prefs.get("wakeDouble") == 1;
+                    if fb.panel.gesture_key(ev.value, allowed) {
+                        fb.wake_display(&mut display, hw_bright);
+                        input_batch_events += 1;
+                        dirty = true;
+                    }
+                    continue;
+                }
+                // Native doze produces a completed gesture key, not taps.
+                // Suppress raw coordinates while powered down. Keep the old
+                // double tap path only if the driver could not be armed.
+                if panel && fb.panel.suspended() {
+                    if ev.type_ == EV_SYN && ev.code == 3 { fb.panel.cancel_key(); }
+                    continue;
+                }
+                if panel && !display.lit {
+                    // Neither an ignored touch nor the first tap extends the
+                    // idle shutdown deadline or schedules a render.
+                    display.observe_dark(ev.type_, ev.code, ev.value);
+                } else if ev.type_ != EV_SYN {
                     // 是否有新输入参与绘制调度不能依赖诊断开关。
                     input_batch_events = input_batch_events.saturating_add(1);
                 }
+                let report = ev.type_ == EV_SYN && ev.code == 0;
+                let timed = uxinput || (uxprobe && ev.type_ != EV_SYN) || (ux_input && report);
+                let now_us = if timed { monotonic_us() } else { 0 };
+                let event_us = if timed { ev.mono_time(now_us) } else { None };
                 if uxprobe && ev.type_ != EV_SYN {
-                    let event_us = ev.tv_sec.max(0) as u64 * 1_000_000
-                        + ev.tv_usec.clamp(0, 999_999) as u64;
-                    let now_us = monotonic_us();
-                    // 未来时间戳说明时钟域不一致或事件损坏；不能把
-                    // saturating_sub 得到的 0 当成有效零延迟。
-                    if let Some(event_us) = event_time_to_mono_us(event_us, now_us) {
-                        let age = now_us.saturating_sub(event_us);
-                        // 一批事件取最早时间，度量最坏排队等待；后续 move
-                        // 不能把同批第一个事件的延迟“刷新”掉。
-                        if input_first_event_us.is_none() {
-                            input_last_age_us = Some(age);
-                            input_first_event_us = Some(event_us);
+                    pending_events += 1;
+                    if let Some(us) = event_us {
+                        if input_first_event_us.is_none_or(|first| us < first) {
+                            input_last_age_us = Some(now_us - us);
+                            input_first_event_us = Some(us);
                         }
-                    }
+                    } else { invalid_times += 1; }
                 }
                 if uxinput {
-                    let event_us = ev.tv_sec.max(0) as u64 * 1_000_000
-                        + ev.tv_usec.clamp(0, 999_999) as u64;
-                    let age = monotonic_us().saturating_sub(event_us);
-                    eprintln!(
-                        "uxinput {},{},{},{},{},{},evdev{}",
-                        t0.elapsed().as_millis(),
-                        event_us,
-                        if age <= 60_000_000 { age as i64 } else { -1 },
-                        ev.type_,
-                        ev.code,
-                        ev.value,
-                        fds.iter().position(|x| *x == fd).unwrap_or(9)
-                    );
+                    eprintln!("uxinput {},{},{},{},{},{},evdev{}",
+                        t0.elapsed().as_millis(), event_us.map_or(-1, |us| us as i64),
+                        event_us.map_or(-1, |us| (now_us - us) as i64),
+                        ev.type_, ev.code, ev.value, fds.iter().position(|x| *x == fd).unwrap_or(9));
                 }
-                if ev.type_ == EV_ABS {
-                    match ev.code {
-                        ABS_MT_POSITION_X => { cx = ev.value; have_x = true; }
-                        ABS_MT_POSITION_Y => { cy = ev.value; have_y = true; }
-                        ABS_MT_TRACKING_ID => {
-                            if ev.value >= 0 {
-                                if !touch_down && !pending_down {
-                                    pending_down = true;
-                                    pending_up = false;
-                                    have_x = false;
-                                    have_y = false;
-                                }
-                            } else if touch_down || pending_down {
-                                // 等 SYN 后用本批次最终坐标抬手。
-                                pending_up = true;
-                            }
-                        }
-                        _ => {}
-                    }
-                } else if ev.type_ == EV_KEY && ev.code == BTN_TOUCH {
-                    if ev.value != 0 {
-                        if !touch_down && !pending_down {
-                            pending_down = true;
-                            pending_up = false;
-                            have_x = false;
-                            have_y = false;
-                        }
-                    } else if touch_down || pending_down {
-                        pending_up = true;
-                    }
-                } else if ev.type_ == EV_KEY && ev.value == 1 {
+                if ev.type_ == EV_KEY && ev.code != BTN_TOUCH && ev.value == 1 {
                     // 记下电源键按下的时刻，主循环据此判定长按。
+                    if ev.code==KEY_PLAYPAUSE && remote_fd!=Some(fd){held_play=Some(t0.elapsed().as_millis() as u64);}
                     if ev.code == KEY_POWER {
                         power_down = Some(t0.elapsed().as_millis() as u64);
                         power_fired = false;
                     }
-                } else if ev.type_ == EV_KEY && ev.value == 0 {
+                } else if ev.type_ == EV_KEY && ev.code != BTN_TOUCH && ev.value == 0 {
                     // 只在松开时响应：按下即触发会让“按一下”变成连按，
                     // 而且电源键长按关机时屏幕会先闪一下。
                     let n2 = t0.elapsed().as_millis() as u64;
                     if trace {
                         eprintln!("key code={} value={}", ev.code, ev.value);
                     }
+                    let long_play=ev.code==KEY_PLAYPAUSE && remote_fd!=Some(fd) && held_play.take().is_some_and(|t|n2.saturating_sub(t)>=700);
+                    if matches!(ev.code,KEY_PLAYPAUSE|KEY_NEXTSONG|KEY_PREVIOUSSONG)&&shell.prefs.get("keylock")==1&&(!display.lit||shell.lock>0){continue}
+                    if display.lit && remote_fd!=Some(fd) && shell.clock_key(ev.code) {dirty=true;continue}
                     match ev.code {
                         KEY_PLAYPAUSE => {
-                            shell.toggle_play();
+                            if long_play {
+                                if !display.lit {fb.wake_display(&mut display, hw_bright);}
+                                shell.saver_since=None;
+                                shell.play_key_held(n2);
+                            }else{shell.toggle_play();}
                             dirty = true;
                         }
                         KEY_NEXTSONG => {
@@ -2245,10 +2561,19 @@ fn main() {
                             dirty = true;
                         }
                         KEY_VOLUMEUP | KEY_VOLUMEDOWN => {
-                            let d = if ev.code == KEY_VOLUMEUP { 5 } else { -5 };
-                            let v = (shell.vol + d).clamp(0, 100);
+                            if shell.device.wireless.is_none() && (dac::socket().2 || shell.device.line) {
+                                if display.lit {shell.show_toast("LO · 固定电平".into()); dirty=true;}
+                                continue;
+                            }
+                            if !display.lit&&shell.prefs.get("guard")==1{
+                                let ok=guarded.is_some_and(|(btn,ts)|btn==ev.code&&n2.saturating_sub(ts)<700);
+                                guarded=Some((ev.code,n2));if !ok{continue}
+                            }
+                            let step=[1,2,5][shell.prefs.get("step").clamp(0,2) as usize];
+                            let d = if ev.code == KEY_VOLUMEUP { step } else { -step };
+                            let v = (shell.vol + d).clamp(0, shell.cap());
                             shell.hud_volume(v, n2);
-                            pending_vol = Some(v);
+                            if shell.device.wireless.is_none(){audio::set_volume(v);}
                             dirty = true;
                         }
                         KEY_POWER => {
@@ -2259,127 +2584,118 @@ fn main() {
                             if power_fired {
                                 // 长按已经弹过关机页，松手不再切背光。
                             } else if held >= 800 {
+                                if !display.lit {
+                                    fb.wake_display(&mut display, hw_bright);
+                                }
                                 shell.open_power();
                                 dirty = true;
                             } else {
-                                backlight_on = !backlight_on;
-                                if backlight_on {
-                                    set_backlight_percent(hw_bright);
+                                if display.lit {
+                                    blank_display(&mut display, &mut shell, n2);
                                 } else {
-                                    backlight_off();
-                                    shell.lock_now(n2);
-                                    dirty = true;
+                                    fb.wake_display(&mut display, hw_bright);
                                 }
+                                dirty = true;
                             }
                         }
                         _ => {}
                     }
-                } else if ev.type_ == EV_SYN && ev.code == 0 {
-                    let t_dispatch = ux_stall.then(|| (Instant::now(), thread_cpu_us()));
-                    let fallback_now = t0.elapsed().as_millis() as u64;
-                    let syn_us = if ux_input && ev.tv_sec > 0 {
-                        let us = ev.tv_sec.max(0) as u64 * 1_000_000
-                            + ev.tv_usec.clamp(0, 999_999) as u64;
-                        event_time_to_mono_us(us, monotonic_us())
-                    } else {
-                        None
-                    };
-                    let n2 = syn_us
-                        .filter(|us| *us >= t0_mono_us)
-                        .map(|us| (us - t0_mono_us) / 1000)
-                        // 同批最早事件可能略早于 t0，但 SYN 不应早于启动；
-                        // 为 0 时保留读取时刻，避免所有手势挤在 t=0。
-                        .filter(|ms| *ms > 0)
-                        .unwrap_or(fallback_now);
-                    let up_now = pending_up;
-                    // 某些驱动先报 tracking id 再报坐标；没有 XY 的 SYN
-                    // 不能用上一次触摸的坐标启动点击或边缘手势。保留
-                    // pending_down，等同一序列后续批次补齐另一个轴。
-                    if pending_down && have_x && have_y {
-                        pending_down = false;
-                        gesture_id = gesture_id.wrapping_add(1);
-                        if gesture_id == 0 { gesture_id = 1; }
-                        gesture_phase = 1;
-                        touch_down = true;
-                        last_x = cx;
-                        last_y = cy;
-                        if trace {
-                            eprintln!("touch down ({},{}) t={n2}", cx, cy);
+                } else {
+                    let t_dispatch = (ux_stall && report).then(|| (Instant::now(), thread_cpu_us()));
+                    stream.feed(&ev, ux_input, |action| {
+                        let n2 = event_us.filter(|_| ux_input)
+                            .and_then(|us| us.checked_sub(t0_mono_us))
+                            .map(|us| us / 1000)
+                            .unwrap_or_else(|| t0.elapsed().as_millis() as u64);
+                        if trace || touch_log { eprintln!("touch {action:?} t={n2}"); }
+                        let enabled = !display.lit && panel && power_down.is_none()
+                            && shell.prefs.get("wakeDouble") == 1;
+                        match display.route_touch(&action, n2, enabled, shell.saver_since.is_some()) {
+                            TouchRoute::Ignore => return,
+                            TouchRoute::Wake => {
+                                set_backlight_percent(hw_bright);
+                                input_batch_events += 1;
+                                dirty = true;
+                                return;
+                            }
+                            TouchRoute::DismissSaver => {
+                                shell.saver_since = None;
+                                dirty = true;
+                                return;
+                            }
+                            TouchRoute::Forward => {}
                         }
-                        if !backlight_on {
-                            backlight_on = true;
-                            wake_only = true;
-                            set_backlight_percent(hw_bright);
-                        } else {
-                            wake_only = false;
-                            shell.down(cx, cy, n2);
+                        match action {
+                            Touch::Down(x,y) => {
+                                touch_pos = (x,y);
+                                gesture_id = gesture_id.wrapping_add(1).max(1);
+                                gesture_phase = 1;
+                                gesture_moves = 0;
+                                if !shell.contact_down(x,y,n2) {
+                                    // DOWN caught a stationary frame or cancelled
+                                    // the active page slide. Drop only the stale
+                                    // pre-select animation hint. Never clear dirty.
+                                    animating = false;
+                                    // Leave the first moving frame a quiet slot
+                                    // even if the card is still being indexed.
+                                    LAST_PAGE_MS.store((monotonic_us()/1000) as u32,Ordering::Relaxed);
+                                    return;
+                                }
+                            }
+                            Touch::Move(x,y) => {
+                                touch_pos = (x,y);
+                                gesture_phase = 2;
+                                gesture_moves += 1;
+                                shell.mv(x, y, n2);
+                            }
+                            Touch::Up(x,y) => {
+                                touch_pos = (x,y);
+                                gesture_phase = 3;
+                                shell.up(x, y, n2);
+                            }
+                            Touch::Cancel => {
+                                gesture_phase = 5;
+                                shell.cancel_touch();
+                            }
                         }
                         dirty = true;
-                    } else if touch_down && !wake_only {
-                        let (nx, ny) = if ux_input {
-                            (cx, cy)
-                        } else {
-                            let dx = (cx - last_x).clamp(-80, 80);
-                            let dy = (cy - last_y).clamp(-80, 80);
-                            last_x += dx;
-                            last_y += dy;
-                            (last_x, last_y)
-                        };
-                        if nx != last_x || ny != last_y {
-                            last_x = nx;
-                            last_y = ny;
-                            gesture_phase = 2;
-                            shell.mv(nx, ny, n2);
-                            dirty = true;
-                        }
-                    }
-                    if up_now {
-                        // 即使 DOWN 因缺少 XY 尚未建立 touch_down，也必须
-                        // 取消等待中的 DOWN，否则下一次序列的 MOVE 会误用。
-                        pending_up = false;
-                        pending_down = false;
-                    }
-                    if up_now && touch_down {
-                        touch_down = false;
-                        gesture_phase = 3;
-                        last_touch_up_mono_us = Some(monotonic_us());
-                        if trace {
-                            eprintln!("touch up ({},{}) t={n2}", cx, cy);
-                        }
-                        if !wake_only {
-                            shell.up(cx, cy, n2);
-                        }
-                        wake_only = false;
-                        last_x = cx;
-                        last_y = cy;
-                        dirty = true;
-                    }
+                    });
                     if let Some((t_dispatch, cpu0)) = t_dispatch {
                         input_dispatch_us = input_dispatch_us
                             .saturating_add(t_dispatch.elapsed().as_micros() as u64);
                         input_dispatch_cpu_us = input_dispatch_cpu_us
                             .saturating_add(thread_cpu_us().saturating_sub(cpu0));
                     }
-                    if touch_log {
-                        eprintln!("touch down={} x={} y={}", touch_down, cx, cy);
-                    }
+                }
+            }
+            if uxprobe {
+                // evdev often lacks FIONREAD. poll(0) independently detects an undrained fd.
+                let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+                if unsafe { libc::poll(&mut pfd, 1, 0) } < 0 {
+                    still_readable = -1;
+                } else if still_readable >= 0 && pfd.revents & libc::POLLIN != 0 {
+                    still_readable += 1;
                 }
             }
         }
 
-        // Artwork for the current media（流媒体的 art_key 就是它的地址）。
-        if let Some(key) = shell.playback.art_key() {
-            if key != cover_key {
-                cover_key = key.to_string();
-                let _ = cover_req_tx.send(cover_key.clone());
+        if input_batch_events > 0 || animating {
+            let at=monotonic_us();
+            LAST_MOTION.store(at as u32, Ordering::Relaxed);
+            if shell.tracking_home_page(t0.elapsed().as_millis() as u64) {
+                LAST_PAGE_MS.store((at/1000)as u32,Ordering::Relaxed);
             }
         }
-        while let Ok((key, cov)) = cover_rx.try_recv() {
-            if key == cover_key {
-                if let Some(c) = cov {
-                    shell.set_cover(key, c.px, c.pal);
-                    dirty = true;
-                }
+        // Complete evdev batches first. Defer background image delivery while dark.
+        if display.lit && shell.poll_assets() {
+            dirty = true;
+        }
+        // Artwork for the current media（流媒体的 art_key 就是它的地址）。
+        // Keep the two images of a gesture coherent even across a track change.
+        if let Some(worker) = current_cover.as_mut().filter(|_| !shell.in_motion()) {
+            if let Some((key, c)) = worker.poll(shell.playback.art_key(), shell.tracks_revision) {
+                shell.set_cover(key, c.px, c.pal);
+                dirty = true;
             }
         }
 
@@ -2392,34 +2708,81 @@ fn main() {
         tp = Instant::now();
         let t_actions_stage = Instant::now();
         // 播放状态由服务维护；这里只做“播完自动下一首”的内容策略。
-        shell.poll_playback();
+        dirty |= shell.poll_playback();
+        if let Some(w)=waves.as_mut(){dirty|=w.poll(&mut shell);}
         if shell.playback.ended {
             if !auto_ended {
                 auto_ended = true;
-                shell.track_ended();
+                if shell.prefs.sleep_until>0 && t0.elapsed().as_millis() as u64 >= shell.prefs.sleep_until {
+                    shell.finish_sleep();
+                } else {shell.track_ended();}
                 dirty = true;
             }
         } else {
             auto_ended = false;
         }
 
+        let clock=t0.elapsed().as_millis()as u64;
+        if input_batch_events>0{activity=clock;idle_since=clock;sleeping=false}
+        if shell.playback.playing||shell.device.plugged{idle_since=clock;}
+        let limit=[0,15,30,60,180,300][shell.prefs.get("screen").clamp(0,5)as usize]*1000;
+        let idle=clock.saturating_sub(activity);
+        let stay_awake=preview_only || shell.prefs.get("smartAwake")==1 && shell.route==Route::NowPlaying && shell.lock==0 && shell.playback.playing;
+        if stay_awake{activity=clock;}
+        if display.lit&&!stay_awake&&!shell.power_open()&&limit>0&&idle>=limit{
+            blank_display(&mut display, &mut shell, clock);
+            dirty = true;
+        }else if display.lit&&!stay_awake&&!sleeping&&shell.saver_since.is_none()&&!shell.power_open()&&shell.lock==0&&shell.prefs.get("saver")>0&&idle>=if limit>0{limit/2}else{30_000}{
+            sleeping=true;shell.start_saver(clock);dirty=true;
+        }
+        if let Some(t)=shell.saver_since{
+            let frame=clock.saturating_sub(t)/10000;
+            if shell.prefs.get("saver")==3 && saver_frame!=frame{dirty=true;saver_frame=frame;}
+        }
+        let off=[0,5,10,15,30,60][shell.prefs.get("off").clamp(0,5)as usize]*60_000;
+        if off>0&&clock.saturating_sub(idle_since)>=off&&!shell.power_open(){
+            idle_since=clock;if !display.lit{fb.wake_display(&mut display, hw_bright)}
+            shell.open_power();dirty=true;
+        }
+        let active=shell.playback.playing;
+        if listen_sample.is_none_or(|(t,was,lit)|lit!=display.lit || was!=active || clock.saturating_sub(t)>=1000){
+            listen_sample=Some((clock,active,display.lit));
+            let unix=shell.wall();
+            let local=unix+shell::zones::offset(zone,unix) as i64;
+            let day=local.div_euclid(86400);
+            let save_activity=shell.prefs.activity.tick(clock,local,display.lit,active);
+            if shell.prefs.listen_tick(clock,day,active)||save_activity{shell.save_prefs();dirty=true;}
+        }
+        if shell.preference_tick(t0.elapsed().as_millis() as u64){dirty=true;}
+        if let Some(shutdown)=shell.prefs.sleep_effect.take(){
+            shell.persist_now();
+            blank_display(&mut display, &mut shell, clock);
+            if shutdown && !shell.device.plugged && !shell.device.charging &&
+                read_i64("/sys/class/power_supply/fusb302-typec-source-power/online")==Some(0) {
+                shell::power_off();
+            }
+            dirty=true;
+        }
         // Actions from the UI.
         for a in shell.actions() {
             match a {
+                Action::Line(on,key)=>{if !on||shell.device.wireless.is_none(){let _=sys_tx.send(SysJob::Line(on,key));}}
                 Action::Volume(v) => {
-                    pending_vol = Some(v);
+                    if shell.device.wireless.is_none(){audio::set_volume(v);}
                 }
                 Action::Eq { on, gains, preamp } => {
                     // 音频层从 eq 模块的原子量取值，下一次写 PCM 就会生效。
                     eq::set_enabled(on);
                     eq::set_gains(gains);
                     eq::set_preamp(preamp);
-                    save_eq(on, &gains, shell.eq_preamp);
+                    store(EQ_PATH, eq_text(on, &gains, shell.eq_preamp));
                     dirty = true;
                 }
                 Action::Brightness(v) => {
                     hw_bright = v;
-                    if backlight_on {
+                    shell.prefs.set("brightness",v.clamp(5,100));
+                    save_bright_at=Some(Instant::now()+Duration::from_millis(450));
+                    if display.lit {
                         set_backlight_percent(v);
                     }
                     dirty = true;
@@ -2438,18 +2801,13 @@ fn main() {
                     dirty = true;
                 }
                 Action::Bt(on) => {
-                    let _ = sys_tx.send(SysJob::Bt(on));
-                    shell.device.bt_up = on;
-                    shell.device.bt_busy = on;
-                    if !on {
-                        shell.device.bt_scanning = false;
-                    }
-                    poller.busy_until = Some(Instant::now() + Duration::from_secs(8));
-                    dirty = true;
+                    let _=bt_tx.send(bluetooth::Job::Power(on));
+                    shell.device.bt_busy=true;
+                    dirty=true;
                 }
                 Action::Theme(on) => {
                     shell.set_dark(on);
-                    save_dark(on);
+                    store(DARK_PATH, format!("dark={}\n",u8::from(on)));
                     dirty = true;
                 }
                 Action::WifiScan => {
@@ -2475,52 +2833,81 @@ fn main() {
                     poller.busy_until = Some(Instant::now() + Duration::from_secs(12));
                     dirty = true;
                 }
-                Action::BtScan => {
-                    let _ = sys_tx.send(SysJob::BtScan);
-                    shell.device.bt_scanning = true;
-                    dirty = true;
+                Action::BtScan => {let _=bt_tx.send(bluetooth::Job::Find);}
+                Action::BtPair{mac}|Action::BtLink{mac,connect:true}=>{
+                    let _=bt_tx.send(bluetooth::Job::Connect(mac));
+                    shell.device.bt_busy=true;dirty=true;
                 }
-                Action::BtPair { mac } => {
-                    let _ = sys_tx.send(SysJob::BtPair(mac));
-                    shell.device.bt_busy = true;
-                    poller.busy_until = Some(Instant::now() + Duration::from_secs(20));
-                    dirty = true;
+                Action::BtLink{mac,connect:false}=>{
+                    let _=bt_tx.send(bluetooth::Job::Disconnect(mac));
+                    shell.device.bt_busy=true;dirty=true;
                 }
-                Action::BtLink { mac, connect } => {
-                    let _ = sys_tx.send(SysJob::BtLink { mac, connect });
-                    shell.device.bt_busy = true;
-                    poller.busy_until = Some(Instant::now() + Duration::from_secs(12));
-                    dirty = true;
-                }
-                Action::HomeLayout {
-                    widget_bottom,
-                    order,
-                } => save_home_layout(widget_bottom, order),
+                Action::BtForget(mac)=>{let _=bt_tx.send(bluetooth::Job::Forget(mac));}
+                Action::BtLevel(mac,delta)=>{let _=bt_tx.send(bluetooth::Job::Level(mac,delta));}
+                Action::BtAuto(on)=>{let _=bt_tx.send(bluetooth::Job::Auto(on));}
+                Action::HomeLayout(text) => store(GRID_CONF,text),
+                Action::Favorites(text) => store(LIKES_PATH,text),
+                Action::Backup(text)=>store(BACKUP,text),
+                Action::Preferences(text)=>{
+                    if zone!=shell.prefs.get("zone4")||correction!=shell.prefs.get("clockOffset"){
+                        correction=shell.prefs.get("clockOffset");
+                        zone=shell.prefs.get("zone4");
+                        poller.t_clock=Instant::now();
+                    }
+                    if dac::publish(&shell.prefs,shell.device.wireless.is_some()){let _=sys_tx.send(SysJob::Dac);}
+                    eq::publish(eq::Profile::new(|k|shell.prefs.get(k)));store(PREFS,text)},
+                Action::Collections(text)=>store(LISTS,text),
+                Action::LyricOffsets(text)=>store(LYRIC_OFFSETS,text),
+                Action::Rescan=>{scan_pending=true;shell.scanning=true;},
             }
         }
 
-        // Coalesce volume changes: one amixer round trip every ~90 ms.
-        if let Some(v) = pending_vol {
-            if v == hw_vol {
-                pending_vol = None;
-            } else if last_vol_apply.elapsed() >= Duration::from_millis(90) {
-                let _ = sys_tx.send(SysJob::Volume(v));
-                hw_vol = v;
-                last_vol_apply = Instant::now();
-                pending_vol = None;
-            }
+        if save_bright_at.is_some_and(|at|Instant::now()>=at){
+            save_bright_at=None;
+            shell.save_prefs();
+        }
+        if shell.device.wireless.is_some(){
+            shell.vol=shell.vol.clamp(0,shell.cap());
+            audio::set_wireless_volume(shell.vol);
+            if shell.remember_bt_level(){bt_save=Some(Instant::now()+Duration::from_millis(900));}
+        }
+        if bt_save.is_some_and(|t| Instant::now()>=t){bt_save=None;shell.save_prefs();}
+        let (jacks,failed,line,serial)=dac::socket();
+        let line=line && shell.device.wireless.is_none();
+        if (shell.device.jacks,shell.device.route_failed,shell.device.line,shell.device.plug_epoch)!=(jacks,failed,line,serial){
+            shell.device.line=line;
+            shell.device.plug_epoch=serial;
+            shell.device.jacks=jacks;
+            shell.device.route_failed=failed;
+            dirty=true;
+        }
+        if shell.sync_effects_output(){dirty=true;}
+        let dac_status=dac::status();
+        if shell.device.dac!=dac_status {shell.device.dac=dac_status; dirty=true;}
+
+        // Commit the reduced digital volume before arming either physical jack.
+        if shell.revoke_gain(){dirty=true;}
+        dac::request_gain(if shell.prefs.get("gain")==1 {shell.gain_epoch}else{None});
+        let applied=dac::applied_gain();
+        if shell.device.applied_gain!=applied {shell.device.applied_gain=applied;dirty=true;}
+        let (lamp,cancelled)=shell.lamp_tick(clock,display.lit);
+        let read=peripherals::lamp_read();
+        if read!=shell.device.lamp_read || cancelled {shell.device.lamp_read=read;dirty=true;}
+        if !preview_only && (lamp_sent!=lamp || (read==shell::board::FAULT && Instant::now()>=lamp_retry)){
+            lamp_sent=lamp;lamp_retry=Instant::now()+Duration::from_secs(10);
+            let _=sys_tx.send(SysJob::Lamp(lamp));
         }
 
-        // Library scan finished?
-        let t_scan_stage = Instant::now();
-        if let Ok(res) = scan_rx.try_recv() {
+        let t_scan_stage=Instant::now();
+        if let Some(res) = (!defer_card_work()).then(||scan_rx.try_recv().ok()).flatten() {
             scan_inflight = false;
             if res.epoch != scan_epoch {
                 eprintln!("scan discarded: epoch={} current={}", res.epoch, scan_epoch);
             } else {
-                shell.scanning = false;
+                let cancelled=shell.scan_job.cancelled();
+                shell.scan_complete(res.root_readable && res.mounted);
                 shell.device.card_ok = res.mounted;
-                let changed = res.tracks != *shell.tracks.as_slice();
+                let changed = scan_changed(&res.tracks, &shell.tracks);
                 if changed && std::env::var_os("R3_UXPROBE").is_some() {
                     let mut first = None;
                     if res.tracks.len() == shell.tracks.len() {
@@ -2555,13 +2942,21 @@ fn main() {
                     }
                 }
                 let n = res.tracks.len();
-                let publish = !res.tracks.is_empty() || res.root_readable || shell.tracks.is_empty();
+                let publish = !cancelled && res.root_readable && res.mounted;
                 if publish {
                     if changed {
                         let t_publish = Instant::now();
-                        shell.set_tracks(res.tracks);
+                        if shell.collection.scan_delta(&shell.tracks, &res.tracks) {
+                            shell.save_lists();
+                        }
+                        if let Some(saved)=saved_state.as_mut(){remap_snapshot(saved,&shell.tracks,&res.tracks)}
+                        shell.publish_scan(Arc::unwrap_or_clone(res.tracks));
                         let set_us = t_publish.elapsed().as_micros();
-                        cache_writer.submit(res.root.clone(), shell.tracks.clone());
+                        if let Some(writer) = &cache_writer {
+                            writer.submit((res.root.clone(), shell.tracks.clone()));
+                        } else {
+                            save_cached(&res.root, &shell.tracks);
+                        }
                         if std::env::var_os("R3_UXPROBE").is_some() {
                             eprintln!(
                                 "uxlib stage=scan_publish set_tracks_us={} tracks={}",
@@ -2572,6 +2967,12 @@ fn main() {
                     }
                     // 曲库就绪后恢复上次的播放状态（只需一次；缓存曲库阶段不恢复，
                     // 以免扫描后下标整体变化把队列指错）。
+                    if let Some(track) = qa_track.take() {
+                        if let Some(i) = shell.tracks.iter().position(|tr| tr.path == track) {
+                            shell.play_track(i);
+                            eprintln!("{BUILD}: selected track index={i}");
+                        } else { eprintln!("{BUILD}: no matching QA track"); }
+                    }
                     if let Some(txt) = saved_state.take() {
                         let t_restore = Instant::now();
                         shell.apply_saved(&txt);
@@ -2582,7 +2983,7 @@ fn main() {
                             );
                         }
                         // 恢复的音量要重新下发到硬件，否则 UI 与出声不一致。
-                        pending_vol = Some(shell.vol);
+                        audio::set_volume(shell.wired_volume());
                     }
                 }
                 eprintln!(
@@ -2599,7 +3000,7 @@ fn main() {
             scan_inflight = true;
             shell.scanning = true;
             eprintln!("scan restart: epoch={}", scan_epoch);
-            spawn_scan(root.clone(), scan_tx.clone(), scan_epoch);
+            spawn_scan(root.clone(), scan_tx.clone(), scan_epoch,shell.scan_job.clone(),shell.tracks.clone());
         }
         scan_stage_us = t_scan_stage.elapsed().as_micros() as u64;
 
@@ -2616,19 +3017,16 @@ fn main() {
 
         // Card insert / removal: /proc/mounts and mount/umount may block on
         // storage, so never perform them between input and presentation.
-        if Instant::now() >= next_card_check && !card_check_inflight {
+        if Instant::now() >= next_card_check && !card_check_inflight
+            && (!ui_busy() || next_card_check.elapsed() >= Duration::from_millis(800)) {
             next_card_check = Instant::now() + CARD_CHECK;
-            card_check_inflight = true;
-            let tx = card_tx.clone();
-            std::thread::spawn(move || {
-                background_priority();
-                let state = CardState {
-                    mounted: mounted_at(MOUNT_POINT),
-                    present: card_present(),
-                    mount_attempt: false,
-                };
-                let _ = tx.send(state);
-            });
+            card_check_inflight = match card_request.try_send(()) {
+                Ok(()) | Err(std::sync::mpsc::TrySendError::Full(_)) => true,
+                Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+                    card_request=monitor_card(card_tx.clone(),card_sample);
+                    card_request.try_send(()).is_ok()
+                }
+            };
         }
         if let Ok(state) = card_rx.try_recv() {
             card_check_inflight = false;
@@ -2652,7 +3050,10 @@ fn main() {
                     // 曲目重新发布到当前曲库。
                     scan_epoch = scan_epoch.wrapping_add(1);
                     scan_pending = false;
-                    shell.scanning = false;
+                    shell.scan_job.stop();
+                    shell.scan_complete(false);
+                    shell.scan_summary.clear();
+                    shell.slideshow=Default::default();
                     card_removal_observed = true;
                     shell.stop_playback();
                     shell.set_tracks(Vec::new());
@@ -2676,7 +3077,7 @@ fn main() {
                         shell.scanning = true;
                         card_removal_observed = false;
                     }
-                    if is_reinsert {
+                    if is_reinsert&&shell.prefs.get("scan")==1{shell.scanning=false;}else if is_reinsert {
                         if scan_inflight {
                             // 旧线程仍在读已失效的挂载；等它退出后只补扫一次。
                             scan_pending = true;
@@ -2685,7 +3086,7 @@ fn main() {
                             scan_epoch = scan_epoch.wrapping_add(1);
                             scan_inflight = true;
                             eprintln!("card inserted: scanning epoch={}", scan_epoch);
-                            spawn_scan(root.clone(), scan_tx.clone(), scan_epoch);
+                            spawn_scan(root.clone(), scan_tx.clone(), scan_epoch,shell.scan_job.clone(),shell.tracks.clone());
                         }
                         eprintln!("card inserted: scan requested");
                     }
@@ -2700,16 +3101,23 @@ fn main() {
         // Redraw when something changed, when animating, or ~4 fps while
         // playing so the progress bar stays honest.
         let playing = shell.playback.playing && shell.playback.total > 0;
-        let glyph_completed = text.as_mut().map(|t| t.pump_async()).unwrap_or(0);
-        if glyph_completed > 0 {
+        let glyph_completed = text.as_mut().map_or(0, Text::pump_async);
+        if text.as_mut().is_some_and(Text::take_sync_retry) || glyph_completed > 0 {
             dirty = true;
         }
-        let draw_due = dirty
+        // Never let stale pre-select time postpone a timeout by another pass.
+        let gate_elapsed = last_draw.elapsed();
+        let draw_due = display.may_draw() && (dirty
             || animating
-            || shell.needs_frame(now)
-            || (playing && last_progress.elapsed() >= Duration::from_millis(250))
-            || (last_draw.elapsed() >= Duration::from_millis(500) && first_flip);
+            || shell.frame_due(t0.elapsed().as_millis() as u64)
+            || (shell.progress_visible() && last_progress.elapsed() >= Duration::from_millis(250))
+            || (gate_elapsed >= Duration::from_millis(500) && first_flip));
         if !draw_due {
+            if rc == 0 && input_batch_events == 0 && !script_live {
+                if display.lit {
+                    if let Some(font) = text.as_mut() { shell.prepare_idle(font); }
+                }
+            }
             ux_idle_loops = ux_idle_loops.saturating_add(1);
         } else if gate_elapsed < Duration::from_millis(frame_gate_ms) {
             ux_gate_waits = ux_gate_waits.saturating_add(1);
@@ -2722,7 +3130,10 @@ fn main() {
         // 新输入不能因为纯动画/省电帧门槛再等一个周期。触摸 down/move 本身
         // 就是采样节奏；这里只放行已经到达的事件，不制造额外轮询或重复帧。
         let input_draw_now = input_batch_events > 0;
-        if draw_due
+        let waiting_for_page = page_latch && home_wait > 0 &&
+            shell.tracking_home_page(t0.elapsed().as_millis() as u64) &&
+            scan_clock.wait_us(monotonic_us(),HOME_LEAD_US,false) > 0;
+        if draw_due && !waiting_for_page
             && (input_draw_now || gate_elapsed >= Duration::from_millis(frame_gate_ms))
         {
             last_draw = Instant::now();
@@ -2749,18 +3160,19 @@ fn main() {
                             fb.buf_mut(back)
                         };
                         let mut cv = Canvas::new(target, draw_stride, W, H);
-                        shell.draw(&mut cv, t, now);
+                        shell.draw_frame(&mut cv, t, now, use_damage.then_some((back,&mut seek_pages)));
                     }
                     glyphs_pending = t.take_pending_touched();
                     // Freeze what the user is looking at: the next launch or
                     // close transition reuses this exact page as its image.
                     // 只在画面停稳且文字补齐的那一帧拷贝：滚动/补间中的帧是
                     // 过渡状态，每帧再复制 691KB 会和音频解码抢内存带宽。
+                    if glyphs_pending {seek_pages.clear();}
                     if !shell.needs_frame(now) && !glyphs_pending {
                         if ux_heap_back {
                             shell.capture_last_frame(&heap_back);
                         } else {
-                            shell.capture_last_frame(fb.buf_mut(back));
+                            seek_pages.capture(&mut shell,fb.buf_mut(back),draw_stride);
                         }
                     }
                 }
@@ -2785,8 +3197,10 @@ fn main() {
             let du = t_draw.elapsed().as_micros() as u64;
             let draw_cpu_us = draw_cpu0.map(|cpu0| thread_cpu_us().saturating_sub(cpu0)).unwrap_or(0);
             if ux_stall && prof_verbose && (du > 18_000 || poller_stage_us > 18_000 || input_stage_us > 10_000) {
-                let (sync, art, chrome, list, rows_w, rows_hits, index_us, _, _) =
-                    shell.diag_library_draw().unwrap_or((0, 0, 0, 0, 0, 0, 0, 0, 0));
+                let (sync, art, chrome, list, rows_w, rows_hits, index_us) =
+                    shell.drawn_library().map(|l| (l.diag_sync_us, l.diag_poll_art_us,
+                        l.diag_chrome_us, l.diag_list_us, l.diag_rows_written, l.diag_rows_hit,
+                        l.diag_index_us)).unwrap_or_default();
                 eprintln!(
                     "uxstall seq={} now={} draw={} cpu={} poll={} input={} iread={} idispatch={} icpu={} sync={} art={} chrome={} list={} rows_w={} rows_hit={} index={} capture_pending={}",
                     frames_drawn, now, du, draw_cpu_us, poller_stage_us, input_stage_us,
@@ -2809,38 +3223,51 @@ fn main() {
             }
             tp = Instant::now();
             let flip_cpu0 = uxprobe.then(thread_cpu_us);
+            let pan_start = monotonic_us();
             let ok = fb.flip(back);
-            let flip_cpu_us = flip_cpu0.map(|cpu0| thread_cpu_us().saturating_sub(cpu0)).unwrap_or(0);
-            let flip_mono_us = monotonic_us();
-            let input_to_flip_return_us = input_first_event_us
-                .map(|event_us| flip_mono_us.saturating_sub(event_us));
-            if gesture_phase == 3 {
-                gesture_phase = 4;
-            } else if gesture_phase == 4
-                && (last_touch_up_mono_us.is_none_or(|up| flip_mono_us.saturating_sub(up) > 1_500_000)
-                    || !shell.needs_frame(now))
-            {
-                gesture_phase = 0;
+            if !ok {seek_pages.clear();}
+            // At most one dark-screen lock frame. A failed flip must not busy-loop.
+            display.submitted();
+            // Commit the private lock frame BEFORE blanking. The Goodix
+            // driver is a framebuffer notifier. Only blank a live panel.
+            if ok && !display.lit {
+                if let Some(i) = fds.iter().position(|&fd| Some(fd) == panel_fd) {
+                    fb.panel.sleep(fb.fd, shell.prefs.get("wakeDouble") == 1);
+                    if fb.panel.suspended() { touches[i].interrupt(); }
+                }
             }
-            let (
-                lib_sync_us,
-                lib_art_us,
-                lib_chrome_us,
-                lib_list_us,
-                rows_written,
-                rows_hit,
-                lib_index_us,
-                album_art_us,
-                album_text_us,
-            ) = shell
-                .diag_library_draw()
-                .unwrap_or((0, 0, 0, 0, 0, 0, 0, 0, 0));
-            let (capture_us, capture_count) = shell.diag_capture();
-            let present_us = tp.elapsed().as_micros() as u64;
-            let total_us = t_loop.elapsed().as_micros() as u64;
-            let since_present_us = last_present.elapsed().as_micros() as u64;
+            let flip_mono_us = monotonic_us();
+            if ok && display.lit {
+                let next = scan_clock.presented(flip_mono_us);
+                audio::reserve_flip(if shell.in_motion() { next } else { 0 });
+            } else {
+                scan_clock.reset();
+                audio::reserve_flip(0);
+            }
             last_present = Instant::now();
             if uxprobe {
+                let flip_cpu_us = thread_cpu_us().saturating_sub(flip_cpu0.unwrap());
+                let total_us = t_loop.elapsed().as_micros() as u64;
+                let present_us = flip_mono_us.saturating_sub(pan_start);
+                let since_present_us = previous_flip.replace(flip_mono_us)
+                    .map_or(0, |last| flip_mono_us.saturating_sub(last));
+                let input_to_flip_return_us = input_first_event_us
+                    .map(|event_us| flip_mono_us.saturating_sub(event_us));
+                let (capture_us, capture_count) = shell.diag_capture();
+                if task_path.is_some() {
+                    if loop_now_ms >= next_cache_sample {
+                        shell.record_cache_sizes();
+                        if let Some(worker) = &current_cover { worker.record_sizes(); }
+                        shell::telemetry::count("queue", "library_writer", shell.tracks_revision,
+                            usize::from(cache_writer.as_ref().is_some_and(|w| w.pending())), 0);
+                        if let Some(text) = &text { text.record_cache_sizes(); }
+                        next_cache_sample = loop_now_ms + if stress { 2_000 } else { 1_000 };
+                    }
+                }
+                let lib = shell.drawn_library();
+                let album = lib.map(|l| l.album_stages).unwrap_or_default();
+                let state = lib.map(|l| l.frame_state()).unwrap_or([-1; 11]);
+                let (glyph_count, glyph_jobs) = text.as_ref().map(Text::probe_counts).unwrap_or_default();
                 let wake_code = if input_batch_events > 0 {
                     0
                 } else if shell.needs_frame(now) {
@@ -2862,6 +3289,8 @@ fn main() {
                     Route::Clock => 6,
                     Route::Storage => 7,
                     Route::About => 8,
+                    Route::Books => 9,
+                    Route::Files => 10,
                 };
                 let mut rec = UxFrame::default();
                 rec.v = [
@@ -2872,8 +3301,8 @@ fn main() {
                     frame_gate_ms as i64,
                     loops_since_present as i64,
                     wake_code,
-                    input_batch_events as i64,
-                    input_backlog_events as i64,
+                    pending_events as i64,
+                    if backlog_known { input_backlog_events as i64 } else { -1 },
                     input_last_age_us.map(|v| v as i64).unwrap_or(-1),
                     input_to_draw_us.map(|v| v as i64).unwrap_or(-1),
                     input_to_flip_return_us.map(|v| v as i64).unwrap_or(-1),
@@ -2888,7 +3317,7 @@ fn main() {
                     animating as i64,
                     playing as i64,
                     route_code,
-                    input_first_event_us.is_some() as i64,
+                    (input_first_event_us.is_some() && invalid_times == 0) as i64,
                     ux_idle_loops as i64 + ux_gate_waits as i64,
                     ux_rc_errors as i64,
                     script_stage_us as i64,
@@ -2900,21 +3329,43 @@ fn main() {
                     input_first_event_us.map(|v| v as i64).unwrap_or(-1),
                     gesture_id as i64,
                     gesture_phase,
-                    lib_sync_us as i64,
-                    lib_art_us as i64,
-                    lib_chrome_us as i64,
-                    lib_list_us as i64,
+                    lib.map_or(0, |l| l.diag_sync_us as i64),
+                    lib.map_or(0, |l| l.diag_poll_art_us as i64),
+                    lib.map_or(0, |l| l.diag_chrome_us as i64),
+                    lib.map_or(0, |l| l.diag_list_us as i64),
                     draw_cpu_us as i64,
                     flip_cpu_us as i64,
-                    rows_written as i64,
-                    rows_hit as i64,
-                    lib_index_us as i64,
+                    lib.map_or(0, |l| l.diag_rows_written as i64),
+                    lib.map_or(0, |l| l.diag_rows_hit as i64),
+                    lib.map_or(0, |l| l.diag_index_us as i64),
                     capture_us as i64,
                     capture_count as i64,
-                    album_art_us as i64,
-                    album_text_us as i64,
+                    lib.map_or(0, |l| l.diag_art_us as i64),
+                    lib.map_or(0, |l| l.diag_text_us as i64),
+                    pan_start as i64, ok as i64, touch_pos.0 as i64, touch_pos.1 as i64,
+                    read_cap_hits, invalid_times, shell.input_visible() as i64,
+                    state[0], state[1], state[2], state[3], state[4], state[5], state[6],
+                    state[7], state[8], state[9], state[10],
+                    lib.is_some_and(|l| l.chrome_rebuilt) as i64,
+                    album[0] as i64, album[1] as i64, album[2] as i64,
+                    album[3] as i64, album[4] as i64,
+                    glyph_count as i64, glyph_jobs as i64, glyph_completed as i64, glyphs_pending as i64,
+                    still_readable, gesture_moves, shell.playback.pos as i64, shell.playback.rate as i64,
+                    lib.map_or(-1, |l| l.search_us), lib.map_or(-1, |l| l.search_order_hit as i64),
+                    lib.map_or(-1, |l| l.search_cache_bytes() as i64),
+                    shell.home_left() as i64, shell.back_dx() as i64,
                 ];
-                if ux_frames.len() < UX_FRAME_CAP {
+                input_last_age_us = None;
+                input_first_event_us = None;
+                invalid_times = 0;
+                pending_events = 0;
+                read_cap_hits = 0;
+                still_readable = 0;
+                // Preserve UP on the actual submission. Do not end long flings on a timer.
+                if gesture_phase == 3 || gesture_phase == 4 {
+                    gesture_phase = if shell.needs_frame(now) { 4 } else { 0 };
+                } else if gesture_phase == 5 { gesture_phase = 0; }
+                if ux_frames.len() < frame_cap {
                     ux_frames.push_back(rec);
                 } else {
                     // 固定内存环形：保留最近窗口，不能在长时间运行后让导出
@@ -2944,11 +3395,16 @@ fn main() {
                     shell.precompute_home(t);
                 }
             }
+            prev_prefetch_us = 0;
             if ok {
                 if let Some(route) = shell.take_prefetch() {
                     if let Some(t) = text.as_mut() {
                         let prefetch_now = t0.elapsed().as_millis() as u64;
+                        let start = uxprobe.then(Instant::now);
                         shell.prefetch(route, t, prefetch_now);
+                        if let Some(start) = start {
+                            prev_prefetch_us = start.elapsed().as_micros() as u64;
+                        }
                     }
                 }
             }
@@ -3010,6 +3466,25 @@ mod library_cache_tests {
     use super::{track_needs_cached_metadata, Track};
 
     #[test]
+    fn probe_schema_matches_fixed_record_and_preserves_original_prefix() {
+        let names: Vec<_> = super::UX_FRAME_HEADER.split(',').collect();
+        assert_eq!(names.len(), super::UxFrame::default().v.len());
+        assert_eq!(names[47], "album_text_us");
+        assert_eq!(names.iter().collect::<std::collections::HashSet<_>>().len(), names.len());
+    }
+
+    #[test]
+    fn both_clocks_agree_and_bad_timestamps_are_unknown() {
+        let real = || 1_700_000_000_000_000;
+        for stamp in [995_000, real()-5000] {
+            assert_eq!(super::map_event_time(stamp, 1_000_000, real), Some(995_000));
+        }
+        for stamp in [0, 1_000_001, real()+1, real()-2_000_000, u64::MAX] {
+            assert_eq!(super::map_event_time(stamp, 1_000_000, real), None);
+        }
+    }
+
+    #[test]
     fn cue_zero_times_keep_metadata_but_plain_path_stays_compact() {
         let path = "/music/孙燕姿.-.[RADIO](2015)[WAV].wav";
         let cue = Track::from_cue(path, "RADIO", "孙燕姿", 0, 0);
@@ -3020,5 +3495,37 @@ mod library_cache_tests {
 
         let timed = Track::from_cue(path, "", "", 0, 248_000);
         assert!(track_needs_cached_metadata(&timed));
+    }
+}
+
+#[cfg(all(test, not(target_arch = "mips")))]
+#[path = "offline_replay.rs"]
+mod offline_replay;
+
+#[cfg(test)]
+mod board_tests {
+    use super::*;
+    use shell::Jacks::*;
+    #[test]
+    fn sockets_and_remote_keys_are_fail_closed(){
+        assert_eq!(shell::Jacks::detect(None,Some(1)),Unknown);
+        assert_eq!(shell::Jacks::detect(Some(0),Some(0)),Empty);
+        assert_eq!(shell::Jacks::detect(Some(0),Some(1)),Balanced);
+        assert_eq!(shell::Jacks::detect(Some(1),Some(0)),Phones);
+        assert_eq!(shell::Jacks::detect(Some(2),Some(1)),Both);
+        for code in [114,115,163,164,165] {
+            assert!(remote_allowed(code,true,Phones));
+            assert!(remote_allowed(code,true,Both));
+            assert!(!remote_allowed(code,false,Phones));
+            for jack in [Unknown,Empty,Balanced]{assert!(!remote_allowed(code,true,jack))}
+        }
+        for code in [116,168,208,BTN_TOUCH]{assert!(!remote_allowed(code,true,Phones))}
+    }
+    #[test]
+    fn saved_backlight_overrides_boot_default_and_skips_blank(){
+        assert_eq!(boot_brightness(Some(26),Some(60),101),26);
+        assert_eq!(boot_brightness(None,Some(0),101),60);
+        assert_eq!(boot_brightness(None,Some(100),101),100);
+        assert_eq!(boot_brightness(Some(-10),Some(60),101),60);
     }
 }

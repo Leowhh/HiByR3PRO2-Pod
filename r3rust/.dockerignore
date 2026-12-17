@@ -3,3 +3,5 @@ hello/target/
 player/target/
 target/
 build.log
+
+out/

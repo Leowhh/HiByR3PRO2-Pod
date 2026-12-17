@@ -73,7 +73,7 @@ impl Theme {
 pub const STATUS_H: i32 = 44;
 pub const MARGIN: i32 = 28;
 pub const CONTENT_W: i32 = 424;
-pub const PILL_W: i32 = 140;
+pub const PILL_W: i32 = 105;
 pub const PILL_H: i32 = 5;
 
 // ---- icon primitives -----------------------------------------------------

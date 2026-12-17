@@ -86,6 +86,20 @@ impl TouchVelocity {
                 self.vy = 0;
             }
         }
+        // Require two consecutive opposite samples before discarding
+        // momentum. Position always follows raw coordinates, even for jitter.
+        let n = self.samples.len();
+        if n >= 2 {
+            let (t,ax,ay) = self.samples[n-2];
+            let (_,bx,by) = self.samples[n-1];
+            let reversed = |a:i32,b:i32,c:i32,v:i32| {
+                (c-b)*(b-a)>0 && (c-a).abs()>=8 && (c-a)*v<0
+            };
+            if reversed(ax,bx,x,self.vx) && (x-ax).abs()>(y-ay).abs()
+                || reversed(ay,by,y,self.vy) && (y-ay).abs()>=(x-ax).abs() {
+                self.reset(ax,ay,t);
+            }
+        }
         self.samples.push_back((now, x, y));
         while self.samples.len() > 16
             || self.samples.len() >= 2
@@ -157,6 +171,19 @@ pub struct ScrollState {
     anim: Option<Tween>,
 }
 
+// Quantize only once per input sample. Every display extent is < 1024,
+// so round-tripping a whole pixel through Q10 is exact, even on reversal.
+pub(crate) fn pixels(p: i32, extent: i32) -> i32 {
+    (p.clamp(0, 1024) * extent + 512) / 1024
+}
+pub(crate) fn follow(start: i32, delta: i32, extent: i32) -> i32 {
+    let px = (pixels(start, extent) + delta).clamp(0, extent);
+    (px * 1024 + extent / 2) / extent
+}
+pub(crate) fn finish(distance: i32, speed: i32, threshold: i32) -> bool {
+    distance > 0 && speed > -8 && (distance >= threshold || (distance >= 12 && speed >= 8))
+}
+
 impl ScrollState {
     pub fn new() -> ScrollState {
         ScrollState::default()
@@ -173,7 +200,7 @@ impl ScrollState {
     /// 拖动：超过 8px 才算滚动，越界用 1/3 位移做橡皮筋。
     pub fn mv(&mut self, scroll: &mut i32, y: i32, max: i32) -> bool {
         let dy = y - self.y0;
-        if dy.abs() > 8 {
+        if self.moved || dy.abs() > 8 {
             let mut s = self.scroll0 - dy;
             if s < 0 {
                 s /= 3;
@@ -253,56 +280,58 @@ pub const MODAL_MS: u64 = 320;
 pub const HUD_MS: u64 = 200;
 pub const TOGGLE_MS: u64 = 200;
 
-/// A small fixed-point damped spring. `value` uses the same 0..=1024 scale as
-/// the tweens above; `velocity` is value units per millisecond in 1/1024
-/// units. Integrating in <=8ms steps keeps it stable even when a software
-/// framebuffer frame arrives late.
+/// Position in Q10 progress units, velocity in Q10 units per second.
+/// Keep both fractional remainders so a slow release cannot stick near zero.
 #[derive(Clone, Copy, Debug)]
 pub struct Spring {
-    value: i32,
+    x: i64,
     target: i32,
-    velocity: i32,
+    v: i64,
     last: u64,
+    started: u64,
 }
 
 impl Spring {
-    pub fn new(value: i32, target: i32, velocity: i32, now: u64) -> Spring {
-        Spring {
-            value,
-            target,
-            velocity: velocity.clamp(-8192, 8192),
-            last: now,
+    pub fn new(value:i32, target:i32, velocity:i32, now:u64) -> Self {
+        let v = if value == target { 0 } else { velocity.clamp(-8192,8192) };
+        Self { x: value as i64 * 1024, target, v: v as i64 * 1000, last:now, started:now }
+    }
+    pub fn target(&self) -> i32 { self.target }
+    pub fn done(&self) -> bool { self.x == self.target as i64 * 1024 && self.v == 0 }
+    pub fn advance(&mut self, now:u64) -> i32 {
+        let end = self.target as i64 * 1024;
+        let mut left = now.saturating_sub(self.last);
+        self.last = self.last.max(now);
+        if now.saturating_sub(self.started) >= 480 {
+            self.x = end;
+            self.v = 0;
         }
-    }
-
-    pub fn target(&self) -> i32 {
-        self.target
-    }
-
-    pub fn advance(&mut self, now: u64) -> i32 {
-        let mut left = now.saturating_sub(self.last).min(160);
-        while left > 0 {
-            let dt = left.min(8) as i32;
-            // k = 0.00014, c = 0.018: about 2% overshoot with a soft settle.
-            let accel = ((self.target - self.value) * 140 - self.velocity * 18) / 1000;
-            self.velocity += accel * dt;
-            self.value += self.velocity * dt / 1024;
-            // Integer truncation can otherwise leave a tiny residual velocity
-            // pushing against an equally tiny error forever (for example -10
-            // position units at -28 velocity units). Snap only inside a
-            // sub-pixel visual deadzone.
-            if (self.target - self.value).abs() <= 16 && self.velocity.abs() <= 96 {
-                self.value = self.target;
-                self.velocity = 0;
+        while left > 0 && !self.done() {
+            let dt = left.min(3) as i64;
+            let accel = (end-self.x)*876 - self.v*48;
+            self.v += accel*dt/1000;
+            self.x += self.v*dt/1000;
+            if (end-self.x).abs() <= 512 && self.v.abs() <= 10240 {
+                self.x = end;
+                self.v = 0;
             }
             left -= dt as u64;
         }
-        self.last = now;
-        self.value
+        ((self.x+512).div_euclid(1024)) as i32
     }
+}
 
-    pub fn done(&self) -> bool {
-        (self.target - self.value).abs() <= 2 && self.velocity.abs() <= 24
+#[test]
+fn all_releases_settle_and_accept_the_next_tap() {
+    for start in (0..=1024).step_by(4) {
+        for end in [0,1024] {
+            for speed in [-8192,-2050,0,1845,8192] {
+                let mut s=Spring::new(start,end,speed,1);
+                for i in 1..=29 { s.advance(1+i*16+i/4); }
+                assert!(s.done(), "{start} {end} {speed} {s:?}");
+                assert_eq!(s.advance(500),end);
+            }
+        }
     }
 }
 

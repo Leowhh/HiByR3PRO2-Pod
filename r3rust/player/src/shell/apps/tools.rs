@@ -1,4 +1,4 @@
-//! 工具类小页面：连接（Wi-Fi/蓝牙开关）、电池、时钟、存储、关于。
+//! 工具类小页面：连接（Wi-Fi/蓝牙开关）、电池、存储、关于。
 //! 除“连接”上的两个开关外都是纯展示；返回键、状态栏与页面过渡由宿主负责。
 
 use crate::canvas::{blend565, mix, shade, Canvas};
@@ -252,7 +252,7 @@ pub(crate) fn battery_page(host: &Shell, c: &mut Canvas, font: &mut Text) {
         let s = format!("{}", p);
         font.draw_center(c, 0, W, cy + 26, &s, 96.0, t.text, 255);
         font.draw_center(c, 0, W, cy + 62, "电量", 24.0, t.text3, 255);
-        let state = if host.device.charging { "充电中" } else { "使用中" };
+        let state = if host.device.charging { "充电中" } else if host.device.plugged {"已接电源"} else { "使用中" };
         let col = if host.device.charging { t.ok } else { t.text2 };
         font.draw_center(c, 0, W, 488, state, 26.0, col, 255);
         let cr = Rect {
@@ -264,16 +264,16 @@ pub(crate) fn battery_page(host: &Shell, c: &mut Canvas, font: &mut Text) {
         card(c, t, cr);
         let mv = host.device.voltage_mv;
         let rows = [
-            ("电压", format!("{}.{:02} V", mv / 1000, (mv % 1000) / 10)),
+            ("电压", if mv>0 {format!("{}.{:02} V", mv / 1000, (mv % 1000) / 10)}else{"—".into()}),
             (
-                "温度",
-                format!("{}.{} °C", host.device.temp_c / 10, host.device.temp_c % 10),
+                "充电芯片",
+                if (-500..=1000).contains(&host.device.temp_c) {format!("{:.1} °C",host.device.temp_c as f32/10.)}else{"—".into()},
             ),
             (
                 "状态",
                 if host.device.charging {
                     "正在充电".into()
-                } else {
+                } else if host.device.plugged { "已接电源".into() } else {
                     "放电中".into()
                 },
             ),
@@ -286,49 +286,6 @@ pub(crate) fn battery_page(host: &Shell, c: &mut Canvas, font: &mut Text) {
                 c.rect(cr.x + 28, y + 16, cr.w - 56, 1, blend565(t.bg, t.rim, 12));
             }
         }
-    }
-}
-
-// ---- 时钟 ---------------------------------------------------------------
-
-pub struct ClockApp;
-
-impl ClockApp {
-    pub fn new() -> ClockApp {
-        ClockApp
-    }
-}
-
-impl App for ClockApp {
-    fn id(&self) -> Route {
-        Route::Clock
-    }
-
-    fn origin(&self) -> Rect {
-        Rect {
-            x: 272,
-            y: 358,
-            w: 112,
-            h: 112,
-        }
-    }
-
-    fn draw(&mut self, host: &mut Shell, c: &mut Canvas, font: &mut Text, _now: u64) {
-        let t: Theme = host.th;
-        page_header(c, font, t, "时钟", None);
-        font.draw_center(c, 0, W, 348, &host.device.time, 132.0, t.text, 255);
-        font.draw_center(c, 0, W, 392, &host.device.date_line, 26.0, t.text2, 240);
-        font.draw_center(
-            c,
-            0,
-            W,
-            430,
-            &format!("已运行 {}", host.device.uptime),
-            20.0,
-            t.text3,
-            235,
-        );
-        c.rrect(W / 2 - 32, 468, 64, 3, 2, blend565(t.bg, t.rim, 40));
     }
 }
 
@@ -454,9 +411,9 @@ pub(crate) fn about_page(host: &Shell, c: &mut Canvas, font: &mut Text) {
         c.rrect_outline(cr.x, cr.y, cr.w, cr.h, 36, t.rim, 10);
         let rows = [
             ("型号", "HiBy R3 PRO II".to_string()),
-            ("芯片", "Ingenic X1600 · MIPS32".to_string()),
-            ("系统", "r3player shell 2".to_string()),
-            ("构建", host.device.build.clone()),
+            ("CPU 型号", "君正 X1600E".to_string()),
+            ("系统版本", host.device.build.clone()),
+            ("DAC 芯片", "CS43198 × 2".to_string()),
             ("内核", "Linux 4.4.94".to_string()),
             ("内存", "56 MB".to_string()),
             ("序列号", host.device.serial.clone()),

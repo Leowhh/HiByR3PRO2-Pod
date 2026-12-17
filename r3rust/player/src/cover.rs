@@ -19,9 +19,8 @@ const MAX_PIC_BYTES: usize = 4 * 1024 * 1024;
 /// 解码后像素数据上限（RGB/RGBA 展开后）。超过就放弃封面，改用生成图占位。
 const MAX_DECODE_BYTES: usize = 4 * 1024 * 1024;
 
-/// 渐进式 JPEG 的 DCT 系数缓冲上限。这类图必须先把整幅图的全部系数读进内存
-/// 才能重建，缓冲大小只取决于原尺寸、与降采样目标无关（1280² 三分量约 9.4MB）。
-/// 估算超过上限就放弃这张封面，改用生成图占位。
+/// 渐进式 JPEG 仍按未压缩的全部 DCT 系数限制尺寸。大图按 MCU 行无损压缩，
+/// 但最坏情况每个系数均非零，此时按原布局保存（1280² 三分量约 9.4 MiB）。
 const MAX_COEFF_BYTES: usize = 10 * 1024 * 1024;
 
 /// 曲库缩略图线程和播放器封面线程都会调用 `load`，两份解码缓冲叠加曾把
@@ -181,12 +180,13 @@ fn decode_jpeg(data: &[u8], target: usize, dc_thumbnail: bool) -> Option<Img> {
 fn decode_jpeg_ex(data: &[u8], target: usize, dc_thumbnail: bool) -> Option<(Img, bool)> {
     let mut d = jpeg_decoder::Decoder::new(Cursor::new(data));
     d.set_dc_thumbnail(dc_thumbnail);
+    // A second 1280×1280 4:4:4 image must not displace the active Home
+    // layers. Keep exact coefficients in sparse rows between JPEG scans.
+    d.set_compact_progressive(true);
     d.read_info().ok()?;
     let i = d.info()?;
-    // 渐进式 JPEG 的系数缓冲在解码前就要按原尺寸整块分配（每分量
-    // ceil(w/8)×ceil(h/8)×64×2 字节），先用 `read_info` 拿到的编码方式
-    // 和尺寸估一下，超限就不进 `decode`。DC 模式的实际分配更小，但这里
-    // 保留原上限，避免异常大图在元数据/输出阶段消耗过多内存。
+    // 稀疏行与 DC 小图均不放宽原有边界。按每分量 ceil(w/8)×ceil(h/8)×64×2
+    // 字节估算，超限就不进 decode，避免异常图片挤占播放和界面使用的内存。
     if i.coding_process == jpeg_decoder::CodingProcess::DctProgressive {
         let comps = match i.pixel_format {
             jpeg_decoder::PixelFormat::L8 | jpeg_decoder::PixelFormat::L16 => 1,
@@ -382,6 +382,11 @@ pub fn load(path: &str, size: usize) -> Option<Cover> {
     let started = std::time::Instant::now();
     let data = if path.to_ascii_lowercase().ends_with(".flac") {
         flac_picture(path)?
+    } else if path.to_ascii_lowercase().ends_with(".ape"){
+        let tags=ape_decoder::read_tag(&mut File::open(path).ok()?).ok()??;
+        let art=&tags.field("Cover Art (Front)")?.value;
+        let start=art.iter().position(|&b|b==0)?+1;
+        art.get(start..)?.to_vec()
     } else {
         id3_picture(path)?
     };
@@ -602,4 +607,38 @@ mod tests {
         assert!(compared > 0, "没有任何可比较的成功解码");
     }
 
+}
+
+/// Decode a local screensaver photograph on a worker. Share the album
+/// decoder's memory guard and aspect-fill the portrait display, never stretch.
+pub(crate) fn screen_photo(path: &std::path::Path) -> Option<Vec<u16>> {
+    let _guard = DECODE_LOCK.lock().ok()?;
+    let file = File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_PIC_BYTES as u64 {return None}
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(MAX_PIC_BYTES as u64 + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() > MAX_PIC_BYTES {return None}
+    let img = decode(&bytes,480)?;
+    drop(bytes);
+    let (w,h) = match &img {
+        Img::Rgb{w,h,..} | Img::Rgba{w,h,..} | Img::Gray{w,h,..} => (*w,*h),
+    };
+    if w==0 || h==0 {return None}
+    let cw = w.min((h*2/3).max(1));
+    let ch = h.min((w*3/2).max(1));
+    let left=(w-cw)/2;
+    let top=(h-ch)/2;
+    let mut pixels=Vec::with_capacity(480*720);
+    for y in 0..720 {
+        let y0=top+y*ch/720;
+        let y1=(top+(y+1)*ch/720).max(y0+1);
+        for x in 0..480{
+            let x0=left+x*cw/480;
+            let x1=(left+(x+1)*cw/480).max(x0+1);
+            let (r,g,b)=avg(&img,x0,y0,x1,y1);
+            pixels.push(pack565(r,g,b));
+        }
+    }
+    Some(pixels)
 }

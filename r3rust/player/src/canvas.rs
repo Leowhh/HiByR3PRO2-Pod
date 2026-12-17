@@ -76,6 +76,66 @@ pub fn isqrt(n: u32) -> u32 {
     res
 }
 
+fn arc_spans_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("R3_UX_ARCS").is_none_or(|v| v != "0"))
+}
+
+pub(crate) fn gradient_bands() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("R3_UX_BANDS").is_none_or(|v| v != "0"))
+}
+
+fn fill_band(row: &mut [u16], pattern: [u16; 4]) {
+    let [a, b, c, d] = pattern;
+    let strip = [a, b, c, d, a, b, c, d];
+    let (blocks, tail) = row.as_chunks_mut::<8>();
+    for block in blocks { *block = strip; }
+    tail.copy_from_slice(&strip[..tail.len()]);
+}
+
+#[inline]
+fn shade_word(packed: u32, k: u32) -> u32 {
+    // At most six channel bits plus eight fractional bits fit in each
+    // 16-bit lane. k is 255 minus the clamped alpha.
+    let channel = |shift: u32, mask: u32| {
+        ((((packed >> shift) & mask) * (k + 1) >> 8) & mask) << shift
+    };
+    channel(11, 0x001f001f) | channel(5, 0x003f003f) | channel(0, 0x001f001f)
+}
+
+fn shade_pairs(row: &mut [u16], k: u32) {
+    let (pairs, rest) = row.as_chunks_mut::<2>();
+    for pair in pairs {
+        let packed = u32::from(pair[0]) | (u32::from(pair[1]) << 16);
+        let color = shade_word(packed, k);
+        *pair = [color as u16, (color >> 16) as u16];
+    }
+    if let Some(pixel) = rest.first_mut() { *pixel = shade(*pixel, k); }
+}
+
+pub(crate) fn shade_blocks(row: &mut [u16], k: u32) {
+    // SAFETY: both types accept all bit patterns. align_to_mut splits this
+    // exclusive borrow into disjoint slices and aligns every u32. Identical
+    // operations on both pixels make their native order immaterial.
+    let (prefix, words, suffix) = unsafe { row.align_to_mut::<u32>() };
+    for px in prefix { *px = shade(*px, k); }
+    for px in suffix { *px = shade(*px, k); }
+    let (blocks, tail) = words.as_chunks_mut::<8>();
+    for block in blocks {
+        // Compare all 16 pixels before reusing a four-pixel pattern.
+        let [a, b, c, d, e, f, g, h] = *block;
+        if (a ^ c) | (b ^ d) | (a ^ e) | (b ^ f) | (a ^ g) | (b ^ h) == 0 {
+            let x = shade_word(a, k);
+            let y = shade_word(b, k);
+            *block = [x, y, x, y, x, y, x, y];
+        } else {
+            for word in block { *word = shade_word(*word, k); }
+        }
+    }
+    for word in tail { *word = shade_word(*word, k); }
+}
+
 pub struct Canvas<'a> {
     pub buf: &'a mut [u16],
     pub stride: usize,
@@ -93,6 +153,13 @@ impl<'a> Canvas<'a> {
             h,
             clip: (0, 0, w, h),
         }
+    }
+
+    #[inline]
+    pub(crate) fn contiguous_full(&mut self, w: usize, h: usize) -> Option<&mut [u16]> {
+        if self.stride != w || self.w != w as i32 || self.h != h as i32 ||
+            self.clip != (0, 0, self.w, self.h) { return None; }
+        self.buf.get_mut(..w.checked_mul(h)?)
     }
 
     #[inline]
@@ -203,6 +270,27 @@ impl<'a> Canvas<'a> {
 
     /// Copy a full-canvas image (used for the cached home background and
     /// generated artwork) into the canvas, honouring the clip rectangle.
+    /// Same-size backdrop with an opaque rectangle covered by the next layer.
+    pub fn blit_around(&mut self, src: &[u16], x:i32, y:i32, w:i32, h:i32) {
+        if w <= 0 || h <= 0 || self.clip != (0,0,self.w,self.h) {
+            self.blit(src,self.w as usize);
+            return;
+        }
+        let left = x.clamp(0,self.w) as usize;
+        let right = (x+w).clamp(0,self.w) as usize;
+        let width = self.w as usize;
+        for row in 0..self.h {
+            let src = &src[row as usize * width..][..width];
+            let dst = &mut self.buf[row as usize * self.stride..][..width];
+            if row < y || row >= y+h {
+                dst.copy_from_slice(src);
+            } else {
+                dst[..left].copy_from_slice(&src[..left]);
+                dst[right..].copy_from_slice(&src[right..]);
+            }
+        }
+    }
+
     pub fn blit(&mut self, src: &[u16], src_stride: usize) {
         let x0 = self.clip.0 as usize;
         let x1 = self.clip.2 as usize;
@@ -236,6 +324,12 @@ impl<'a> Canvas<'a> {
         let x1 = (dx + w).min(self.clip.2);
         let y1 = (dy + h).min(self.clip.3);
         if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        if a>=255 && dx==0 && x0==0 && x1 as usize==src_stride && self.stride==src_stride {
+            let start=(y0-dy) as usize*src_stride;
+            let end=start+(y1-y0) as usize*src_stride;
+            self.buf[y0 as usize*src_stride..y1 as usize*src_stride].copy_from_slice(&src[start..end]);
             return;
         }
         for y in y0..y1 {
@@ -325,6 +419,82 @@ impl<'a> Canvas<'a> {
                     row[xx as usize] = sp;
                 } else {
                     row[xx as usize] = blend565(row[xx as usize], sp, a);
+                }
+            }
+        }
+    }
+
+    /// Opaque 1:1 album covers only. The small mask uses exactly the same
+    /// integer coverage as blit_scaled_rrect, including the 127/254 edges.
+    pub fn blit_album(&mut self, src: &[u16], size: i32, dx: i32, dy: i32) {
+        static CORNER: std::sync::OnceLock<[[u8; 18]; 18]> = std::sync::OnceLock::new();
+        self.blit_rounded_square(src, size, dx, dy, &CORNER);
+    }
+
+    /// One scaled copy belongs to the current artwork. A new cover, even
+    /// for the same path, replaces the Art and therefore the copy as well.
+    pub fn blit_player_cover(&mut self, src: &[u16], scaled: &std::sync::OnceLock<Vec<u16>>,
+                             side: usize, size: i32, dx: i32, dy: i32) {
+        static CORNER: std::sync::OnceLock<[[u8; 16]; 16]> = std::sync::OnceLock::new();
+        if side == 0 || src.len() < side.saturating_mul(side) || size <= 0 { return; }
+        if dy >= self.clip.3 || dx >= self.clip.2 || dy+size <= self.clip.1 || dx+size <= self.clip.0 {
+            return;
+        }
+        if self.clip.0 > dx || size < 72 {
+            // The reference restarts its 16.16 accumulator at the left
+            // clip edge. Restarting mid-row can change the rounded sample.
+            self.blit_scaled_rrect(src, side, side, dx, dy, size, size, 16, 255);
+            return;
+        }
+        let pixels = scaled.get_or_init(|| {
+            let n = size as usize;
+            let step = ((side as u64) << 16) / n as u64;
+            let mut out = vec![0u16; n*n];
+            for (y, row) in out.chunks_exact_mut(n).enumerate() {
+                let sy = y * side / n;
+                let input = &src[sy*side..][..side];
+                for (x, pixel) in row.iter_mut().enumerate() {
+                    *pixel = input[(x as u64 * step >> 16) as usize];
+                }
+            }
+            out
+        });
+        self.blit_rounded_square(pixels, size, dx, dy, &CORNER);
+    }
+
+    fn blit_rounded_square<const N: usize>(&mut self, src: &[u16], size: i32, dx: i32, dy: i32,
+                                            corner: &std::sync::OnceLock<[[u8; N]; N]>) {
+        let r = N as i32;
+        if size < 2 * r || src.len() < size as usize * size as usize { return; }
+        let mask = corner.get_or_init(|| std::array::from_fn(|y| std::array::from_fn(|x| {
+            let lx = 2 * (r - x as i32) - 1;
+            let ly = 2 * (r - y as i32) - 1;
+            let d = isqrt((lx * lx + ly * ly) as u32) as i32;
+            ((2 * r + 1 - d) * 127).clamp(0, 255) as u8
+        })));
+        let x0 = dx.max(self.clip.0);
+        let x1 = (dx + size).min(self.clip.2);
+        if x1 <= x0 { return; }
+        for y in dy.max(self.clip.1)..(dy + size).min(self.clip.3) {
+            let sy = y - dy;
+            let src_row = &src[(sy * size) as usize..];
+            let row = &mut self.buf[y as usize * self.stride..];
+            let edge = sy.min(size - 1 - sy);
+            let inset = if edge < r { r } else { 0 };
+            let left = (dx + inset).clamp(x0, x1);
+            let right = (dx + size - inset).clamp(x0, x1);
+            row[left as usize..right as usize]
+                .copy_from_slice(&src_row[(left - dx) as usize..(right - dx) as usize]);
+            if inset == 0 { continue; }
+            for x in (x0..left).chain(right..x1) {
+                let sx = x - dx;
+                let a = mask[edge as usize][sx.min(size - 1 - sx) as usize];
+                let dst = &mut row[x as usize];
+                let pixel = src_row[sx as usize];
+                match a {
+                    0 => {}
+                    255 => *dst = pixel,
+                    _ => *dst = blend565(*dst, pixel, a as u32),
                 }
             }
         }
@@ -575,6 +745,15 @@ impl<'a> Canvas<'a> {
         if r <= 0 {
             return;
         }
+        if arc_spans_enabled() {
+            // The original uses 2*(x-cx)-1, i.e. centre (cx+.5, cy+.5).
+            self.round_spans(cx-r+1, cy-r+1, 2*r, 2*r, r, c);
+            return;
+        }
+        self.circle_aa_scalar(cx, cy, r, c);
+    }
+
+    fn circle_aa_scalar(&mut self, cx: i32, cy: i32, r: i32, c: u16) {
         let x0 = (cx - r).max(self.clip.0);
         let x1 = (cx + r + 1).min(self.clip.2);
         let y0 = (cy - r).max(self.clip.1);
@@ -664,6 +843,10 @@ impl<'a> Canvas<'a> {
     /// Vertical gradient between two colours with a 4x4 ordered dither so the
     /// 16-bit screen does not band on large surfaces.
     pub fn gradient_v(&mut self, x: i32, y: i32, w: i32, h: i32, top: u16, bottom: u16) {
+        self.gradient_rows(x, y, w, h, top, bottom, gradient_bands());
+    }
+
+    fn gradient_rows(&mut self, x: i32, y: i32, w: i32, h: i32, top: u16, bottom: u16, bands: bool) {
         if w <= 0 || h <= 0 {
             return;
         }
@@ -677,6 +860,18 @@ impl<'a> Canvas<'a> {
         }
         for yy in y0..y1 {
             let t = ((yy - y) * 255 / h.max(1)) as i32;
+            let dither_row = &BAYER[(yy & 3) as usize];
+            let base = (x0 & 3) as usize;
+            let row = &mut self.buf[yy as usize * self.stride + x0 as usize..][..(x1 - x0) as usize];
+            if bands {
+                // Only four of the sixteen dither levels occur on this
+                // scanline. Keep their phase in absolute screen coordinates.
+                fill_band(row, std::array::from_fn(|i| {
+                    let k = dither_row[(base+i) & 3];
+                    mix(top, bottom, (t+k-8).clamp(0,255) as u32)
+                }));
+                continue;
+            }
             // One colour per Bayer level per row: 16 mixes instead of one per
             // pixel (a full-screen gradient used to dominate the frame time).
             let mut lut = [0u16; 16];
@@ -684,9 +879,6 @@ impl<'a> Canvas<'a> {
                 let tt = (t + k as i32 - 8).clamp(0, 255) as u32;
                 *v = mix(top, bottom, tt);
             }
-            let row = &mut self.buf[yy as usize * self.stride + x0 as usize..][..(x1 - x0) as usize];
-            let dither_row = &BAYER[(yy & 3) as usize];
-            let base = (x0 & 3) as usize;
             for (i, px) in row.iter_mut().enumerate() {
                 let d = dither_row[(base + i) & 3] as usize;
                 *px = lut[d];
@@ -704,6 +896,55 @@ impl<'a> Canvas<'a> {
             self.rect(x, y, w, h, c);
             return;
         }
+        if arc_spans_enabled() {
+            self.round_spans(x, y, w, h, r, c);
+            return;
+        }
+        self.rrect_scalar(x, y, w, h, r, c);
+    }
+
+    // floor(sqrt(d²)) < k iff d² < k². The original coverage function
+    // has only four levels (255, 254, 127, 0). Track their three decreasing
+    // boundaries once per pair of rows, then mirror about each corner.
+    // This keeps the original integer AA including the 254 band.
+    fn round_spans(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, c: u16) {
+        if x >= self.clip.2 || y >= self.clip.3 || x+w <= self.clip.0 || y+h <= self.clip.1 {
+            return;
+        }
+        self.rect(x, y+r, w, h-2*r, c);
+        let left = x+r;
+        let right = x+w-1-r;
+        let limits = [2*r-1, 2*r, 2*r+1].map(|k| k*k);
+        let mut width = [r; 3];
+        for dy in 1..=r {
+            let ny = 2*dy-1;
+            for (edge, limit) in width.iter_mut().zip(limits) {
+                while *edge > 0 {
+                    let nx = 2 * *edge - 1;
+                    if nx*nx + ny*ny < limit { break; }
+                    *edge -= 1;
+                }
+            }
+            let [full, soft, outer] = width;
+            for py in [y+r-dy, y+h-1-r+dy] {
+                if py < self.clip.1 || py >= self.clip.3 { continue; }
+                let start = (left-full).max(self.clip.0);
+                let end = (right+full+1).min(self.clip.2);
+                if start < end {
+                    let offset = py as usize * self.stride;
+                    self.buf[offset+start as usize..offset+end as usize].fill(c);
+                }
+                for (lo, hi, a) in [(full, soft, 254), (soft, outer, 127)] {
+                    for dx in lo+1..=hi {
+                        self.blend(left-dx, py, c, a);
+                        self.blend(right+dx, py, c, a);
+                    }
+                }
+            }
+        }
+    }
+
+    fn rrect_scalar(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, c: u16) {
         self.rect(x + r, y, w - 2 * r, h, c);
         self.rect(x, y + r, r, h - 2 * r, c);
         self.rect(x + w - r, y + r, r, h - 2 * r, c);
@@ -804,6 +1045,27 @@ impl<'a> Canvas<'a> {
             if x0 < x1 {
                 let row = &mut self.buf[y as usize * self.stride..];
                 row[x0 as usize..x1 as usize].fill(c);
+            }
+        }
+    }
+
+    // Exact scanline equivalent of ring(). For d=floor(sqrt(d2)), the
+    // inner+1 branch already saturates at 255 because d2-inner² >= 2*inner+1.
+    // The outermost boundary is included only when that branch wins.
+    pub(crate) fn ring_spans(&mut self, cx: i32, cy: i32, r: i32, thick: i32, c: u16) {
+        if r <= 0 || thick <= 0 { return; }
+        let lo = (r-thick).max(0) + 1;
+        let hi2 = r*r - i32::from(lo != r);
+        for y in (cy-r).max(self.clip.1)..(cy+r+1).min(self.clip.3) {
+            let dy2 = (y-cy)*(y-cy);
+            if dy2 > hi2 { continue; }
+            let outer = isqrt((hi2-dy2) as u32) as i32;
+            if dy2 >= lo*lo {
+                self.rect(cx-outer, y, 2*outer+1, 1, c);
+            } else {
+                let skip = isqrt((lo*lo-1-dy2) as u32) as i32;
+                self.rect(cx-outer, y, outer-skip, 1, c);
+                self.rect(cx+skip+1, y, outer-skip, 1, c);
             }
         }
     }
@@ -976,11 +1238,159 @@ impl<'a> Canvas<'a> {
             return;
         }
         let k = 255 - a.min(255);
+        static PAIRS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let paired = *PAIRS.get_or_init(|| std::env::var_os("R3_UX_DIM_PAIRS").is_none_or(|v| v != "0"));
+        static WORDS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let words = paired && *WORDS.get_or_init(|| std::env::var_os("R3_UX_WORDS").is_none_or(|v| v != "0"));
         for yy in y0..y1 {
             let row = &mut self.buf[yy as usize * self.stride + x0 as usize..][..(x1 - x0) as usize];
-            for px in row.iter_mut() {
-                *px = shade(*px, k);
+            if words {
+                shade_blocks(row, k);
+            } else if paired {
+                shade_pairs(row, k);
+            } else {
+                for px in row.iter_mut() { *px = shade(*px, k); }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn block_shading_preserves_odd_clips_dither_and_single_pixel_differences() {
+    for k in 0..=255 {
+        for offset in 0..2 {
+            for len in 0..=63 {
+                let mut input: [u16; 66] = std::array::from_fn(|i| {
+                    [0x8112, 0xaced, 0xfe38, 0xb870][i & 3]
+                });
+                if len > 24 { input[offset + len / 2] ^= 1; }
+                let mut reference = input;
+                for px in &mut reference[offset..offset+len] { *px = shade(*px, k); }
+                shade_blocks(&mut input[offset..offset+len], k);
+                assert_eq!(input, reference);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn paired_shading_preserves_both_rgb565_lanes_and_odd_tail() {
+    let mut row = vec![0u16; 513];
+    for k in 0..=255 {
+        for hi in 0..=255u16 {
+            for i in 0..=255usize {
+                let pixel = (hi << 8) | i as u16;
+                row[2*i] = pixel;
+                row[2*i+1] = !pixel;
+            }
+            row[512] = 0xffe0;
+            shade_pairs(&mut row, k);
+            for i in 0..=255usize {
+                let pixel = (hi << 8) | i as u16;
+                assert_eq!(row[2*i], shade(pixel, k));
+                assert_eq!(row[2*i+1], shade(!pixel, k));
+            }
+            assert_eq!(row[512], shade(0xffe0, k));
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn bayer_bands_preserve_stride_and_screen_phase() {
+    for x in -4..=5 {
+        for y in -3..=4 {
+            for w in [0, 1, 3, 7, 8, 9, 115, 477, 480] {
+                let render = |bands| {
+                    let mut buf = vec![0xabc0; 483 * 47];
+                    let mut cv = Canvas::new(&mut buf, 483, 480, 47);
+                    cv.set_clip(1, 2, 478, 43);
+                    cv.gradient_rows(x, y, w, 48, 0xfa42, 0x04d9, bands);
+                    buf
+                };
+                assert!(render(false) == render(true), "x={x}, y={y}, w={w}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn arc_spans_match_integer_aa_even_at_clipped_edges() {
+    // Include odd dimensions, fully rounded ends, stride padding and every
+    // band of the largest placeholder circle. Compare both blend directions.
+    for r in (1..=34).chain([47, 64, 80, 120, 152]) {
+        let stride = (2*r+17) as usize;
+        let len = stride * (2*r+13) as usize;
+        let original: Vec<u16> = (0..len).map(|n| (n as u16).wrapping_mul(2971)).collect();
+        for (x, y, dw, dh, clip) in [
+            (2, 2, 0, 0, false), (-3, -7, 7, 3, true), (5, 4, 0, 5, true), (7, 8, 6, 0, false),
+        ] {
+            for circle in [false, true] {
+                let render = |spans| {
+                    let mut buf = original.clone();
+                    let mut cv = Canvas::new(&mut buf, stride, 2*r+9, 2*r+13);
+                    if clip { cv.set_clip(2, 3, r+7, 2*r-1); }
+                    let c = if clip { 0x00ff } else { 0xff00 };
+                    let (w, h) = if circle { (2*r, 2*r) } else { (2*r+dw, 2*r+dh) };
+                    if spans { cv.round_spans(x, y, w, h, r, c); }
+                    else if circle { cv.circle_aa_scalar(x+r-1, y+r-1, r, c); }
+                    else { cv.rrect_scalar(x, y, w, h, r, c); }
+                    buf
+                };
+                let (a, b) = (render(false), render(true));
+                if let Some(i) = a.iter().zip(&b).position(|(a, b)| a != b) {
+                    panic!("r={r} origin=({x},{y}) circle={circle} at {i}: {} vs {}", a[i], b[i]);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn scaled_player_art_matches_fractional_source_step_and_clipped_origin() {
+    let src: Vec<_> = (0..336*336).map(|i| (i*149+37) as u16).collect();
+    let scaled = std::sync::OnceLock::new();
+    for (x, y, clip) in [(90,90,0), (90,540,0), (90,715,0), (90,-201,0),
+                         (90,170,112), (90,230,95), (222,-8,0), (-11,0,0)] {
+        let mut a = vec![0x9823; 487*720];
+        let mut b = a.clone();
+        let mut av = Canvas::new(&mut a,487,480,720);
+        let mut bv = Canvas::new(&mut b,487,480,720);
+        av.set_clip(clip, 2, 464, 717);
+        bv.set_clip(clip, 2, 464, 717);
+        av.blit_scaled_rrect(&src,336,336,x,y,300,300,16,255);
+        bv.blit_player_cover(&src,&scaled,336,300,x,y);
+        assert!(a == b, "x={x} y={y} clip={clip}");
+        assert_eq!(scaled.get().unwrap().len(), 90_000);
+    }
+    let empty = std::sync::OnceLock::new();
+    let mut a = vec![0x3265; 480*720];
+    let mut cv = Canvas::new(&mut a,480,480,720);
+    cv.blit_player_cover(&src[1..],&empty,336,300,90,84);
+    cv.blit_player_cover(&src,&empty,336,300,90,800);
+    assert!(empty.get().is_none());
+    assert!(a.iter().all(|v| *v == 0x3265));
+}
+
+#[cfg(test)]
+#[test]
+fn exact_ring_spans_include_one_pixel_boundary() {
+    for radius in (1..=17).chain([31, 62, 112]) {
+        let w = 2*radius+7;
+        for thick in [1, 2, 3, radius/2, radius+2] {
+            let mut old = vec![0x5769; (w*w) as usize];
+            let mut new = old.clone();
+            let mut a = Canvas::new(&mut old, w as usize, w, w);
+            let mut b = Canvas::new(&mut new, w as usize, w, w);
+            a.set_clip(4, 6, w-4, w-7);
+            b.set_clip(4, 6, w-4, w-7);
+            a.ring(radius+3,radius+2,radius,thick,0x64ef);
+            b.ring_spans(radius+3,radius+2,radius,thick,0x64ef);
+            assert!(old == new, "r={radius} thick={thick}");
         }
     }
 }

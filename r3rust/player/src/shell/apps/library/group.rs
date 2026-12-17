@@ -8,7 +8,7 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::shell::{folder_name, Track};
+use crate::shell::Track;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Tab {
@@ -74,6 +74,7 @@ pub(super) struct Group {
     pub name: String,
     pub extra: Vec<String>,
     pub count: u32,
+    pub branch:bool,
     /// 组内第一首曲目的路径：专辑网格用它读取内嵌封面。
     pub sample: String,
     /// 分组名的拼音索引；首次拼音查询时生成，避免扫描期为一千多个
@@ -100,20 +101,19 @@ impl GroupPy {
 }
 
 pub(super) fn dir_of(path: &str) -> String {
+    parent_dir(path).to_owned()
+}
+
+pub(super) fn parent_dir(path: &str) -> &str {
     Path::new(path)
         .parent()
         .and_then(|p| p.to_str())
         .unwrap_or("")
-        .to_string()
 }
 
-pub(super) fn album_of(path: &str) -> String {
-    let n = folder_name(path);
-    if n.is_empty() {
-        "未知专辑".to_string()
-    } else {
-        n
-    }
+pub(super) fn album_of(t:&Track)->String {t.album_label().into()}
+pub(super) fn album_order(ids:&mut [usize],tracks:&[Track]){
+    ids.sort_by_cached_key(|&i|{let t=&tracks[i];(t.disc.max(1),if t.number==0{u16::MAX}else{t.number},sort_key_of(&t.title))});
 }
 
 pub(super) fn artist_of(tr: &Track) -> &str {
@@ -122,6 +122,34 @@ pub(super) fn artist_of(tr: &Track) -> &str {
     } else {
         tr.artist.as_str()
     }
+}
+
+// Reuse the word worker's unsorted album names. Only one bounded batch
+// can be published, and it becomes the active album list by move.
+pub(super) const PREPARED_ALBUM_LIMIT: usize = 512;
+pub(super) const PREPARED_TRACK_LIMIT: usize = 16_384;
+pub(super) const PREPARED_BYTE_LIMIT: usize = 384 * 1024;
+
+pub(super) fn prepare_albums(tracks: &[Track], names: &[String], expected: usize) -> Option<Vec<Group>> {
+    if expected == 0 || expected > PREPARED_ALBUM_LIMIT || tracks.len() > PREPARED_TRACK_LIMIT
+        || tracks.len() != names.len() { return None; }
+    let mut groups = Vec::with_capacity(expected);
+    let mut index = GroupIndex::default();
+    let mut sizes = vec![0; expected];
+    let mut bytes = groups.capacity() * std::mem::size_of::<Group>();
+    for (tr, name) in tracks.iter().zip(names) {
+        if tr.path.len() > 4096 || tr.artist.len() > 4096 || name.len() > 4096 { return None; }
+        let i = add_group_indexed(&mut groups, &mut index, &tr.album_id(), name, tr.owner(), &tr.path);
+        if i >= expected { return None; }
+        let g = &groups[i];
+        let size = g.key.capacity() + g.name.capacity() + g.sample.capacity()
+            + g.extra.capacity() * std::mem::size_of::<String>()
+            + g.extra.iter().map(String::capacity).sum::<usize>();
+        bytes = bytes - sizes[i] + size;
+        if bytes > PREPARED_BYTE_LIMIT { return None; }
+        sizes[i] = size;
+    }
+    (groups.len() == expected).then_some(groups)
 }
 
 #[derive(Default)]
@@ -147,7 +175,7 @@ pub(super) fn add_group_indexed(
     name: &str,
     extra: &str,
     sample: &str,
-) {
+) -> usize {
     let hash = group_hash(key);
     let mut found = None;
     if let Some(bucket) = index.buckets.get(&hash) {
@@ -167,7 +195,7 @@ pub(super) fn add_group_indexed(
         if !extra.is_empty() && g.extra.len() < 6 && !g.extra.iter().any(|e| e == extra) {
             g.extra.push(extra.to_string());
         }
-        return;
+        return pos;
     }
     let mut e = Vec::new();
     if !extra.is_empty() {
@@ -180,9 +208,11 @@ pub(super) fn add_group_indexed(
         extra: e,
         count: 1,
         sample: sample.to_string(),
+        branch:false,
         py: None,
     });
     index.buckets.entry(hash).or_default().push(pos);
+    pos
 }
 
 /// 查询级小写匹配器：查询只规范化一次，各字段惰性比较，避免每首歌
@@ -301,7 +331,7 @@ pub(super) fn track_hit(tr: &Track, q: &TextQuery) -> bool {
     q.contains(&tr.title)
         || q.contains(&tr.artist)
         || q.contains(&tr.ext)
-        || album_hit(&tr.path, q)
+        || q.contains(tr.album_label()) || album_hit(&tr.path, q)
 }
 
 /// 一次字母查询共享的拼音匹配器。查询只能是纯小写 ASCII 字母，因此
@@ -401,12 +431,12 @@ impl PinyinQuery {
         if self.q.is_empty() {
             return false;
         }
-        let album = self.album_text(&tr.path);
+        let album = tr.album_label();
         self.initials_prefix(&tr.artist)
             || self.initials_prefix(album)
             || self.full_contains(&tr.title)
             || self.full_contains(&tr.artist)
-            || self.full_contains(album)
+            || self.full_contains(album) || self.initials_prefix(self.album_text(&tr.path)) || self.full_contains(self.album_text(&tr.path))
     }
 }
 
@@ -464,6 +494,14 @@ pub(super) fn pinyin_hit(s: &str, q: &str) -> bool {
     masks_prefix(&masks, q) || full_pinyin(s).contains(q)
 }
 
+// A digit prefix is also a sequence of initials. Skip Latin prefixes
+// in Chinese names such as G.E.M. 邓紫棋, but keep literal number search.
+fn nine_hit(s:&str,q:&str)->bool{
+    if q.len()<2||!q.bytes().all(|b|(b'2'..=b'9').contains(&b)){return false}
+    let mut letters=s.chars().filter_map(crate::shell::input::pinyin_initial_mask);
+    let bits=[7,7<<3,7<<6,7<<9,7<<12,15<<15,7<<19,15<<22];
+    q.bytes().all(|b|letters.next().is_some_and(|m|m&bits[(b-b'2')as usize]!=0))
+}
 pub(super) fn group_hit_cached(g: &mut Group, q: &str) -> bool {
     if q.is_empty() {
         return true;
@@ -472,7 +510,7 @@ pub(super) fn group_hit_cached(g: &mut Group, q: &str) -> bool {
         return true;
     }
     if !is_pinyin_query(q) {
-        return false;
+        return nine_hit(&g.name,q)||g.extra.iter().any(|v|nine_hit(v,q));
     }
     if g.py.is_none() {
         g.py = Some(GroupPy::new(&g.name));
@@ -490,6 +528,7 @@ pub(super) fn pick_mut(groups: &mut [Group], q: &str) -> Vec<usize> {
 }
 
 pub(super) fn scope_hit(sc: &Scope, tr: &Track) -> bool {
+    if sc.tab==Tab::Albums{return tr.in_album(&sc.key)}
     if sc.tab == Tab::Artists {
         artist_of(tr) == sc.key
     } else {
@@ -533,7 +572,142 @@ impl ViewCancel {
     }
 }
 
-/// 取消时返回已经完成的扫描前缀，由调用方丢弃，绝不发布半成品列表。
+fn letter_bit(b: u8) -> u32 {
+    if b.is_ascii_lowercase() { 1 << (b - b'a') } else { 0 }
+}
+
+// A negative Bloom test can discard a track, a positive test must still
+// pass the original matchers. Pairs cover literal substrings, default full
+// pinyin (skips punctuation) and all adjacent polyphonic initial choices.
+#[derive(Default)]
+struct LetterPairs([u32; 8]);
+
+impl LetterPairs {
+    #[inline]
+    fn bits(a: u32, b: u32) -> [(usize, u32); 2] {
+        let id = a * 26 + b;
+        [id, (id * 40503) >> 8].map(|hash| (((hash >> 5) & 7) as usize, 1 << (hash & 31)))
+    }
+
+    fn feed(&mut self, last: &mut u32, mask: u32) {
+        let mut left = *last;
+        *last = mask;
+        while left != 0 {
+            let a = left.trailing_zeros();
+            left &= left - 1;
+            let mut right = mask;
+            while right != 0 {
+                let b = right.trailing_zeros();
+                right &= right - 1;
+                for (slot, bit) in Self::bits(a, b) { self.0[slot] |= bit; }
+            }
+        }
+    }
+
+    fn possible(&self, query: &[u8]) -> bool {
+        // A miss at either end suffices. Bound per-track work for long text.
+        [0, query.len()-2].into_iter().all(|i| {
+            let a = u32::from(query[i] - b'a');
+            let b = u32::from(query[i+1] - b'a');
+            Self::bits(a,b).into_iter().all(|(slot, bit)| self.0[slot] & bit != 0)
+        })
+    }
+}
+
+fn letter_mask(tr: &Track, mut pairs: Option<&mut LetterPairs>) -> u32 {
+    let raw = album_parent(&tr.path);
+    let album = if raw.is_empty() { "未知专辑" } else { raw };
+    let mut mask = 0;
+    for text in [&tr.title[..], &tr.artist, &tr.ext, album,tr.album_label()] {
+        let (mut literal, mut full, mut initials) = (0, 0, 0);
+        for c in text.chars() {
+            for lower in c.to_lowercase() {
+                let bit = if lower.is_ascii() { letter_bit(lower as u8) } else { 0 };
+                mask |= bit;
+                if let Some(p) = pairs.as_mut() { p.feed(&mut literal, bit); }
+            }
+            if c.is_ascii_alphanumeric() {
+                if let Some(p) = pairs.as_mut() {
+                    p.feed(&mut full, letter_bit(c.to_ascii_lowercase() as u8));
+                }
+            } else if let Some(syl) = crate::shell::input::pinyin_syllable(c) {
+                for b in syl.bytes() {
+                    let bit = letter_bit(b);
+                    mask |= bit;
+                    if let Some(p) = pairs.as_mut() { p.feed(&mut full, bit); }
+                }
+            }
+            if let Some(bits) = crate::shell::input::pinyin_initial_mask(c) {
+                mask |= bits;
+                if let Some(p) = pairs.as_mut() { p.feed(&mut initials, bits); }
+            }
+        }
+    }
+    mask
+}
+
+/// Worker-owned. Never retain the music library itself. On the target the
+/// largest possible payload is 16384 * (4 + 32 + 4 + 8) bytes for masks,
+/// optional pairs, sorted indices and at most one section per row.
+#[derive(Default)]
+pub(super) struct ViewCache {
+    revision: Option<u64>,
+    tracks: std::sync::Weak<Vec<Track>>,
+    masks: Vec<u32>,
+    pairs: Vec<LetterPairs>,
+    order: Option<(u8, Box<[usize]>, Box<[(char, usize)]>)>,
+}
+
+impl ViewCache {
+    const LIMIT: usize = 16_384;
+
+    pub(super) fn bytes(&self) -> usize {
+        self.masks.capacity() * 4 + self.pairs.capacity() * std::mem::size_of::<LetterPairs>()
+            + self.order.as_ref().map_or(0, |(_,order,sections)|
+            std::mem::size_of_val(&order[..]) + std::mem::size_of_val(&sections[..]))
+    }
+
+    pub(super) fn run(&mut self, tracks: &std::sync::Arc<Vec<Track>>, id: &SongViewId,
+                      cancel: &ViewCancel, keep_order: bool) -> Option<(Vec<usize>, Vec<(char,usize)>, bool)> {
+        let current = std::sync::Arc::downgrade(tracks);
+        if self.revision != Some(id.revision) || !current.ptr_eq(&self.tracks) {
+            *self = Self { revision: Some(id.revision), tracks: current, ..Default::default() };
+        }
+        if cancel.cancelled(ViewCancel::key(id.generation)) { return None; }
+        let full = keep_order && id.query.is_empty() && id.scope.is_none() && tracks.len() <= Self::LIMIT;
+        if full {
+            if let Some((sort, songs, sections)) = &self.order {
+                if *sort == id.sort {
+                    crate::shell::telemetry::Cache::SongOrder.lookup(true);
+                    return Some((songs.to_vec(), sections.to_vec(), true));
+                }
+            }
+            crate::shell::telemetry::Cache::SongOrder.lookup(false);
+        }
+        let (songs, sections) = compute_filtered(tracks, &id.query, id.scope.as_ref(), id.sort,
+            Some((cancel, id.generation)), &self.masks, &self.pairs)?;
+        if full {
+            self.order = Some((id.sort, songs.clone().into_boxed_slice(), sections.clone().into_boxed_slice()));
+        }
+        Some((songs,sections,false))
+    }
+
+    pub(super) fn warm(&mut self, tracks: &[Track], generation: u64, cancel: &ViewCancel) {
+        if !self.masks.is_empty() || tracks.len() > Self::LIMIT { return; }
+        let grams = std::env::var_os("R3_UX_GRAM_INDEX").is_none_or(|v| v != "0");
+        let mut masks = Vec::with_capacity(tracks.len());
+        let mut pairs = Vec::with_capacity(if grams { tracks.len() } else { 0 });
+        for (i, tr) in tracks.iter().enumerate() {
+            if i % 64 == 0 && cancel.cancelled(ViewCancel::key(generation)) { return; }
+            if grams { pairs.push(LetterPairs::default()); }
+            masks.push(letter_mask(tr, pairs.last_mut()));
+        }
+        self.masks = masks;
+        self.pairs = pairs;
+    }
+}
+
+/// 取消后不发布半成品列表。
 pub(super) fn compute_song_view(
     tracks: &[Track],
     query: &str,
@@ -541,6 +715,12 @@ pub(super) fn compute_song_view(
     sort: u8,
     cancel: Option<(&ViewCancel, u64)>,
 ) -> Option<(Vec<usize>, Vec<(char, usize)>)> {
+    compute_filtered(tracks, query, scope, sort, cancel, &[], &[])
+}
+
+fn compute_filtered(tracks: &[Track], query: &str, scope: Option<&Scope>, sort: u8,
+                    cancel: Option<(&ViewCancel, u64)>, masks: &[u32], pairs: &[LetterPairs])
+    -> Option<(Vec<usize>, Vec<(char, usize)>)> {
     let cancel_key = cancel.map(|(_, generation)| ViewCancel::key(generation));
     let cancelled = || {
         cancel.is_some_and(|(token, _)| token.cancelled(cancel_key.unwrap_or(0)))
@@ -548,13 +728,26 @@ pub(super) fn compute_song_view(
     let q = query.trim().to_lowercase();
     let text_q = TextQuery::new(&q);
     let pinyin_q = PinyinQuery::new(&q);
+    let numeric=q.len()>=2&&q.bytes().all(|b|(b'2'..=b'9').contains(&b));
+    let required = if masks.len() == tracks.len() && is_pinyin_query(&q) {
+        q.bytes().fold(0, |bits,b| bits | letter_bit(b))
+    } else { 0 };
+    let check_pairs = required != 0 && q.len() >= 2 && pairs.len() == tracks.len();
+    let borrow_scope = scope.is_some_and(|sc| sc.tab == Tab::Folders)
+        && std::env::var_os("R3_UX_SCOPE_FILTER").is_none_or(|v| v != "0");
     let mut list = Vec::new();
     for (i, tr) in tracks.iter().enumerate() {
         if i & 255 == 0 && cancelled() {
             return None;
         }
+        if required != 0 && (masks[i] & required) != required { continue; }
+        if check_pairs && !pairs[i].possible(q.as_bytes()) { continue; }
         if let Some(sc) = scope {
-            if !scope_hit(sc, tr) {
+            if borrow_scope {
+                // parent_dir borrows a prefix of the original UTF-8 path.
+                // Reject obvious misses before resolving the actual boundary.
+                if !tr.path.starts_with(&sc.key) || parent_dir(&tr.path) != sc.key { continue; }
+            } else if !scope_hit(sc, tr) {
                 continue;
             }
         }
@@ -563,19 +756,22 @@ pub(super) fn compute_song_view(
         } else if track_hit(tr, &text_q) {
             true
         } else {
-            is_pinyin_query(&q) && pinyin_q.track_hit(tr)
+            if numeric{nine_hit(&tr.artist,&q)||nine_hit(&tr.title,&q)||nine_hit(tr.album_label(),&q)||nine_hit(album_parent(&tr.path),&q)}
+            else{is_pinyin_query(&q) && pinyin_q.track_hit(tr)}
         };
         if hit {
             list.push(i);
         }
     }
 
+    if scope.is_some_and(|sc|sc.tab==Tab::Albums){album_order(&mut list,tracks);return Some((list,vec![]))}
     // 与旧实现一致：sort=0 保留路径/扫描顺序；其他模式使用稳定排序。
     // 主键只生成一次；艺术家排序的次级标题键也只生成一次，避免比较器里
     // 反复做拼音查表和 String 分配。排序本身不设“取消比较器”，避免破坏
     // 全序；这一步只有约六万次字符串比较，完成后统一丢弃过期结果。
     let mut keys = Vec::with_capacity(list.len());
     if sort != 0 && list.len() >= 2 {
+        let timer = crate::shell::telemetry::start();
         let mut keyed: Vec<(String, String, usize)> = list
             .iter()
             .map(|&gi| {
@@ -595,6 +791,8 @@ pub(super) fn compute_song_view(
                     _ => tracks[*a].path.cmp(&tracks[*b].path),
                 })
         });
+        crate::shell::telemetry::finish(timer, if cancel.is_some() { "worker" } else { "ui" },
+            "sort", cancel.map_or(0, |(_, generation)| generation), keyed.len(), 0, true);
         if cancelled() {
             return None;
         }
@@ -619,7 +817,7 @@ pub(super) fn compute_song_view(
     Some((list, sections))
 }
 
-fn sort_key_of(s: &str) -> String {
+pub(super) fn sort_key_of(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars().take(32) {
         out.push(crate::shell::input::pinyin_initial(ch).to_ascii_lowercase());
@@ -630,7 +828,7 @@ fn sort_key_of(s: &str) -> String {
 fn track_key(tr: &Track, sort: u8) -> String {
     match sort {
         2 => sort_key_of(&tr.artist),
-        3 => sort_key_of(&album_of(&tr.path)),
+        3 => sort_key_of(tr.album_label()),
         _ => sort_key_of(&tr.title),
     }
 }
@@ -640,4 +838,29 @@ fn section_key(key: &str) -> char {
         .next()
         .map(|c| c.to_ascii_uppercase())
         .unwrap_or('#')
+}
+
+#[cfg(test)]
+#[test]
+fn bigram_rejection_keeps_every_exact_two_letter_hit() {
+    let paths = [
+        "/A.-.BC/邓紫棋 - KKaB.flac",
+        "/重_庆音乐/李A · 乐 - Q?z.aac",
+        "/Pinyin_2/银行 - üÜİD #?İ.flac",
+        "ab-CD ef.xyz",
+    ];
+    let tracks: Vec<_> = paths.iter().map(|path| Track::from_path(path)).collect();
+    let mut pairs = vec![];
+    let letters: Vec<_> = tracks.iter().map(|tr| {
+        pairs.push(LetterPairs::default());
+        letter_mask(tr,pairs.last_mut())
+    }).collect();
+    for a in b'a'..=b'z' {
+        for b in b'a'..=b'z' {
+            let q = String::from_utf8(vec![a,b]).unwrap();
+            let exact = compute_song_view(&tracks,&q,None,0,None);
+            let filtered = compute_filtered(&tracks,&q,None,0,None,&letters,&pairs);
+            assert_eq!(filtered, exact, "{q}");
+        }
+    }
 }

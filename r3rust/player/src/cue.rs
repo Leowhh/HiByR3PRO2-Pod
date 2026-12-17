@@ -21,6 +21,7 @@ pub struct CueSheet {
     /// CUE 里声明的音频文件名（可能和实际文件不一致）。
     pub file: String,
     pub album_artist: String,
+    pub album:String,
     pub tracks: Vec<CueTrack>,
 }
 
@@ -36,7 +37,8 @@ impl CueSheet {
             // 大小写不一致的情况：同目录内按文件名忽略大小写再找一次。
             let want = self.file.to_lowercase();
             if let Ok(rd) = std::fs::read_dir(dir) {
-                for e in rd.flatten() {
+                for e in rd.take(65536) {
+            let e=e.ok()?;
                     if e.file_name().to_string_lossy().to_lowercase() == want {
                         return Some(e.path());
                     }
@@ -46,13 +48,14 @@ impl CueSheet {
         // 退回：与 CUE 同名的音频。
         let stem = cue_path.file_stem()?.to_string_lossy().to_lowercase();
         let rd = std::fs::read_dir(dir).ok()?;
-        for e in rd.flatten() {
+        for e in rd.take(65536) {
+            let e=e.ok()?;
             let p = e.path();
             let ext = p
                 .extension()
                 .map(|s| s.to_string_lossy().to_lowercase())
                 .unwrap_or_default();
-            if !matches!(ext.as_str(), "flac" | "wav" | "mp3") {
+            if !matches!(ext.as_str(), "flac" | "wav" | "mp3" | "ape") {
                 continue;
             }
             if p.file_stem().map(|s| s.to_string_lossy().to_lowercase()) == Some(stem.clone()) {
@@ -63,70 +66,10 @@ impl CueSheet {
     }
 }
 
-/// 读取 CUE 文本：支持 UTF-8（含 BOM）与 UTF-16（带 BOM），其余按单字节直通。
+/// 读取 CUE 文本：支持 UTF-8（含 BOM）与 UTF-16（带 BOM），其余按 GBK 解码。
 fn read_text(path: &Path) -> Option<String> {
     let raw = std::fs::read(path).ok()?;
-    if raw.len() >= 2 {
-        if raw[0] == 0xFF && raw[1] == 0xFE {
-            let units: Vec<u16> = raw[2..]
-                .chunks_exact(2)
-                .map(|c| u16::from_le_bytes([c[0], c[1]]))
-                .collect();
-            return Some(String::from_utf16_lossy(&units));
-        }
-        if raw[0] == 0xFE && raw[1] == 0xFF {
-            let units: Vec<u16> = raw[2..]
-                .chunks_exact(2)
-                .map(|c| u16::from_be_bytes([c[0], c[1]]))
-                .collect();
-            return Some(String::from_utf16_lossy(&units));
-        }
-    }
-    let body = if raw.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        &raw[3..]
-    } else {
-        &raw[..]
-    };
-    match std::str::from_utf8(body) {
-        Ok(s) => Some(s.to_string()),
-        // 非 UTF-8：按 GBK 解码（覆盖 GBK/GB2312，绝大多数中文 CUE 都是这种）。
-        Err(_) => Some(decode_gbk(body)),
-    }
-}
-
-/// GBK 双字节解码；无法识别的字节转成替换符，不中断解析。
-fn decode_gbk(b: &[u8]) -> String {
-    let mut out = String::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        let c = b[i];
-        if c < 0x80 {
-            out.push(c as char);
-            i += 1;
-            continue;
-        }
-        if i + 1 >= b.len() {
-            out.push('\u{FFFD}');
-            break;
-        }
-        let lead = c as usize;
-        let trail = b[i + 1] as usize;
-        let valid = (0x81..=0xFE).contains(&lead)
-            && ((0x40..=0x7E).contains(&trail) || (0x80..=0xFE).contains(&trail));
-        if !valid {
-            out.push('\u{FFFD}');
-            i += 1;
-            continue;
-        }
-        let ti = if trail < 0x7F { trail - 0x40 } else { trail - 0x41 };
-        let u = crate::gbk::GBK_TABLE[(lead - 0x81) * 190 + ti];
-        match char::from_u32(u as u32) {
-            Some(ch) if u != 0 => out.push(ch),
-            _ => out.push('\u{FFFD}'),
-        }
-        i += 2;
-    }
-    out
+    crate::text_codec::decode(&raw)
 }
 
 /// 去掉引号与首尾空白。
@@ -155,6 +98,7 @@ fn parse_time(s: &str) -> Option<u32> {
 pub fn parse(path: &Path) -> Option<CueSheet> {
     let text = read_text(path)?;
     let mut file = String::new();
+    let mut album=String::new();
     let mut album_artist = String::new();
     let mut tracks: Vec<CueTrack> = Vec::new();
     let mut cur: Option<CueTrack> = None;
@@ -204,6 +148,7 @@ pub fn parse(path: &Path) -> Option<CueSheet> {
             }
             "TITLE" => {
                 let v = unquote(rest);
+                if !in_track {album=v;continue}
                 if let Some(t) = cur.as_mut() {
                     if in_track {
                         t.title = v;
@@ -243,6 +188,7 @@ pub fn parse(path: &Path) -> Option<CueSheet> {
     Some(CueSheet {
         file,
         album_artist,
+        album,
         tracks,
     })
 }

@@ -1,14 +1,15 @@
-//! Minimal 16-bit PCM WAV playback through a statically linked alsa-lib.
-//! Decoding/format conversion is deliberately absent: the first milestone is
-//! to get sound out of the device with a plain WAV.
+//! Native PCM playback with per-source sample width and a single ALSA writer.
 
+pub mod wave;
+mod ape;
+pub(crate) mod wireless;
 use crate::eq;
-use crate::media::ReadSeek;
+use crate::media::{ReadSeek, SeekRequest};
 use std::ffi::{c_char, c_void, CString};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::raw::{c_int, c_long, c_uint, c_ulong};
-use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -49,6 +50,7 @@ extern "C" {
     fn snd_pcm_drop(pcm: *mut c_void) -> c_int;
     fn snd_pcm_start(pcm: *mut c_void) -> c_int;
     fn snd_pcm_prepare(pcm: *mut c_void) -> c_int;
+    fn snd_pcm_delay(pcm: *mut c_void, delay: *mut c_long) -> c_int;
     fn snd_pcm_state(pcm: *mut c_void) -> c_int;
     fn snd_pcm_mmap_begin(
         pcm: *mut c_void,
@@ -58,6 +60,7 @@ extern "C" {
     ) -> c_int;
     fn snd_pcm_mmap_commit(pcm: *mut c_void, offset: c_ulong, frames: c_ulong) -> c_long;
     fn snd_pcm_close(pcm: *mut c_void) -> c_int;
+    fn snd_pcm_hw_params_get_format(p: *const c_void, format: *mut c_int) -> c_int;
     fn snd_pcm_hw_params_malloc(p: *mut *mut c_void) -> c_int;
     fn snd_pcm_hw_params_free(p: *mut c_void);
     fn snd_pcm_hw_params_any(pcm: *mut c_void, p: *mut c_void) -> c_int;
@@ -126,6 +129,7 @@ extern "C" {
     fn r3eq_new() -> *mut c_void;
     fn r3eq_free(eq: *mut c_void);
     fn r3eq_reset(eq: *mut c_void);
+    fn r3eq_attack(eq:*mut c_void, gain_mdb:c_int);
     fn r3eq_config(
         eq: *mut c_void,
         bands: c_int,
@@ -134,16 +138,72 @@ extern "C" {
         pre_mdb: c_int,
         rate: c_int,
         channels: c_int,
+        shape:*const c_int,
     ) -> c_int;
+    fn r3eq_process24(eq: *mut c_void, pcm: *mut i32, frames: c_int, channels: c_int);
     fn r3eq_process(eq: *mut c_void, pcm: *mut i16, frames: c_int, channels: c_int);
 }
 
+// Offline measurement on the actual target executable, without opening ALSA.
+#[cfg(target_arch="mips")]
+pub(crate) fn check_tempo()->bool{
+    let mut fx=rate::Rate::default();
+    for (hz,size) in [(44100usize,2usize),(192000,4)]{
+        let mut tone=Vec::with_capacity(hz*size*2);
+        // Reuse a periodic block so the soft-float target computes very few sines.
+        for i in 0..hz/20 {
+            let x=((std::f64::consts::TAU*440.*i as f64/hz as f64).sin()*if size==4{7200001.}else{30000.})as i32;
+            for v in [x,-x] {tone.extend_from_slice(&v.to_le_bytes()[..size]);}
+        }
+        for index in 0..8{
+            let speed=eq::Profile::new(|k|if k=="rate"{index}else{0}).speed;
+            let mut count=0usize;
+            let mut last=0;
+            let mut crossings=0;
+            let mut start=0;
+            let mut stop=0;
+            let frames=(hz*100).div_ceil(speed);
+            let mut inspect=|out:&[u8]|{
+                for frame in out.chunks_exact(size*2){
+                    let x=if size==2{i16::from_le_bytes([frame[0],frame[1]])as i32}
+                        else{i32::from_le_bytes(frame[..4].try_into().unwrap())};
+                    if count>=hz/20 && count<frames-hz/20 && last<=0 && x>0{
+                        if crossings==0{start=count;}
+                        stop=count;crossings+=1;
+                    }
+                    count+=1;last=x;
+                }
+            };
+            for _ in 0..20 {
+                for data in tone.chunks_mut(2*size*1024){
+                    inspect(fx.process(data,2,size,hz as u32,speed,false));
+                }
+            }
+            inspect(fx.finish().0);
+            if stop<=start||frames!=count{return false;}
+            let mhz=(crossings-1)as u64*hz as u64*1000/(stop-start)as u64;
+            println!("tempo rate={hz} speed={speed}% frames={count} pitch={mhz}mHz");
+            if !(438000..=442000).contains(&mhz){return false;}
+        }
+    }
+    true
+}
+
+#[path="rate.rs"]
+mod rate;
+fn replay_gain(tag:Option<&str>)->i32{
+    let db=tag.and_then(|s|s.split_whitespace().next()?.parse::<f32>().ok()).filter(|x|x.is_finite()).unwrap_or(0.).clamp(-36.,12.);
+    (32768.*10f32.powf(db/20.)).round() as i32
+}
 /// 一条输出流持有的滤波器实例。
 ///
 /// 历史样本（biquad 状态）属于这条 PCM，不能跨流复用，所以每个解码线程
 /// 各建一个。系数按**实际协商到的采样率**现算，96K/192K 的高采样率文件
 /// 照样按自己的原生率处理，不需要重采样。
 pub struct EqChain {
+    envelope:rate::Envelope,
+    feeding:bool,
+    matrix:[i32;4],active:bool,rate_fx:rate::Rate,speed:usize,rg:[i32;3],gain:i32,
     raw: *mut c_void,
     version: u32,
     rate: u32,
@@ -152,9 +212,15 @@ pub struct EqChain {
     stale: bool,
 }
 
+fn mix_pair(m:[i32;4],l:i32,r:i32)->(i32,i32){
+    let dot=|a:i32,b:i32|((a as i64*l as i64+b as i64*r as i64)/32768)as i32;
+    (dot(m[0],m[1]),dot(m[2],m[3]))
+}
 impl EqChain {
     fn new(rate: u32, channels: usize) -> EqChain {
         let mut c = EqChain {
+            envelope:Default::default(), feeding:false,
+            matrix:[32768,0,0,32768],active:false,rate_fx:Default::default(),speed:100,rg:[32768;3],gain:32768,
             raw: unsafe { r3eq_new() },
             version: 0,
             rate,
@@ -165,8 +231,59 @@ impl EqChain {
         c
     }
 
+    fn flush_rate(&mut self,pcm:&mut Output,st:&Shared)->bool {
+        let (output,size)=self.rate_fx.finish();
+        if output.is_empty(){return true;}
+        self.envelope.apply(output,size,self.channels,self.rate,st.playing.load(Ordering::Acquire)==PAUSED);
+        write_frames(pcm,output,size*self.channels,st,0)
+    }
+    fn tempo_write(&mut self,pcm:&mut Output,data:&mut [u8],size:usize,st:&Shared)->bool {
+        let bpf=self.channels*size;
+        if bpf==0{return false;}
+        let frames=data.len()/bpf;
+        let paused=st.playing.load(Ordering::Acquire)==PAUSED;
+        let output=self.rate_fx.process(data,self.channels,size,self.rate,self.speed,paused);
+        self.envelope.apply(output,size,self.channels,self.rate,paused);
+        write_frames(pcm,output,bpf,st,frames)
+    }
+
+    // Called between complete writes on the decoder thread only. Let the
+    // optional fade finish, then drain exactly once. A long pause must not
+    // leave a RUNNING DMA ring starving, nor skip frames already accounted for.
+    fn waiting(&mut self,pcm:&mut Output,st:&Shared)->bool {
+        let wait=self.envelope.waiting(st.playing.load(Ordering::Acquire)==PAUSED);
+        let mut fault=None;
+        if wait && self.feeding {
+            if !self.flush_rate(pcm,st){st.finished.store(1,Ordering::Release);return true;}
+            self.feeding=false;
+            let d=unsafe{pcm.finish(true)};
+            let p=match pcm{
+                Output::Local(p)=>{
+                    if d<0 {unsafe{snd_pcm_drop(*p);}}
+                    crate::dac::parked();
+                    unsafe{snd_pcm_prepare(*p)}
+                }
+                Output::Bt(_)=>0
+            };
+            eprintln!("audio: parked drain={d} prepare={p} at={}",st.pos_frames.load(Ordering::Relaxed));
+            if d<0 || p<0 {fault=Some(format!("pause failed drain={d} prepare={p}"));}
+        } else if !wait && !self.feeding {
+            if matches!(pcm,Output::Bt(_)) || crate::dac::begin_audio() { self.feeding=true; }
+            else { fault=Some(if crate::dac::socket().0 == crate::shell::Jacks::Empty {
+                "请先连接耳机".into()
+            } else {"输出校验失败，请检查接口".into()}); }
+        }
+        if let Some(msg)=fault {
+            st.output_error(msg);
+            st.finished.store(1,Ordering::Release);
+            return true;
+        }
+        wait
+    }
+
     /// seek/换源后清掉滤波器历史，避免旧样本拖出爆音。
     fn reset(&mut self) {
+        self.rate_fx.reset();
         if !self.raw.is_null() {
             unsafe { r3eq_reset(self.raw) };
         }
@@ -181,39 +298,57 @@ impl EqChain {
         if v == self.version && !self.stale {
             return;
         }
+        let first_config=self.version==0;
         self.version = v;
         self.stale = false;
-        let mut hz = [0 as c_int; eq::BANDS];
-        let mut mdb = [0 as c_int; eq::BANDS];
-        let g = eq::gains();
-        for i in 0..eq::BANDS {
-            hz[i] = eq::BAND_HZ[i] as c_int;
-            mdb[i] = g[i] as c_int * 1000;
+        let eq::Monitor(p,on,g,pre)=eq::active();self.envelope.enabled=p.fade;self.matrix=p.matrix;self.speed=p.speed;self.gain=self.rg[p.rg];
+        let (a,n,cut)=p.bands(self.rate,on,g,pre);
+        self.active=n>0;
+        if self.rate>=176_400 && first_config {
+            eprintln!("audio: DSP rate={} type={} active_bands={n} preamp_mdb={cut}",self.rate,p.kind);
         }
+        let hz=a.map(|v|v.0);let mdb=a.map(|v|v.1);let shape=a.map(|v|v.2);
         unsafe {
             r3eq_config(
                 self.raw,
-                eq::BANDS as c_int,
+                n as c_int,
                 hz.as_ptr(),
                 mdb.as_ptr(),
-                eq::preamp() as c_int * 1000,
+                cut,
                 self.rate as c_int,
-                self.channels as c_int,
+                self.channels as c_int,shape.as_ptr(),
             );
+            r3eq_attack(self.raw,p.voice.map_or(0,|v|v.attack()));
+        }
+    }
+
+    fn process24(&mut self, data: &mut [i32]) {
+        self.sync();
+        if self.channels==2&&self.matrix!=[32768,0,0,32768]{
+            for frame in data.chunks_exact_mut(2){let (l,r)=mix_pair(self.matrix,frame[0],frame[1]);frame[0]=l;frame[1]=r}
+        }
+        if self.active && !self.raw.is_null() && self.channels != 0 {
+            unsafe {
+                r3eq_process24(self.raw, data.as_mut_ptr(), (data.len()/self.channels) as c_int,
+                               self.channels as c_int);
+            }
         }
     }
 
     /// 原地处理一段交织 16 位 PCM。
     fn process(&mut self, data: &mut [u8], channels: usize) {
-        if !eq::enabled() {
-            self.stale = true;
-            return;
-        }
         if self.channels != channels {
             self.channels = channels;
             self.stale = true;
         }
         self.sync();
+        if self.channels==2&&self.matrix!=[32768,0,0,32768]{
+            for frame in data.chunks_exact_mut(4){
+              let (l,r)=mix_pair(self.matrix,i16::from_le_bytes([frame[0],frame[1]])as i32,i16::from_le_bytes([frame[2],frame[3]])as i32);
+              frame[..2].copy_from_slice(&(l as i16).to_le_bytes());frame[2..].copy_from_slice(&(r as i16).to_le_bytes());
+            }
+        }
+        if !self.active{return}
         let bpf = self.channels * 2;
         if self.raw.is_null() || bpf == 0 || data.len() < bpf {
             return;
@@ -230,6 +365,136 @@ impl EqChain {
     }
 }
 
+// Separate, non-audible device check. Enter before ALSA, state and UI
+// initialization. Exercise the same Profile -> EqChain -> native kernel
+// as playback, including switching on and off in an existing stream.
+#[cfg(target_arch="mips")]
+pub(crate) fn check_graphic_eq() -> bool {
+    let mut pass=true;
+    for rate in [88_200,96_000,176_400,192_000] {
+        for kind in [0,1] {
+            let mut p=crate::shell::preferences::Preferences::default();
+            p.set("eqType",kind);
+            p.set("g5",-6);
+            eq::publish(eq::Profile::new(|k|p.get(k)));
+            eq::set_enabled(false);
+            eq::set_gains([0,0,-6,0,0]);
+            eq::set_preamp(0);
+            let hz=if kind==0 {910} else {1000};
+            let mut chain=EqChain::new(rate,2);
+            let src:Vec<i16>=(0..4096).flat_map(|i| {
+                let phase=std::f64::consts::TAU*(i*hz) as f64/rate as f64;
+                [(phase.sin()*3000.) as i16,0]
+            }).collect();
+            for enabled in [false,true,false] {
+                eq::set_enabled(enabled);
+                let mut small:Vec<u8>=src.iter().flat_map(|s|s.to_le_bytes()).collect();
+                let mut wide:Vec<i32>=src.iter().map(|s|i32::from(*s)*256).collect();
+                chain.process(&mut small,2);
+                chain.reset();
+                chain.process24(&mut wide);
+                let (mut input,mut a,mut b)=(0i64,0i64,0i64);
+                for i in (4096..8192).step_by(2) {
+                    input+=i64::from(src[i]).pow(2);
+                    a+=i64::from(i16::from_le_bytes([small[i*2],small[i*2+1]])).pow(2);
+                    b+=i64::from(wide[i]).pow(2);
+                    pass &= wide[i+1]==0 && small[2*i+2..2*i+4]==[0,0];
+                }
+                let ratios=[(a as f64/input as f64).sqrt(),(b as f64/input as f64).sqrt()/256.];
+                let expected=if enabled {0.501187} else {1.0};
+                pass &= chain.active==enabled && ratios.iter().all(|r| (r-expected).abs()<0.01);
+                println!("rate={rate} bands={} enabled={enabled} ratio16={:.5} ratio24={:.5}",if kind==0 {5}else{10},ratios[0],ratios[1]);
+            }
+        }
+    }
+    // Verify the last native PEQ slot on one channel, keeping the other
+    // channel as a unity reference. No PCM device is opened by this path.
+    for rate in [44_100,192_000] {
+        use eq::studio::{Band,Param,MAX};
+        let mut p=eq::Profile::new(|key|match key{"eqType"=>2,"rate"=>3,_=>0});
+        let mut studio=Param{count:MAX,..Param::default()};
+        studio.bands[MAX-1]=Band{gain:-60,side:1,..Band::flat(1000)};
+        p.studio=Some(studio);
+        eq::monitor(Some(eq::Monitor(p,true,[0;5],0)));
+        let mut chain=EqChain::new(rate,2);
+        let src:Vec<i16>=(0..4096).flat_map(|i| {
+            let phase=std::f64::consts::TAU*(i*1000) as f64/rate as f64;
+            [(phase.sin()*3000.) as i16;2]
+        }).collect();
+        let mut small:Vec<u8>=src.iter().flat_map(|s|s.to_le_bytes()).collect();
+        let mut wide:Vec<i32>=src.iter().map(|s|i32::from(*s)*256).collect();
+        chain.process(&mut small,2);
+        chain.reset();chain.process24(&mut wide);
+        for side in 0..2{
+            let (mut input,mut a,mut b)=(0i64,0i64,0i64);
+            for i in (4096+side..8192).step_by(2){
+                input+=i64::from(src[i]).pow(2);
+                a+=i64::from(i16::from_le_bytes([small[i*2],small[i*2+1]])).pow(2);
+                b+=i64::from(wide[i]).pow(2);
+            }
+            let ratios=[(a as f64/input as f64).sqrt(),(b as f64/input as f64).sqrt()/256.];
+            let expected=if side==0 {0.501187} else {1.0};
+            pass &= chain.active && ratios.iter().all(|r| (r-expected).abs()<0.01);
+            println!("studio rate={rate} slot={MAX} side={side} ratio16={:.5} ratio24={:.5}",ratios[0],ratios[1]);
+        }
+        eq::monitor(None);
+    }
+    // Measure thread time separately from preemption. Use all bands,
+    // not the single active band in the amplitude test above.
+    for bands in [5,10,20,30,46] {
+        configure_eq_check(bands);
+        let mut chain=EqChain::new(192_000,2);
+        let mut pcm=[0i32;2048];
+        let src=std::array::from_fn::<_,2048,_>(|i| (i as i32*7919)%1_000_000-500_000);
+        let mut elapsed=[0u64;512];
+        let start=crate::thread_cpu_us();
+        for dt in &mut elapsed {
+            pcm.copy_from_slice(&src);
+            let t=crate::monotonic_us();
+            chain.process24(&mut pcm);
+            *dt=crate::monotonic_us().saturating_sub(t);
+            pass &= chain.active && pcm.iter().all(|x| x.abs()<8_388_607);
+        }
+        let cpu=crate::thread_cpu_us().saturating_sub(start);
+        elapsed.sort_unstable();
+        println!("rate=192000 bits=24 bands={bands} blocks=512 frames=1024 budget_us=5333 cpu_total_us={cpu} wall_median_us={} wall_p99_us={} wall_max_us={} over_budget={}",
+            elapsed[256],elapsed[506],elapsed[511],elapsed.iter().filter(|&&t|t>5333).count());
+    }
+    pass
+}
+
+// Isolated diagnostic process only. The app's EQ and volume files are untouched.
+pub(crate) fn configure_eq_check(bands: usize) {
+    let mut p=crate::shell::preferences::Preferences::default();
+    p.set("eqType",i32::from(bands!=5));
+    p.set("tone",i32::from(bands==20));
+    for i in 0..10 {
+        p.set(&format!("g{i}"),if i%2==0 {3} else {-4});
+        p.set(&format!("tone{i}"),if i%2==0 {-3} else {4});
+    }
+    if bands>=30{
+        use eq::studio::{Param,Voice,MAX,hz_at};
+        let mut studio=Param{count:MAX,trim:Some(-60),..Param::default()};
+        for (i,b) in studio.bands.iter_mut().enumerate(){
+            b.hz=hz_at(i as i32,(MAX-1) as i32);
+            b.gain=if i%2==0{20}else{-30};
+        }
+        p.set("eqType",2);studio.save(|k,x|p.set(k,x));
+        if bands==46{
+            let v=Voice{axes:[12,-14,10,18,-13,12,-10,10,13,8],depth:1};
+            p.set("tone",1);v.save(|k,x|p.set(k,x));p.set("labCut",-80);
+        }
+    }
+    let profile=eq::Profile::new(|k|p.get(k));
+    let gains=[6,-3,2,-4,3];
+    let pre=eq::auto_preamp(gains);
+    assert_eq!(profile.bands(192_000,true,gains,pre).1,bands);
+    eq::publish(profile);
+    eq::set_gains(gains);
+    eq::set_preamp(pre);
+    eq::set_enabled(true);
+}
+
 impl Drop for EqChain {
     fn drop(&mut self) {
         if !self.raw.is_null() {
@@ -242,7 +507,12 @@ impl Drop for EqChain {
 pub const PLAYING: u8 = 1;
 pub const PAUSED: u8 = 0;
 
+pub enum AudioError {
+    Source(String),
+    Output(String),
+}
 pub struct Shared {
+    pub peaks: crate::media::Peaks,
     pub pos_frames: AtomicU32,
     pub total_frames: AtomicU32,
     pub playing: AtomicU8,
@@ -252,40 +522,66 @@ pub struct Shared {
     /// 声道数与位深（歌曲信息面板用；MP3 没有位深，记 0）。
     pub channels: AtomicU32,
     pub bits: AtomicU32,
-    /// Requested seek position in seconds; `SEEK_NONE` when idle.
-    pub seek_to: AtomicU32,
-    /// 解码线程处理完一次 seek 后写回的帧位置；`SEEK_NONE` 表示还没有
-    /// 结果。UI 靠它判断“进度条还该不该按住目标位置”。
-    pub seek_ack: AtomicU32,
-    pub error: Mutex<Option<String>>,
+    seeks: SeekSlot,
+    pub error: Mutex<Option<AudioError>>,
 }
 
-pub const SEEK_NONE: u32 = u32::MAX;
+/// 单槽只保留最近一次请求。不拖动时，音频线程只需一次原子读取。
+#[derive(Default)]
+struct SeekSlot {
+    pending: AtomicBool,
+    next: Mutex<Option<Arc<SeekRequest>>>,
+}
+
+impl SeekSlot {
+    fn replace(&self, request: Arc<SeekRequest>) {
+        let mut slot = self.next.lock().unwrap();
+        *slot = Some(request);
+        self.pending.store(true, Ordering::Release);
+    }
+
+    fn take(&self) -> Option<Arc<SeekRequest>> {
+        if !self.pending.load(Ordering::Acquire) { return None; }
+        let mut slot = self.next.lock().unwrap();
+        self.pending.store(false, Ordering::Relaxed);
+        slot.take()
+    }
+}
 
 impl Shared {
     fn set_error(&self, msg: String) {
         eprintln!("audio: {}", msg);
-        *self.error.lock().unwrap() = Some(msg);
+        let mut err = self.error.lock().unwrap();
+        // A codec unwinding after a PCM write fault must not turn it into EOF.
+        if !matches!(*err, Some(AudioError::Output(_))) {
+            *err = Some(AudioError::Source(msg));
+        }
+    }
+
+    fn output_error(&self, msg: String) {
+        eprintln!("audio: {msg}");
+        *self.error.lock().unwrap() = Some(AudioError::Output(msg));
     }
 
     /// Ask the decoder to jump to `sec` (applied on the next chunk).
     pub fn seek_sec(&self, sec: u32) {
-        self.seek_ack.store(SEEK_NONE, Ordering::Relaxed);
-        self.seek_to.store(sec, Ordering::Relaxed);
+        self.request_seek(SeekRequest::new(sec));
+    }
+
+    pub fn request_seek(&self, request: Arc<SeekRequest>) {
+        self.seeks.replace(request);
     }
 }
 
-fn take_seek(st: &Shared) -> Option<u32> {
-    let s = st.seek_to.swap(SEEK_NONE, Ordering::Relaxed);
-    if s != SEEK_NONE { Some(s) } else { None }
-}
-
-/// 解码线程落位后调用：把进度搬到新位置，并告知 UI 这次 seek 已有结果。
-/// `pos` 传实际生效的帧位置（seek 失败时传当前位置，让 UI 及时放手）。
-fn ack_seek(st: &Shared, pos: u64) {
+/// 解码器已成功定位。失败时只回报原位置，不能将其误记为成功。
+fn ack_seek(st: &Shared, request: &SeekRequest, pos: u64) {
     let p = pos.min(u32::MAX as u64) as u32;
     st.pos_frames.store(p, Ordering::Relaxed);
-    st.seek_ack.store(p, Ordering::Relaxed);
+    request.acknowledge(p, true);
+}
+
+fn reject_seek(st: &Shared, request: &SeekRequest) {
+    request.acknowledge(st.pos_frames.load(Ordering::Relaxed), false);
 }
 
 /// 解码线程优先级。
@@ -301,7 +597,8 @@ fn audio_priority() {
 }
 
 /// Drop queued audio and reset the stream (used for seeks).
-fn pcm_flush(pcm: *mut c_void) {
+fn pcm_flush(pcm: &mut Output) {
+    let pcm=match pcm {Output::Local(p)=>*p, Output::Bt(b)=>{b.seek();return}};
     unsafe {
         snd_pcm_drop(pcm);
         snd_pcm_prepare(pcm);
@@ -353,15 +650,18 @@ fn parse_wav(f: &mut dyn ReadSeek) -> Result<WavInfo, String> {
                 f.seek(SeekFrom::Current((size - b.len() as u64) as i64))
                     .map_err(|e| e.to_string())?;
             }
+            if b.len() < 16 { return Err("short WAV fmt".into()); }
             let format = u16le(&b, 0);
             info.channels = u16le(&b, 2);
             info.rate = u32le(&b, 4);
             info.bits = u16le(&b, 14);
-            if format != 1 {
-                return Err(format!("unsupported WAV format tag {}", format));
-            }
-            if info.bits != 16 {
-                return Err(format!("only 16-bit PCM is supported (got {})", info.bits));
+            let pcm_ext = format == 0xfffe && b.len() >= 40 && u16le(&b,16) >= 22
+                && u16le(&b,18) == info.bits
+                && b[24..40] == [1,0,0,0,0,0,16,0,128,0,0,170,0,56,155,113];
+            if (format != 1 && !pcm_ext) || !matches!(info.bits,16|24)
+                || !(1..=2).contains(&info.channels)
+                || u16le(&b,12) != info.channels * (info.bits/8) {
+                return Err("expected mono/stereo 16 or packed 24-bit PCM".into());
             }
             fmt_ok = true;
         } else if id == b"data" {
@@ -384,6 +684,7 @@ pub fn start_playback(path: &str) -> Option<Arc<Shared>> {
     // its ALSA config in /usr/share/alsa.
     std::env::set_var("ALSA_CONFIG_PATH", "/usr/share/alsa/alsa.conf");
     let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".ape") {return ape::start(path)}
     if lower.ends_with(".flac") {
         return start_flac(path);
     }
@@ -410,8 +711,9 @@ pub fn start_playback(path: &str) -> Option<Arc<Shared>> {
 
 /// 给已解析出格式的 WAV 源起一个解码线程。
 fn start_wav(reader: Box<dyn ReadSeek + Send>, info: WavInfo, label: &str) -> Arc<Shared> {
-    let block = info.channels as u64 * 2;
+    let block = info.channels as u64 * (info.bits / 8) as u64;
     let shared = Arc::new(Shared {
+        peaks:crate::media::Peaks::new(),
         pos_frames: AtomicU32::new(0),
         total_frames: AtomicU32::new((info.data_len / block) as u32),
         playing: AtomicU8::new(PLAYING),
@@ -420,8 +722,7 @@ fn start_wav(reader: Box<dyn ReadSeek + Send>, info: WavInfo, label: &str) -> Ar
         rate: AtomicU32::new(info.rate),
         channels: AtomicU32::new(info.channels as u32),
         bits: AtomicU32::new(info.bits as u32),
-        seek_to: AtomicU32::new(SEEK_NONE),
-        seek_ack: AtomicU32::new(SEEK_NONE),
+        seeks: SeekSlot::default(),
         error: Mutex::new(None),
     });
     eprintln!(
@@ -466,18 +767,14 @@ fn env_u64(name: &str, dflt: u64) -> u64 {
 /// 当前音量（0-100）。硬件音量控件在这台机器上写入不可靠，而且分左右
 /// 两次调用 amixer 会让两声道一前一后变化，所以音量在输出前用软件增益完成。
 static VOLUME: AtomicI32 = AtomicI32::new(45);
-/// 输出样本字节数：2 = S16（默认），4 = S24/S32。
-static SAMPLE_BYTES: AtomicU32 = AtomicU32::new(2);
-
 pub fn set_volume(v: i32) {
     VOLUME.store(v.clamp(0, 100), Ordering::Relaxed);
 }
 
 /// 写出前乘增益：左右同步、0 即静音。
 /// 百分比直接映射到幅度（v/100），低音量段每一档都能听出变化。
-fn apply_gain(data: &mut [u8]) {
-    let v = VOLUME.load(Ordering::Relaxed);
-    if v >= 100 || SAMPLE_BYTES.load(Ordering::Relaxed) != 2 {
+fn apply_gain(data: &mut [u8], v:i32) {
+    if v >= 100 {
         return;
     }
     let gain = v * 1024 / 100;
@@ -488,9 +785,40 @@ fn apply_gain(data: &mut [u8]) {
     }
 }
 
+enum Output {
+    Local(*mut c_void),
+    Bt(Box<wireless::Stream>),
+}
+
+impl Output {
+    fn gain(&self)->i32{
+        match self {
+            Output::Local(_)=>crate::dac::gain(VOLUME.load(Ordering::Relaxed)),
+            Output::Bt(_)=>BT_VOLUME.load(Ordering::Relaxed),
+        }
+    }
+    unsafe fn finish(&mut self,drain:bool)->i32{
+        match self {
+            Output::Local(p)=>if drain {snd_pcm_drain(*p)}else{snd_pcm_drop(*p)},
+            Output::Bt(b)=>b.stop(drain)
+        }
+    }
+}
+static BT_VOLUME:AtomicI32=AtomicI32::new(0);
+pub fn set_wireless_volume(n:i32){BT_VOLUME.store(n.clamp(0,100),Ordering::Relaxed);}
+unsafe fn close_output(pcm:&mut Output)->c_int{
+    let pcm=match pcm {Output::Local(p)=>*p,Output::Bt(b)=>return b.stop(false)};
+    crate::dac::closing();
+    snd_pcm_close(pcm)
+}
+
 /// 打开 PCM 并按原厂参数配置。返回句柄和**实际协商到**的采样率——
 /// 均衡器要按这个率算系数，而不是文件里的标称率。
-fn open_pcm(channels: u32, rate: u32) -> Option<(*mut c_void, u32)> {
+fn open_pcm(channels: u32, rate: u32, wide: bool) -> Option<(Output, u32)> {
+    if let Some(e)=wireless::endpoint(){
+        let b=wireless::Stream::new(e,channels,rate,wide)?;
+        return Some((Output::Bt(Box::new(b)),rate));
+    }
     let mut pcm: *mut c_void = std::ptr::null_mut();
     let dev = std::env::var("R3_AUDIO_DEV").unwrap_or_else(|_| "hw:0,0".to_string());
     eprintln!("audio: opening pcm {} (ch={} rate={})", dev, channels, rate);
@@ -526,7 +854,7 @@ fn open_pcm(channels: u32, rate: u32) -> Option<(*mut c_void, u32)> {
     // Mirror the stock player's ALSA ioctls captured on 2026-12-10:
     // access RW_INTERLEAVED, format S24_LE (mask bit 6), file rate,
     // period 4096, buffer 16384, avail_min 1, start_threshold 8192.
-    // Env overrides for bisecting: R3_FMT=s16|s24|s32, R3_PERIOD, R3_BUFFER,
+    // Env overrides for bisecting: R3_PERIOD, R3_BUFFER,
     // R3_START, R3_AUDIO_ACC=mmap.
     let use_mmap = std::env::var("R3_AUDIO_ACC").as_deref() == Ok("mmap");
     USE_MMAP.store(use_mmap, Ordering::Relaxed);
@@ -535,14 +863,11 @@ fn open_pcm(channels: u32, rate: u32) -> Option<(*mut c_void, u32)> {
     } else {
         SND_PCM_ACCESS_RW_INTERLEAVED
     };
-    let format: c_int = match std::env::var("R3_FMT").as_deref() {
-        Ok("s24") => 6,
-        Ok("s32") => 10,
-        _ => SND_PCM_FORMAT_S16_LE,
-    };
-    SAMPLE_BYTES.store(if format == SND_PCM_FORMAT_S16_LE { 2 } else { 4 }, Ordering::Relaxed);
+    // S24_LE is signed, right justified in a 32-bit slot. Never allow a
+    // process-wide format override to reinterpret a decoder's buffer.
+    let format: c_int = if wide { 6 } else { SND_PCM_FORMAT_S16_LE };
     let period: c_ulong = env_u64("R3_PERIOD", 4096) as c_ulong;
-    let buffer: c_ulong = env_u64("R3_BUFFER", 16384) as c_ulong;
+    let mut buffer: c_ulong = env_u64("R3_BUFFER", 16384) as c_ulong;
     let start_thr: c_ulong = env_u64("R3_START", 8192) as c_ulong;
     eprintln!(
         "audio: access={} format={} period={} buffer={} start={}",
@@ -601,10 +926,14 @@ fn open_pcm(channels: u32, rate: u32) -> Option<(*mut c_void, u32)> {
             r = snd_pcm_hw_params(pcm, hwp);
             eprintln!("audio: hw_params rc={}", r);
             if r == 0 {
+                let mut actual = -1;
+                bad |= snd_pcm_hw_params_get_format(hwp, &mut actual) < 0 || actual != format;
+                eprintln!("audio: negotiated format={actual} rate={got_rate} channels={channels}");
                 let mut gp: c_ulong = 0;
                 let mut gb: c_ulong = 0;
                 snd_pcm_hw_params_get_period_size(hwp, &mut gp, std::ptr::null_mut());
                 snd_pcm_hw_params_get_buffer_size(hwp, &mut gb);
+                buffer = gb;
                 eprintln!("audio: negotiated period={} buffer={}", gp, gb);
             }
             bad |= r < 0;
@@ -652,7 +981,8 @@ fn open_pcm(channels: u32, rate: u32) -> Option<(*mut c_void, u32)> {
         eprintln!("audio: prepare rc={} state={}", pr, snd_pcm_state(pcm));
     }
     init_mixer();
-    Some((pcm, got_rate))
+    crate::dac::apply(true);
+    Some((Output::Local(pcm), got_rate))
 }
 
 /// 打开 PCM 后按原厂 UI 的顺序写一遍 mixer 控件。
@@ -666,16 +996,11 @@ fn init_mixer() {
         return;
     }
     const WRITES: &[(&str, &str)] = &[
-        ("numid=4", "2"),
         ("numid=9", "0"),
-        ("numid=6", "0"),
         ("numid=7", "0"),
         ("numid=5", "0"),
         ("numid=3", "0"),
-        ("numid=8", "3"),
-        // 硬件音量：0 最大、数值越大越衰减。52 是实测下来和软件增益 45% 匹配的档位。
-        ("numid=1", "52"),
-        ("numid=2", "52"),
+        // DAC levels are programmed and checked as a pair at each prefill.
     ];
     for (id, value) in WRITES {
         let _ = std::process::Command::new("amixer")
@@ -700,8 +1025,7 @@ fn ensure_running(pcm: *mut c_void, logged: &mut bool) {
     }
 }
 
-fn write_pcm_mmap(pcm: *mut c_void, data: &[u8], channels: u32, st: &Shared) -> bool {
-    let bpf = channels as usize * 2;
+fn write_pcm_mmap(pcm: *mut c_void, data: &[u8], bpf: usize, st: &Shared,src:usize) -> bool {
     let total = data.len() / bpf;
     let mut done = 0usize;
     let mut started = false;
@@ -709,7 +1033,7 @@ fn write_pcm_mmap(pcm: *mut c_void, data: &[u8], channels: u32, st: &Shared) -> 
     while done < total {
         let mut areas: *const ChannelArea = std::ptr::null();
         let mut off: c_ulong = 0;
-        let mut avail: c_ulong = 0;
+        let mut avail: c_ulong = (total-done) as c_ulong;
         let rc = unsafe { snd_pcm_mmap_begin(pcm, &mut areas, &mut off, &mut avail) };
         tries += 1;
         if tries <= 4 {
@@ -718,7 +1042,7 @@ fn write_pcm_mmap(pcm: *mut c_void, data: &[u8], channels: u32, st: &Shared) -> 
         if rc < 0 {
             let r = unsafe { snd_pcm_recover(pcm, rc, 1) };
             if r < 0 {
-                st.set_error(format!("mmap_begin failed: {}", r));
+                st.output_error(format!("mmap_begin failed: {}", r));
                 return false;
             }
             continue;
@@ -729,6 +1053,10 @@ fn write_pcm_mmap(pcm: *mut c_void, data: &[u8], channels: u32, st: &Shared) -> 
         }
         let n = ((total - done) as u64).min(avail as u64) as usize;
         let area = unsafe { &*areas };
+        if area.step as usize != bpf * 8 || area.first % 8 != 0 {
+            st.output_error("unexpected PCM stride".into());
+            return false;
+        }
         let byte_off =
             (area.first as u64 / 8 + off as u64 * (area.step as u64 / 8)) as usize;
         let dst = unsafe { (area.addr as *mut u8).add(byte_off) };
@@ -739,43 +1067,109 @@ fn write_pcm_mmap(pcm: *mut c_void, data: &[u8], channels: u32, st: &Shared) -> 
         if c < 0 {
             let r = unsafe { snd_pcm_recover(pcm, c as c_int, 1) };
             if r < 0 {
-                st.set_error(format!("mmap_commit failed: {}", r));
+                st.output_error(format!("mmap_commit failed: {}", r));
                 return false;
             }
             continue;
         }
         done += c as usize;
-        st.pos_frames.fetch_add(c as u32, Ordering::Relaxed);
-        ensure_running(pcm, &mut started);
+        let advance=(((done as u64*src as u64)/total as u64)-((done-c as usize)as u64*src as u64/total as u64))as u32;
+        st.pos_frames.fetch_add(advance,Ordering::Relaxed);
+        if unsafe { snd_pcm_state(pcm) }==2 {
+            let mut delay:c_long=0;
+            if unsafe{snd_pcm_delay(pcm,&mut delay)}==0 && delay>=8192 {
+                ensure_running(pcm, &mut started);
+            }
+        }
     }
     true
 }
 
 /// Write interleaved S16_LE data at the device's pace, recovering from
 /// underruns. Returns false if the device failed unrecoverably.
+fn peak16(data: &[u8]) -> u8 {
+    data.chunks_exact(2).step_by(31)
+        .map(|s| (i16::from_le_bytes([s[0],s[1]]).unsigned_abs()>>7).min(255) as u8)
+        .max().unwrap_or(0)
+}
+
+fn peak24(samples: &[i32]) -> u8 {
+    samples.iter().step_by(31).map(|s| (s.unsigned_abs()>>15).min(255) as u8)
+        .max().unwrap_or(0)
+}
+
 fn write_pcm(
-    pcm: *mut c_void,
+    pcm: &mut Output,
     data: &mut [u8],
     channels: u32,
     st: &Shared,
     eqc: &mut EqChain,
 ) -> bool {
-    // 先 EQ 后音量：抬升段会吃掉动态余量，交给软件音量留出的余量吸收，
-    // 比先放大再滤波更不容易削顶。S24/S32 输出样本宽度不同，不做 EQ。
-    if SAMPLE_BYTES.load(Ordering::Relaxed) == 2 {
-        eqc.process(data, channels as usize);
+    // Sample the decoded signal before EQ/gain. No allocation, second read or PCM mutation.
+    let level = peak16(data);
+    st.peaks.record(st.pos_frames.load(Ordering::Relaxed),st.total_frames.load(Ordering::Relaxed),level);
+    eqc.process(data, channels as usize);
+    apply_gain(data,pcm.gain());
+    if eqc.gain!=32768{for b in data.chunks_exact_mut(2){let s=i16::from_le_bytes([b[0],b[1]])as i64;
+        b.copy_from_slice(&((s*eqc.gain as i64/32768).clamp(-32768,32767)as i16).to_le_bytes());}}
+    eqc.tempo_write(pcm,data,2,st)
+}
+
+fn gain24(samples: &mut [i32], volume: i32) {
+    if volume == 100 { return; }
+    for sample in samples {
+        // The product fits in i32 even at full scale. Round symmetrically.
+        let n = *sample * volume;
+        *sample = (n + if n < 0 { -50 } else { 50 }) / 100;
     }
-    apply_gain(data);
+}
+
+fn unpack24(bytes: &[u8]) -> i32 {
+    i32::from_le_bytes([0, bytes[0], bytes[1], bytes[2]]) >> 8
+}
+
+fn write24(pcm: &mut Output, samples: &mut [i32], st: &Shared, eqc: &mut EqChain) -> bool {
+    let first = st.pos_frames.load(Ordering::Relaxed) == 0;
+    let volume = pcm.gain();
+    let low = |buf: &[i32]| buf.iter().filter(|&&x| x & 255 != 0).count();
+    let input = if first { low(samples) } else { 0 };
+    let level = peak24(samples);
+    st.peaks.record(st.pos_frames.load(Ordering::Relaxed),st.total_frames.load(Ordering::Relaxed),level);
+    eqc.process24(samples);
+    gain24(samples, volume);
+    if eqc.gain!=32768{for s in samples.iter_mut(){*s=(*s as i64*eqc.gain as i64/32768).clamp(-8388608,8388607)as i32;}}
+    if first {
+        eprintln!("audio: S24_LE samples={} low8_in={} low8_out={} volume={} eq={}",
+                  samples.len(), input, low(samples), volume, eq::enabled());
+    }
+    // Target is little endian. Keep allocation and alignment in the i32 owner.
+    let bytes = unsafe { std::slice::from_raw_parts_mut(samples.as_mut_ptr().cast::<u8>(),
+                                                    std::mem::size_of_val(samples)) };
+    eqc.tempo_write(pcm,bytes,4,st)
+}
+
+fn write_frames(pcm: &mut Output, data: &[u8], bpf: usize, st: &Shared,src:usize) -> bool {
+    if bpf == 0 || data.len() % bpf != 0 { return false; }
+    if data.is_empty(){st.pos_frames.fetch_add(src as u32,Ordering::Relaxed);return true;}
+    let pcm=match pcm {
+        Output::Local(p)=>*p,
+        Output::Bt(b)=>{
+            if !b.send(data,st) {
+                if st.finished.load(Ordering::Acquire)==0 {
+                    st.output_error("蓝牙音频已断开".into());
+                    st.finished.store(1,Ordering::Release);
+                }
+                return false;
+            }
+            st.pos_frames.fetch_add(src as u32,Ordering::Relaxed);
+            return true
+        }
+    };
     if USE_MMAP.load(Ordering::Relaxed) {
-        return write_pcm_mmap(pcm, data, channels, st);
-    }
-    let bpf = channels as usize * 2;
-    if bpf == 0 {
-        return false;
+        return write_pcm_mmap(pcm, data, bpf, st,src);
     }
     let total = data.len() / bpf;
     let mut done = 0usize;
-    let mut started = false;
     while done < total {
         let n = unsafe {
             snd_pcm_writei(
@@ -790,16 +1184,34 @@ fn write_pcm(
                 std::thread::sleep(Duration::from_millis(2));
                 continue;
             }
+            eprintln!("audio: recover err={n} at={}", st.pos_frames.load(Ordering::Relaxed));
             let r = unsafe { snd_pcm_recover(pcm, n as c_int, 1) };
             if r < 0 {
-                st.set_error(format!("write/recover failed: {}", r));
+                st.output_error(format!("write/recover failed: {}", r));
                 return false;
             }
             continue;
         }
         done += n as usize;
-        st.pos_frames.fetch_add(n as u32, Ordering::Relaxed);
-        ensure_running(pcm, &mut started);
+        let advance=(((done as u64*src as u64)/total as u64)-((done-n as usize)as u64*src as u64/total as u64))as u32;
+        st.pos_frames.fetch_add(advance,Ordering::Relaxed);
+        let pos = st.pos_frames.load(Ordering::Relaxed);
+        if pos >= 16384 && pos.saturating_sub(advance) < 16384 {
+            let mut delay: c_long = 0;
+            let rc = unsafe { snd_pcm_delay(pcm, &mut delay) };
+            eprintln!("audio: state={} delay={delay} rc={rc} written={pos}",unsafe { snd_pcm_state(pcm) });
+        }
+        // Confirm RUNNING after a complete prefill. Do not force start after
+        // just one small write, which can starve on a cold decoder/cache.
+        if unsafe { snd_pcm_state(pcm) } == 2 {
+            let mut delay: c_long = 0;
+            if unsafe { snd_pcm_delay(pcm, &mut delay) } == 0 && delay >= 8192 {
+                ensure_running(pcm, &mut false);
+            }
+        }
+        if done == total && st.pos_frames.load(Ordering::Relaxed) == n as u32 {
+            eprintln!("audio: write ok frames={n} state={}", unsafe { snd_pcm_state(pcm) });
+        }
     }
     true
 }
@@ -808,61 +1220,77 @@ fn run(mut f: Box<dyn ReadSeek + Send>, info: WavInfo, st: Arc<Shared>) {
     audio_priority();
     if let Err(e) = f.seek(SeekFrom::Start(info.data_off)) {
         st.set_error(format!("seek failed: {}", e));
+        st.finished.store(1, Ordering::Relaxed);
+        st.closed.store(1, Ordering::Release);
         return;
     }
 
-    let (pcm, out_rate) = match open_pcm(info.channels as u32, info.rate) {
+    let (pcm, out_rate) = match open_pcm(info.channels as u32, info.rate, info.bits == 24) {
         Some(p) => p,
         None => {
-            st.set_error("snd_pcm_open/set_params failed".into());
+            st.output_error("snd_pcm_open/set_params failed".into());
+            st.finished.store(1, Ordering::Relaxed);
+            st.closed.store(1, Ordering::Release);
             return;
         }
     };
+    let mut output=pcm;let pcm=&mut output;
     let mut eqc = EqChain::new(out_rate, info.channels as usize);
 
     let frames_per_chunk = 2048u64;
-    let block = info.channels as u64 * 2;
+    let block = info.channels as u64 * (info.bits / 8) as u64;
     let mut buf = vec![0u8; (frames_per_chunk * block) as usize];
+    let mut wide = Vec::<i32>::with_capacity(frames_per_chunk as usize * info.channels as usize);
+    let mut remaining = info.data_len;
     loop {
         if st.finished.load(Ordering::Relaxed) != 0 {
             break;
         }
-        if let Some(sec) = take_seek(&st) {
-            let frame = sec as u64 * info.rate as u64;
-            if f.seek(SeekFrom::Start(info.data_off + frame * block)).is_ok() {
-                ack_seek(&st, frame);
+        if let Some(request) = st.seeks.take() {
+            let frame = request.sec as u64 * info.rate as u64;
+            if frame <= info.data_len / block
+                && f.seek(SeekFrom::Start(info.data_off + frame * block)).is_ok() {
+                remaining = info.data_len - frame * block;
+                ack_seek(&st, &request, frame);
                 pcm_flush(pcm);
                 eqc.reset();
             } else {
-                ack_seek(&st, st.pos_frames.load(Ordering::Relaxed) as u64);
+                reject_seek(&st, &request);
             }
         }
-        if st.playing.load(Ordering::Relaxed) == PAUSED {
+        if eqc.waiting(pcm,&st) {
             std::thread::sleep(Duration::from_millis(20));
             continue;
         }
-        let want = match f.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => n,
-            Err(e) => {
-                st.set_error(format!("read failed: {}", e));
-                break;
-            }
-        };
-        let usable = want - want % block as usize;
-        if usable == 0 {
-            continue;
+        let usable = remaining.min(buf.len() as u64) / block * block;
+        if usable == 0 { break; }
+        let data = &mut buf[..usable as usize];
+        if let Err(e) = f.read_exact(data) {
+            st.set_error(format!("read failed: {e}"));
+            break;
         }
-        if !write_pcm(pcm, &mut buf[..usable], info.channels as u32, &st, &mut eqc) {
-            unsafe { snd_pcm_close(pcm) };
+        remaining -= usable;
+        let ok = if info.bits == 24 {
+            wide.clear();
+            wide.extend(data.chunks_exact(3).map(unpack24));
+            write24(pcm, &mut wide, &st, &mut eqc)
+        } else {
+            write_pcm(pcm, data, info.channels as u32, &st, &mut eqc)
+        };
+        if !ok {
+            unsafe { close_output(pcm) };
             st.finished.store(1, Ordering::Relaxed);
             st.closed.store(1, Ordering::Relaxed);
             return;
         }
     }
     unsafe {
-        snd_pcm_drop(pcm);
-        snd_pcm_close(pcm);
+        if st.finished.load(Ordering::Relaxed) == 0 {
+            if eqc.flush_rate(pcm,&st){pcm.finish(true);}else{pcm.finish(false);}
+        } else {
+            pcm.finish(false);
+        }
+        close_output(pcm);
     }
     st.finished.store(1, Ordering::Relaxed);
     st.closed.store(1, Ordering::Relaxed);
@@ -882,8 +1310,10 @@ fn start_flac(path: &str) -> Option<Arc<Shared>> {
     let total = si.samples.unwrap_or(0);
     let rate = si.sample_rate;
     let bits = si.bits_per_sample;
+    let rg=[32768,replay_gain(reader.get_tag("REPLAYGAIN_TRACK_GAIN").next()),replay_gain(reader.get_tag("REPLAYGAIN_ALBUM_GAIN").next())];
     drop(reader);
     let shared = Arc::new(Shared {
+        peaks:crate::media::Peaks::new(),
         pos_frames: AtomicU32::new(0),
         total_frames: AtomicU32::new(total.min(u32::MAX as u64) as u32),
         playing: AtomicU8::new(PLAYING),
@@ -892,8 +1322,7 @@ fn start_flac(path: &str) -> Option<Arc<Shared>> {
         rate: AtomicU32::new(rate),
         channels: AtomicU32::new(channels),
         bits: AtomicU32::new(bits),
-        seek_to: AtomicU32::new(SEEK_NONE),
-        seek_ack: AtomicU32::new(SEEK_NONE),
+        seeks: SeekSlot::default(),
         error: Mutex::new(None),
     });
     eprintln!(
@@ -902,7 +1331,7 @@ fn start_flac(path: &str) -> Option<Arc<Shared>> {
     );
     let st = shared.clone();
     let path = path.to_string();
-    std::thread::spawn(move || run_flac(&path, channels, rate, bits, st));
+    std::thread::spawn(move || run_flac(&path, channels, rate, bits, st,rg));
     Some(shared)
 }
 
@@ -1101,7 +1530,51 @@ impl FlacSource {
     }
 }
 
-fn run_flac(path: &str, channels: u32, rate: u32, bits: u32, st: Arc<Shared>) {
+// Publish just the low word of monotonic microseconds on MIPS32. Signed
+// wrapping distance is valid for this short window. A stale slot can never
+// defer a low-water buffer or loop indefinitely.
+static NEXT_FLIP: AtomicU32 = AtomicU32::new(0);
+pub(crate) fn reserve_flip(us: u64) {
+    NEXT_FLIP.store(us as u32, Ordering::Relaxed);
+}
+
+fn budget(remaining: i32, queued: i64, rate: u32, boundary: bool) -> u64 {
+    // A 4096-sample FLAC block may occupy almost half a refresh on X1600.
+    // Defer this burst only with >100 ms queued. Keep the low-water escape.
+    let headroom = if boundary && queued * 10 > rate as i64 { 8500 }
+        else if boundary { 4800 } else if queued * 10 > rate as i64 { 3200 } else { 1300 };
+    if remaining < 0 || remaining > headroom || queued * 1000 < rate as i64 * 50 {
+        return 0;
+    }
+    remaining as u64 + 500
+}
+
+#[test]
+fn ample_audio_reserve_only() {
+    assert_eq!(budget(7800,12000,44100,true),8300);
+    assert_eq!(budget(7800,12000,192000,true),0);
+    assert_eq!(budget(7800,12000,44100,false),0);
+    assert_eq!(budget(3000,12000,44100,false),3500);
+    assert_eq!(budget(3000,2400,44100,false),0);
+    assert_eq!(budget(400,1200,44100,true),0);
+    assert_eq!(budget(-10,12000,44100,true),0);
+}
+
+fn yield_to_flip(pcm: &mut Output, rate: u32, boundary: bool) {
+    let pcm=match pcm{Output::Local(p)=>*p,Output::Bt(_)=>return};
+    let target = NEXT_FLIP.load(Ordering::Relaxed);
+    if target == 0 { return; }
+    let left = || target.wrapping_sub(crate::monotonic_us() as u32) as i32;
+    let window=if boundary {8500} else {3200};
+    if !(0..=window).contains(&left()) { return; }
+    let mut frames: c_long = 0;
+    if unsafe { snd_pcm_delay(pcm, &mut frames) } == 0 {
+        let pause = budget(left(), frames as i64, rate, boundary);
+        if pause > 0 { std::thread::sleep(Duration::from_micros(pause)); }
+    }
+}
+
+fn run_flac(path: &str, channels: u32, rate: u32, bits: u32, st: Arc<Shared>,rg:[i32;3]) {
     audio_priority();
     let total = st.total_frames.load(Ordering::Relaxed) as u64;
     let index = parse_flac_index(path);
@@ -1115,41 +1588,46 @@ fn run_flac(path: &str, channels: u32, rate: u32, bits: u32, st: Arc<Shared>) {
             return;
         }
     };
-    let (pcm, out_rate) = match open_pcm(out_ch, rate) {
+    let (pcm, out_rate) = match open_pcm(out_ch, rate, bits > 16) {
         Some(p) => p,
         None => {
-            st.set_error("snd_pcm_open/set_params failed".into());
+            st.output_error("snd_pcm_open/set_params failed".into());
+            st.finished.store(1, Ordering::Relaxed);
+            st.closed.store(1, Ordering::Release);
             return;
         }
     };
+    let mut output=pcm;let pcm=&mut output;
     let mut eqc = EqChain::new(out_rate, out_ch as usize);
-    let shift = bits.saturating_sub(16);
+    eqc.rg=rg;eqc.stale=true;
+    let shift = bits.saturating_sub(24);
     let bpf = out_ch as usize * 2;
     // 1024 帧（约 23ms）一写：分块小一点，解码和 UI 才好交替上核心。
     let chunk_frames = 1024usize;
     let chunk_bytes = chunk_frames * bpf;
     let mut out: Vec<u8> = Vec::with_capacity(chunk_bytes + 8);
+    let mut wide = Vec::<i32>::with_capacity(chunk_frames * out_ch as usize);
     let mut fr = [0i32; 2];
     loop {
         if st.finished.load(Ordering::Relaxed) != 0 {
             break;
         }
-        while st.playing.load(Ordering::Relaxed) == PAUSED {
+        while eqc.waiting(pcm,&st) {
             if st.finished.load(Ordering::Relaxed) != 0 {
                 break;
             }
-            if let Some(sec) = take_seek(&st) {
-                let target = sec as u64 * rate as u64;
+            if let Some(request) = st.seeks.take() {
+                let target = request.sec as u64 * rate as u64;
                 match FlacSource::open(path, target, total, &index) {
                     Some(ns) => {
                         src = ns;
-                        ack_seek(&st, target);
+                        ack_seek(&st, &request, target);
                         pcm_flush(pcm);
                         eqc.reset();
                     }
                     None => {
                         eprintln!("flac seek: cannot locate frame at {} (paused)", target);
-                        ack_seek(&st, st.pos_frames.load(Ordering::Relaxed) as u64);
+                        reject_seek(&st, &request);
                     }
                 }
             }
@@ -1158,31 +1636,37 @@ fn run_flac(path: &str, channels: u32, rate: u32, bits: u32, st: Arc<Shared>) {
         if st.finished.load(Ordering::Relaxed) != 0 {
             break;
         }
-        if let Some(sec) = take_seek(&st) {
-            let target = sec as u64 * rate as u64;
+        if let Some(request) = st.seeks.take() {
+            let target = request.sec as u64 * rate as u64;
             match FlacSource::open(path, target, total, &index) {
                 Some(ns) => {
                     src = ns;
-                    ack_seek(&st, target);
+                    ack_seek(&st, &request, target);
                     pcm_flush(pcm);
                     eqc.reset();
                 }
                 None => {
                     eprintln!("flac seek: cannot locate frame at {}", target);
-                    ack_seek(&st, st.pos_frames.load(Ordering::Relaxed) as u64);
+                    reject_seek(&st, &request);
                 }
             }
         }
+        let boundary = src.block.as_ref().is_none_or(|b|
+            b.duration().saturating_sub(src.pos) < chunk_frames as u32);
+        yield_to_flip(pcm, out_rate, boundary);
         out.clear();
         let mut eof = false;
-        while out.len() < chunk_bytes {
+        wide.clear();
+        for _ in 0..chunk_frames {
             match src.next_frame(&mut fr) {
                 Some(()) => {
-                    let l = (fr[0] >> shift).clamp(-32768, 32767) as i16;
-                    out.extend_from_slice(&l.to_le_bytes());
-                    if out_ch > 1 {
-                        let r = (fr[1] >> shift).clamp(-32768, 32767) as i16;
-                        out.extend_from_slice(&r.to_le_bytes());
+                    for &value in &fr[..out_ch as usize] {
+                        if bits > 16 {
+                            wide.push(((value >> shift) << 24u32.saturating_sub(bits)).clamp(-8388608,8388607));
+                        } else {
+                            let v = (value << (16-bits)).clamp(-32768,32767) as i16;
+                            out.extend_from_slice(&v.to_le_bytes());
+                        }
                     }
                 }
                 None => {
@@ -1191,11 +1675,14 @@ fn run_flac(path: &str, channels: u32, rate: u32, bits: u32, st: Arc<Shared>) {
                 }
             }
         }
-        if out.is_empty() {
-            break;
-        }
-        if !write_pcm(pcm, &mut out, out_ch, &st, &mut eqc) {
-            unsafe { snd_pcm_close(pcm) };
+        if out.is_empty() && wide.is_empty() { break; }
+        let ok = if bits > 16 {
+            write24(pcm, &mut wide, &st, &mut eqc)
+        } else {
+            write_pcm(pcm, &mut out, out_ch, &st, &mut eqc)
+        };
+        if !ok {
+            unsafe { close_output(pcm) };
             st.finished.store(1, Ordering::Relaxed);
             st.closed.store(1, Ordering::Relaxed);
             return;
@@ -1205,8 +1692,12 @@ fn run_flac(path: &str, channels: u32, rate: u32, bits: u32, st: Arc<Shared>) {
         }
     }
     unsafe {
-        snd_pcm_drop(pcm);
-        snd_pcm_close(pcm);
+        if st.finished.load(Ordering::Relaxed) == 0 {
+            if eqc.flush_rate(pcm,&st){pcm.finish(true);}else{pcm.finish(false);}
+        } else {
+            pcm.finish(false);
+        }
+        close_output(pcm);
     }
     st.finished.store(1, Ordering::Relaxed);
     st.closed.store(1, Ordering::Relaxed);
@@ -1357,7 +1848,8 @@ struct Mp3Index {
 /// Walk the frame headers once: exact duration and cheap seeking.
 /// 顺序单遍扫描：旧实现每帧都 seek + 重读 8KB，相当于把文件重复读十几遍，
 /// 大文件建索引要好几秒。
-fn build_mp3_index(path: &str) -> Option<Mp3Index> {
+fn build_mp3_index(path: &str) -> Option<Mp3Index> {build_index_until(path,&||false)}
+fn build_index_until(path:&str,stale:&dyn Fn()->bool)->Option<Mp3Index>{
     let mut f = File::open(path).ok()?;
     let flen = f.metadata().ok()?.len();
     let mut start = 0u64;
@@ -1375,6 +1867,7 @@ fn build_mp3_index(path: &str) -> Option<Mp3Index> {
     let mut first: Option<Mp3Header> = None;
     let mut buf = vec![0u8; 128 * 1024];
     while pos + 4 <= flen {
+        if stale(){return None}
         f.seek(SeekFrom::Start(pos)).ok()?;
         let n = f.read(&mut buf).ok()?;
         if n < 4 {
@@ -1487,6 +1980,7 @@ fn start_mp3(path: &str) -> Option<Arc<Shared>> {
     };
     let channels = if hdr.mono { 1 } else { 2 };
     let shared = Arc::new(Shared {
+        peaks:crate::media::Peaks::new(),
         pos_frames: AtomicU32::new(0),
         total_frames: AtomicU32::new(0),
         playing: AtomicU8::new(PLAYING),
@@ -1496,8 +1990,7 @@ fn start_mp3(path: &str) -> Option<Arc<Shared>> {
         channels: AtomicU32::new(channels),
         // MP3 是有损格式，位深记为 0（信息面板显示“有损”）。
         bits: AtomicU32::new(0),
-        seek_to: AtomicU32::new(SEEK_NONE),
-        seek_ack: AtomicU32::new(SEEK_NONE),
+        seeks: SeekSlot::default(),
         error: Mutex::new(None),
     });
     eprintln!(
@@ -1522,6 +2015,8 @@ fn run_mp3(path: &str, st: Arc<Shared>) {
             return;
         }
     };
+    let idx=Arc::new(idx);
+    wave::share_index(path,&idx);
     eprintln!("audio: mp3 index built in {}ms", t_idx.elapsed().as_millis());
     let rate = idx.first.rate;
     let channels = if idx.first.mono { 1u32 } else { 2 };
@@ -1536,19 +2031,20 @@ fn run_mp3(path: &str, st: Arc<Shared>) {
         idx.total,
         idx.total / rate.max(1) as u64
     );
-    let (pcm, out_rate) = match open_pcm(channels, rate) {
+    let (pcm, out_rate) = match open_pcm(channels, rate, false) {
         Some(p) => p,
         None => {
-            st.set_error("mp3: snd_pcm_open failed".into());
+            st.output_error("mp3: snd_pcm_open failed".into());
             st.finished.store(1, Ordering::Relaxed);
             st.closed.store(1, Ordering::Relaxed);
             return;
         }
     };
+    let mut output=pcm;let pcm=&mut output;
     let mut eqc = EqChain::new(out_rate, channels as usize);
     let dec = unsafe { r3mp3_new() };
     if dec.is_null() {
-        unsafe { snd_pcm_close(pcm) };
+        unsafe { close_output(pcm) };
         st.set_error("mp3: cannot allocate decoder".into());
         st.finished.store(1, Ordering::Relaxed);
         st.closed.store(1, Ordering::Relaxed);
@@ -1559,7 +2055,7 @@ fn run_mp3(path: &str, st: Arc<Shared>) {
         Err(e) => {
             unsafe {
                 r3mp3_free(dec);
-                snd_pcm_close(pcm);
+                close_output(pcm);
             }
             st.set_error(format!("mp3 open: {}", e));
             st.finished.store(1, Ordering::Relaxed);
@@ -1572,6 +2068,7 @@ fn run_mp3(path: &str, st: Arc<Shared>) {
     let mut len = 0usize;
     let mut pos = 0usize;
     let mut at = 0usize; // 下一个待输出帧在索引里的序号
+    let mut positioning: Option<Arc<SeekRequest>> = None;
     let mut target = 0usize; // seek 预热：到这个序号才开始输出
     let mut out: Vec<u8> = Vec::with_capacity(1152 * 16 * channels as usize * 2);
     let mut pending = 0usize;
@@ -1590,7 +2087,14 @@ fn run_mp3(path: &str, st: Arc<Shared>) {
             .seek(SeekFrom::Start(idx.entries[at].1))
             .is_err()
         {
+            if let Some(request) = positioning.take() {
+                reject_seek(&st, &request);
+                st.set_error("MP3 seek failed".to_owned());
+            }
             break;
+        }
+        if let Some(request) = positioning.take() {
+            ack_seek(&st, &request, idx.entries[target].0);
         }
         unsafe { r3mp3_reset(dec) };
         len = 0;
@@ -1601,8 +2105,8 @@ fn run_mp3(path: &str, st: Arc<Shared>) {
             if st.finished.load(Ordering::Relaxed) != 0 {
                 break 'restart;
             }
-            if let Some(sec) = take_seek(&st) {
-                let want = sec as u64 * rate as u64;
+            if let Some(request) = st.seeks.take() {
+                let want = request.sec as u64 * rate as u64;
                 let s = match idx.entries.binary_search_by(|e| e.0.cmp(&want)) {
                     Ok(i) => i,
                     Err(i) => i.saturating_sub(1),
@@ -1610,12 +2114,12 @@ fn run_mp3(path: &str, st: Arc<Shared>) {
                 // 多退 8 帧预热：MP3 的 bit reservoir 依赖前几帧的数据。
                 target = s;
                 at = s.saturating_sub(8);
-                ack_seek(&st, idx.entries[s].0);
+                positioning = Some(request);
                 pcm_flush(pcm);
                 eqc.reset();
                 continue 'restart;
             }
-            if st.playing.load(Ordering::Relaxed) == PAUSED {
+            if eqc.waiting(pcm,&st) {
                 std::thread::sleep(Duration::from_millis(20));
                 continue;
             }
@@ -1693,7 +2197,7 @@ fn run_mp3(path: &str, st: Arc<Shared>) {
                     if !write_pcm(pcm, &mut out, channels, &st, &mut eqc) {
                         unsafe {
                             r3mp3_free(dec);
-                            snd_pcm_close(pcm);
+                            close_output(pcm);
                         }
                         st.finished.store(1, Ordering::Relaxed);
                         st.closed.store(1, Ordering::Relaxed);
@@ -1711,12 +2215,39 @@ fn run_mp3(path: &str, st: Arc<Shared>) {
     }
     unsafe {
         r3mp3_free(dec);
-        snd_pcm_drop(pcm);
-        snd_pcm_close(pcm);
+        if st.finished.load(Ordering::Relaxed) == 0 {
+            if eqc.flush_rate(pcm,&st){pcm.finish(true);}else{pcm.finish(false);}
+        } else {
+            pcm.finish(false);
+        }
+        close_output(pcm);
     }
     st.finished.store(1, Ordering::Relaxed);
     st.closed.store(1, Ordering::Relaxed);
     eprintln!("audio: mp3 finished");
+}
+
+#[cfg(test)]
+#[test]
+fn seek_slot_coalesces_queued_requests_and_isolates_late_acknowledgements() {
+    let slot = SeekSlot::default();
+    assert!(slot.take().is_none());
+    let first = SeekRequest::new(50);
+    slot.replace(first.clone());
+    let working = slot.take().unwrap();
+    let skipped = SeekRequest::new(25);
+    slot.replace(skipped.clone());
+    let last = SeekRequest::new(50);
+    slot.replace(last.clone());
+    working.acknowledge(2_205_000, true);
+    assert_eq!(first.acknowledged(), Some((2_205_000, true)));
+    assert_eq!(last.acknowledged(), None);
+    let current = slot.take().unwrap();
+    assert!(Arc::ptr_eq(&current, &last));
+    current.acknowledge(0, false);
+    assert_eq!(last.acknowledged(), Some((0, false)));
+    assert_eq!(skipped.acknowledged(), None);
+    assert!(slot.take().is_none());
 }
 
 #[cfg(test)]
@@ -1737,4 +2268,69 @@ mod id3_tests {
         let tag = *b"\xff\xfb\x90\x44\x00\x00\x00\x00\x00\x00";
         assert_eq!(id3v2_tag_len(&tag), None);
     }
+}
+
+#[cfg(test)]
+mod native_depth {
+    use super::*;
+    #[test]
+    fn packed_sign_and_gain() {
+        assert_eq!(unpack24(&[0,0,128]), -8388608);
+        assert_eq!(unpack24(&[255,255,127]), 8388607);
+        assert_eq!(unpack24(&[255,255,255]), -1);
+        let mut x = [-8388608,8388607,-257,257,-1,1,0];
+        let original = x;
+        gain24(&mut x, 100);
+        assert_eq!(x,original);
+        gain24(&mut x, 50);
+        assert_eq!(x,[-4194304,4194304,-129,129,-1,1,0]);
+        gain24(&mut x, 0);
+        assert_eq!(x,[0;7]);
+    }
+}
+
+#[test]
+fn metering_keeps_sample_bits_and_saturates_negative_full_scale() {
+    let pcm = [0_u8, 128, 255, 127];
+    let high = [-8_388_608, 8_388_607, 0x123456, -1];
+    let before = high;
+    assert_eq!(peak16(&pcm), 255);
+    assert_eq!(peak24(&high), 255);
+    assert_eq!(peak24(&[0x400041]), 128);
+    assert_eq!(peak16(&[0, 64]), 128);
+    assert_eq!(peak24(&[]), 0);
+    assert_eq!(high, before);
+    assert_eq!(unpack24(&[0x56, 0x34, 0x12]), high[2]);
+}
+
+#[test]
+fn processing_maps_bands_and_channel_layout_without_unrequested_gain(){
+    let mut p=crate::shell::preferences::Preferences::default();
+    let flat=eq::Profile::new(|k|p.get(k));
+    assert_eq!(flat.matrix,[32768,0,0,32768]);assert_eq!(flat.speed,100);
+    for &(l,r) in &[(-8388608,8388607),(21,817),(-300,2)]{assert_eq!(mix_pair(flat.matrix,l,r),(l,r));}
+    p.set("swap",1);let swapped=eq::Profile::new(|k|p.get(k));
+    assert_eq!(mix_pair(swapped.matrix,17,-3),(-3,17));
+    p.set("mono",1);p.set("eqType",1);p.set("g1",3);
+    let p1=eq::Profile::new(|k|p.get(k));
+    assert_eq!(mix_pair(p1.matrix,17,-3),(7,7));
+    for rate in [44100,48000,88200,96000,176400,192000] {
+        let (a,n,cut)=p1.bands(rate,true,[0;5],0);
+        assert_eq!((a[1],n,cut),((62,3000,14),10,-3000));
+        let (a,n,cut)=flat.bands(rate,true,[12,5,6,-1,12],-12);
+        assert_eq!((a[2],n,cut),((910,6000,0),5,-12000));
+        assert_eq!(p1.bands(rate,false,[0;5],0).1,0);
+        assert_eq!(flat.bands(rate,false,[12;5],-12).2,0);
+    }
+    for rate in [0,192001,352800,384000] {
+        assert_eq!(p1.bands(rate,true,[0;5],0).1,0);
+        assert_eq!(flat.bands(rate,true,[12;5],-12).2,0);
+    }
+    let (shape,n,cut)=p1.bands(44100,true,[0;5],0);
+    assert_eq!((shape[1],n,cut),((62,3000,14),10,-3000));
+    p.set("eqType",2);p.set("q1",17);p.set("tone",1);p.set("tone0",10);
+    let peq=eq::Profile::new(|k|p.get(k));let (shape,n,cut)=peq.bands(96000,true,[0;5],0);
+    assert_eq!((shape[1].2,n,cut),(17,15,-2500));
+    assert_eq!(replay_gain(None),32768);assert_eq!(replay_gain(Some("nan")),32768);
+    assert!((16420..16430).contains(&replay_gain(Some("-6.0 dB"))));
 }

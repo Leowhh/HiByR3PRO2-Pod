@@ -1,364 +1,991 @@
-//! 桌面：iOS 风格的应用网格加音乐小组件。
-//!
-//! 图标由 `icons` 按苹果的视觉规则烘成位图，本 APP 自己持有网格布局、背景
-//! 与图标缓存；播放、主题与设备状态来自宿主。
-//!
-//! 交互按 iOS 桌面的习惯来：
-//! - 长按图标或小组件进入编辑态，图块开始轻微抖动；
-//! - 编辑态下拖动图标，松手落到最近格子并与该格交换；
-//! - 编辑态下拖动小组件，松手按落点高低停在图标区上方或下方；
-//! - 点按空白处、点按状态栏退出编辑态。布局变化经宿主写进配置文件。
-
-use crate::canvas::{rgb, Canvas};
-use crate::font::Text;
-use crate::motion::ease_out;
-use crate::shell::app::App;
-use crate::shell::{fmt_time, glow, lerp_rect, Action, Rect, Route, Shell, H, W};
-use crate::theme::{icon, Icon, CONTENT_W, MARGIN};
-
-use super::icons::{self, Art, IMG, PAD};
-
-/// 长按进入编辑态的时长。
-const LONG_PRESS_MS: u64 = 460;
-/// 松手后图块归位的时长。
-const SETTLE_MS: u64 = 200;
-/// 抖动换向的间隔。
-const JIGGLE_MS: u64 = 70;
-/// 拖动超过这个距离就不再算长按。
-const TAP_SLOP: i32 = 28;
-
-pub struct HomeApp {
-    bg: Option<Vec<u16>>,
-    icons: Option<Vec<(Vec<u16>, Vec<u8>)>>,
-    pressed: Option<(HomeHit, Rect, u64)>,
-    drag: HomeDrag,
-    /// 每个格子里放的是 `home_apps` 的哪个下标。
-    order: [usize; 4],
-    /// 小组件停在图标区上方还是下方。
-    widget_bottom: bool,
-    /// 编辑态：图块抖动且可拖动。
-    edit: bool,
-    edit_t0: u64,
-    lift: Option<Lift>,
-    touch: (i32, i32),
-    exit_on_up: bool,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum HomeHit {
-    Widget,
-    Play,
-    App(usize),
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum HomeDrag {
-    None,
-    Pending { x0: i32, y0: i32 },
-}
-
-/// 编辑态里被手指拿起来的图块。
-#[derive(Clone, Copy)]
-struct Lift {
-    item: HomeHit,
-    rect: Rect,
-    ox: i32,
-    oy: i32,
-    /// 松手归位：起点、终点与开始时刻。
-    settle: Option<(Rect, Rect, u64)>,
-}
-
-fn shifted(r: Rect, dx: i32, dy: i32) -> Rect {
-    Rect {
-        x: r.x + dx,
-        y: r.y + dy,
-        ..r
+//! Rev6 launcher. The working copy lives here until Done, never in the settings file.
+use super::icons::{sky, symbol, tile};
+use crate::{
+    canvas::{rgb, Canvas},
+    font::Text,
+    motion::{ease_out, finish, Tween},
+    shell::{app::App, lerp_rect, Action, Rect, Route, Shell, ART_B},
+};
+#[path="pager.rs"]
+mod pager;
+const WHITE: u16 = 0xffff;
+const GRID: [u8; 12] = [10, 10, 1, 2, 3, 4, 0, 0, 0, 0, 0, 0];
+const GROUPS: [&[u8]; 3] = [&[10, 12, 13, 17, 14, 18, 19, 20], &[1, 2, 3, 4, 5], &[6, 7, 8, 9, 16]];
+fn title(id: u8) -> &'static str {
+    match id {
+        1 => "音乐",
+        2 => "听书",
+        3 => "时钟",
+        4 => "设置",
+        5 => "文件管理",
+        6 => "文件夹",
+        7 => "均衡器",
+        8 => "专辑",
+        9 => "歌手",
+        10 => "正在播放",
+        12 => "时钟与日期",
+        13 => "接下来",
+        14 => "数字时钟",
+        16 => "歌单",
+        17 => "听歌统计",18=>"睡眠定时",19=>"我喜欢",20=>"电池",
+        _ => "",
     }
 }
-
-impl HomeApp {
-    pub fn new() -> HomeApp {
-        HomeApp {
-            bg: None,
-            icons: None,
-            pressed: None,
-            drag: HomeDrag::None,
-            order: [0, 1, 2, 3],
-            widget_bottom: false,
-            edit: false,
-            edit_t0: 0,
-            lift: None,
-            touch: (0, 0),
-            exit_on_up: false,
+fn route(id: u8) -> Route {
+    match id {
+        2 => Route::Books,
+        3 | 12 | 14 | 18 => Route::Clock,
+        4 | 7 | 17 | 20 => Route::Settings,
+        5 => Route::Files,
+        10 | 13 | 19 => Route::NowPlaying,
+        _ => Route::Library,
+    }
+}
+fn wide(id: u8) -> bool {
+    matches!(id, 10 | 12 | 13 | 17)
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Grid([u8; 12]);
+impl Grid {
+    fn parse(s: &str) -> Option<Self> {
+        let ids: Vec<_> = s
+            .strip_prefix("v2 ")?
+            .split_whitespace()
+            .map(str::parse::<u8>)
+            .collect::<Result<_, _>>()
+            .ok()?;
+        let g = Grid(ids.try_into().ok()?);
+        let mut seen = [false; 21];
+        for (i, &id) in g.0.iter().enumerate() {
+            if id == 0 {
+                continue;
+            }
+            if title(id).is_empty() || wide(id) && g.0[i ^ 1] != id {
+                return None;
+            }
+            if wide(id) && i % 2 == 1 {
+                continue;
+            }
+            if std::mem::replace(&mut seen[id as usize], true) {
+                return None;
+            }
+        }
+        Some(g)
+    }
+    fn encode(self) -> String {
+        format!("v2 {}\n", self.0.map(|id| id.to_string()).join(" "))
+    }
+    fn remove(&mut self, i: usize) {
+        if wide(self.0[i]) {
+            self.0[i ^ 1] = 0
+        }
+        self.0[i] = 0;
+    }
+    fn place(&mut self, i: usize, id: u8) -> bool {
+        if self.0.contains(&id) || self.0[i] != 0 || wide(id) && self.0[i ^ 1] != 0 {
+            return false;
+        }
+        self.0[i] = id;
+        if wide(id) {
+            self.0[i ^ 1] = id
+        }
+        true
+    }
+    fn swap(&mut self, i: usize, j: usize) {
+        if wide(self.0[i]) || wide(self.0[j]) {
+            self.0.swap(i & !1, j & !1);
+            self.0.swap(i | 1, j | 1);
+        } else {
+            self.0.swap(i, j)
         }
     }
+}
+#[derive(Clone, Copy, PartialEq)]
+enum View {
+    Desk,
+    Edit,
+    Picker(usize),
+    All,
+}
+struct Press {
+    x: i32,
+    y: i32,
+    at: u64,
+    held: bool,
+    moved: bool,
+    horizontal: bool,
+    feedback: bool,
+    carry: i32,
+}
+pub struct HomeApp {
+    deck:pager::Deck,
+    contacts: pager::Contacts,
+    grid: Grid,
+    saved: Grid,
+    undo: Vec<Grid>,
+    page: usize,
+    slide: Option<(i32, u64, i32)>,
+    overlay: Option<(View,bool,Tween)>,
+    list_frame: Vec<u16>,
+    view: View,
+    adding: u8,
+    scroll: i32,
+    picker:crate::motion::ScrollState,
+    next_jiggle: u64,
+    next_second: Option<u64>,
+    press: Option<Press>,
+    finger: (i32, i32),
+    lift: Option<usize>,
+    settle: Option<(usize, Rect, u64)>,
+    last: Option<(Route, Rect)>,
+}
+fn progress_fill(c:&mut Canvas,x:i32,y:i32,w:i32,ht:i32,progress:i32) {
+    let fill=(w-72)*progress.clamp(0,1024)/1024;
+    if fill>0 { c.rrect(x+36,y+ht-20,fill,5,2,WHITE); }
+}
+fn listening_bars(times:&[u32;7])->[i32;7] {
+    let max=times.iter().copied().max().unwrap_or(0).max(1);
+    times.map(|v|(84*v as i64/max as i64).max(5) as i32)
+}
+fn plus(c: &mut Canvas, x: i32, y: i32, col: u16) {
+    c.rrect(x - 10, y - 1, 21, 3, 1, col);
+    c.rrect(x - 1, y - 10, 3, 21, 1, col);
+}
+pub(crate) fn bold(f: &mut Text, c: &mut Canvas, x: i32, y: i32, s: &str, sz: f32, col: u16) {
+    f.draw(c, x, y, s, sz, col, 255);
+    f.draw(c, x + 1, y, s, sz, col, 155);
+}
+impl HomeApp {
+    pub fn new() -> Self {
+        Self {
+            deck:pager::Deck::default(),
+            contacts: pager::Contacts::default(),
+            grid: Grid(GRID),
+            saved: Grid(GRID),
+            undo: vec![],
+            page: 0,
+            slide: None,
+            overlay:None,
+            list_frame:Vec::new(),
+            view: View::Desk,
+            adding: 0,
+            scroll:0,picker:Default::default(),
+            next_jiggle: 0,
+            next_second: None,
+            press: None,
+            finger: (0, 0),
+            lift: None,
+            settle: None,
+            last: None,
+        }
+    }
+    fn edit(&mut self) {
+        self.scroll=0;self.picker.cancel();
+        self.saved = self.grid;
+        self.undo.clear();
+        self.view = View::Edit;
+        self.next_jiggle = 0;
+        self.adding = 0;
+    }
+    fn finish(&mut self, h: &mut Shell, save: bool) {
+        if !save {
+            self.grid = self.saved
+        } else if self.grid != self.saved {
+            h.push_action(Action::HomeLayout(self.grid.encode()));
+            self.saved = self.grid
+        }
+        self.view = View::Desk;
+        self.last = None;
+        self.lift = None;
+        self.settle = None;
+        self.adding = 0;
+        if self.grid.0[6..] == [0; 6] {
+            self.page = 0
+        }
+        h.invalidate_home();
+    }
+    fn log(&mut self, before: Grid) {
+        if before != self.grid {
+            if self.undo.len() >= 32 {
+                self.undo.remove(0);
+            }
+            self.undo.push(before)
+        }
+    }
+    fn first(&self) -> usize {
+        self.page * 6
+    }
+    fn parked_offset(&self)->Option<i32>{
+        if self.view!=View::Desk || !self.deck.ready() {return None;}
+        self.deck.painted_left.map(|x|x+self.page as i32*480).filter(|x|x.abs()<480)
+    }
+    fn display_offset(&self, now: u64) -> i32 {
+        if self.slide.is_some() || !self.tracking_page(now) {return self.slide_offset(now);}
+        let p=self.press.as_ref().unwrap();
+        // Split the first report only until its first displaced frame is
+        // actually painted. A short blocking pan can leave < 8 ms before
+        // the next draw. Repeating the time-based split then rounds a
+        // 2-pixel move to 1 twice. A re-grab starts at carry, not zero.
+        let x = if self.parked_offset().is_some_and(|last| last != p.carry) {
+            self.contacts.position(now, self.finger.0)
+        } else {
+            self.contacts.sample(p.at, now, self.finger.0)
+        };
+        let dx = x - p.x + p.carry;
+        if self.page==0 {dx.clamp(-480,0)} else {dx.clamp(0,480)}
+    }
+    fn slide_offset(&self, now: u64) -> i32 {
+        if let Some((distance, start, velocity)) = self.slide {
+            return pager::settling(distance,velocity,now.saturating_sub(start));
+        }
+        if self.lift.is_some() || !matches!(self.view,View::Desk|View::Edit)
+            || self.view==View::Desk && self.grid.0[6..]==[0;6] && self.page==0 {
+            return 0;
+        }
+        let Some(p)=&self.press else {return 0};
+        if !p.horizontal { return 0; }
+        let dx=self.finger.0-p.x+p.carry;
+        if self.page==0 { dx.clamp(-480,0) } else {dx.clamp(0,480)}
+    }
 
-    fn ensure_bg(&mut self, host: &Shell) {
-        if self.bg.is_some() {
+    fn list_position(&self,now:u64) -> Option<(View,bool,i32)> {
+        if let Some((view,side,t))=self.overlay {return Some((view,side,t.value(now)))}
+        let p=self.press.as_ref()?;
+        if !p.moved || p.held {return None}
+        let dx=(self.finger.0-p.x).max(0);
+        match self.view {
+            View::Desk if !p.horizontal && self.finger.1<p.y =>
+                Some((View::All,false,720+self.finger.1-p.y)),
+            View::Picker(_) | View::All if p.horizontal => Some((self.view,true,dx)),
+            _=>None
+        }
+    }
+    fn slot(&self, x: i32, y: i32) -> Option<usize> {
+        let (top, step) = if self.view == View::Edit {
+            (111, 159)
+        } else {
+            (55, 204)
+        };
+        if !(top..top + step * 3).contains(&y) {
+            return None;
+        }
+        let i = self.first() + ((y - top) / step) as usize * 2 + usize::from(x >= 240);
+        Some(if wide(self.grid.0[i]) { i & !1 } else { i })
+    }
+    fn rect(&self, i: usize) -> Rect {
+        let wide = wide(self.grid.0[i]);
+        let row = (i % 6 / 2) as i32;
+        let col = (i % 2) as i32;
+        if self.view == View::Edit {
+            Rect {
+                x: if wide { 23 } else { 23 + col * 223 },
+                y: 117 + row * 159,
+                w: if wide { 434 } else { 211 },
+                h: 148,
+            }
+        } else if matches!(self.grid.0[i],14|18..=20) {
+            Rect{x:35+225*col,y:74+204*row,w:184,h:170}
+        } else if wide {
+            Rect {
+                x: 21,
+                y: 69 + 204 * row,
+                w: 438,
+                h: 180,
+            }
+        } else {
+            Rect {
+                x: 67 + 225 * col,
+                y: 78 + 204 * row,
+                w: 120,
+                h: 120,
+            }
+        }
+    }
+    fn next_song(h:&Shell)->Option<usize>{
+        let cur=h.playback.track_index()?;
+        let pos=if h.queue.is_empty(){cur}else{h.queue_pos(cur)};
+        h.queue_get(pos+1).or_else(||if h.mode()==3{h.queue_get(0)}else{None})
+    }
+    // Direct rendering and the desktop cache share the same value painter.
+    // The cache restores only the area below the changing ink before repainting it.
+    fn paint_value(h:&Shell, f:&mut Text, c:&mut Canvas, id:u8, r:Rect, pen:i32) {
+        let (x,w)=(r.x,r.w);
+        let (cx,cy)=(x+w/2,r.y+r.h/2);
+        match id {
+            12 => {
+                let time=h.clock_label();
+                f.draw(c,pen,cy+7,&time,if time.len()>5{46.}else{64.},WHITE,255);
+            }
+            14 => {
+                let time=h.clock_label();
+                f.draw_center(c,x,x+w,cy+5,&time,if time.len()>5{34.}else{48.},WHITE,255);
+            }
+            17 => {
+                bold(f,c,x+30,cy+37,&format!("{} 分钟",h.prefs.listening[6]/60000),34.,WHITE);
+                for (j,height) in listening_bars(&h.prefs.listening).into_iter().enumerate(){
+                    c.rrect_alpha(x+w-200+j as i32*25,cy+42-height,18,height,8,WHITE,if j==6{255}else{146});
+                }
+            }
+            18..=20 => {
+                let (ic,value,color)=match id{
+                    18=>("moon",if h.prefs.sleep_end{"本曲结束"}else if h.prefs.sleeping(){"计时中"}else{"未设置"}.to_owned(),WHITE),
+                    19=>("heartOn",format!("{} 首",h.favorites.values().map(|s|s.len()).sum::<usize>()),rgb(255,96,125)),
+                    _=>("battery",format!("{}%",h.device.battery),if h.device.charging{rgb(106,255,157)}else{WHITE}),
+                };
+                if id==20 && !h.device.charging{
+                    c.rrect_outline(cx-21,cy-55,40,23,6,WHITE,205);
+                    c.rrect(cx+21,cy-48,3,9,1,WHITE);
+                    let amount=31*h.device.battery.clamp(0,100)/100;
+                    if amount>0{c.rrect(cx-17,cy-51,amount,15,3.min(amount/2),if h.device.battery<16{rgb(255,88,75)}else{WHITE});}
+                }else{symbol(c,ic,cx,cy-43,color);}
+                let fs=if f.width(&value,33.)>w-16{26.}else{33.};
+                f.draw_center(c,x,x+w,cy+19,&value,fs,WHITE,255);
+            }
+            _ => {}
+        }
+    }
+    fn item(&self, h: &mut Shell, c: &mut Canvas, f: &mut Text, i: usize, r: Rect) {
+        self.item_layer(h,c,f,i,r,None)
+    }
+    fn item_layer(&self,h:&mut Shell,c:&mut Canvas,f:&mut Text,i:usize,r:Rect,mut hands:Option<&mut Vec<pager::Hands>>) {
+        let id = self.grid.0[i];
+        let edit = self.view == View::Edit;
+        let x = r.x;
+        let y = r.y;
+        let cx = x + r.w / 2;
+        let cy = y + r.h / 2;
+        if edit {
+            c.rrect_alpha(
+                x,
+                y,
+                r.w,
+                r.h,
+                30,
+                WHITE,
+                if self.adding != 0 && id == 0 { 55 } else { 16 },
+            );
+            c.rrect_outline(x, y, r.w, r.h, 30, WHITE, 85);
+        }
+        if id == 0 {
+            if edit {
+                plus(c, cx, cy, WHITE)
+            }
             return;
         }
-        let t = host.th;
-        let mut v = vec![0u16; (W * H) as usize];
-        {
-            let mut cv = Canvas::new(&mut v, W as usize, W, H);
-            if t.dark {
-                cv.gradient_v(0, 0, W, H, rgb(17, 18, 26), rgb(7, 8, 11));
-                glow(&mut cv, 260, 220, 330, rgb(139, 92, 246), 24);
-                glow(&mut cv, 110, 560, 300, rgb(255, 184, 107), 15);
+        if wide(id) {
+            let (x, y, w, ht) = if edit {
+                (x + 14, y, r.w - 28, r.h)
             } else {
-                cv.gradient_v(0, 0, W, H, rgb(252, 252, 255), rgb(231, 232, 240));
-                glow(&mut cv, 270, 220, 330, rgb(255, 170, 90), 12);
-                glow(&mut cv, 100, 580, 300, rgb(139, 92, 246), 8);
+                (x, y, r.w, r.h)
+            };
+            if h.prefs.get("paper")<2 {c.blit_crop_rrect(
+                sky(true),
+                480,
+                x.clamp(0, 480 - w),
+                y.clamp(0, 720 - ht),
+                w,
+                ht,
+                x,
+                y,
+                w,
+                ht,
+                35,
+                250,
+            );}
+            c.rrect_alpha(x, y, w, ht, 35, rgb(26, 30, 54), 83);
+            c.rrect_alpha(x, y, w, ht, 35, WHITE, 24);
+            c.rrect_outline(x, y, w, ht, 35, WHITE, 158);
+            if id==12 {
+                let size=if edit{104}else{117};
+                // Keep the dial and date anchored across 9:59 → 10:00.
+                let (template,fs)=if h.prefs.get("clock24")==0{("00:00 PM",46.)}else{("00:00",64.)};
+                let dx=x+(w-size-25-f.width(template,fs).max(f.width(&h.device.date_line,21.)))/2;
+                let stamp=if let Some(out)=hands.as_mut(){out.push((i,dx+size/2,cy,size));""}else{h.device.time.as_str()};
+                super::icons::timed_tile(c,3,dx+size/2,cy,size,stamp,h.prefs.get("glass"),h.wall().rem_euclid(60) as i32);
+                if hands.is_none(){Self::paint_value(h,f,c,id,r,dx+size+25);}
+                f.draw(c,dx+size+25,cy+43,&h.device.date_line,21.,WHITE,230);
+            }else if id==17 {
+                symbol(c,"wavePro",x+43,cy-31,WHITE);
+                f.draw(c,x+66,cy-23,"今日聆听",22.,WHITE,225);
+                if hands.is_none(){Self::paint_value(h,f,c,id,Rect{x,w,..r},0);}
+            } else if id == 13 {
+                let next=Self::next_song(h);
+                if next.is_none() && h.playback.is_loaded(){h.ensure_art_for_playback();}
+                let size=if edit{108}else{123};
+                let tx=x+size+43;
+                symbol(c,"queue",tx+13,cy-40,WHITE);
+                f.draw(c,tx+37,cy-33,"接下来",21.,WHITE,224);
+                let path=if let Some(t)=next.and_then(|j|h.tracks.get(j)) {
+                    let title=f.ellipsize(&t.title,29.,x+w-tx-17);
+                    let artist=f.ellipsize(&t.artist,22.,x+w-tx-17);
+                    bold(f,c,tx,cy+13,&title,29.,WHITE);
+                    f.draw(c,tx,cy+46,&artist,22.,WHITE,223);
+                    Some(t.path.clone())
+                }else{
+                    bold(f,c,tx,cy+19,"队列为空",28.,WHITE);None
+                };
+                if let Some(path)=path{
+                    h.with_app(Route::Library,|app,_|app.thumbnail(c,&path,x+22,cy-size/2,size,false));
+                }else if let Some(a)=h.art().filter(|_|h.playback.is_loaded()){
+                    c.blit_scaled_rrect(&a.big,ART_B as usize,ART_B as usize,x+22,cy-size/2,size,size,18,255);
+                }else{tile(c,13,x+22+size/2,cy,size,&h.device.time,h.prefs.get("glass"));}
+            } else {
+                let size = if edit { 116 } else { 128 };
+                let ax = x + 19;
+                let ay = cy - size / 2 - 4;
+                let loaded = h.playback.is_loaded();
+                if loaded {
+                    h.ensure_art_for_playback();
+                }
+                if let Some(a) = h.art().filter(|_| loaded) {
+                    c.blit_scaled_rrect(
+                        &a.big,
+                        ART_B as usize,
+                        ART_B as usize,
+                        ax,
+                        ay,
+                        size,
+                        size,
+                        21,
+                        255,
+                    );
+                } else {
+                    tile(c, 1, ax + size / 2, ay + size / 2, size, &h.device.time,h.prefs.get("glass"))
+                }
+                let tx = ax + size + 20;
+                let sz = if edit { 30. } else { 35. };
+                let label = f.ellipsize(
+                    if loaded {
+                        h.playback.title()
+                    } else {
+                        "暂无播放"
+                    },
+                    sz,
+                    x + w - tx - 58,
+                );
+                bold(f, c, tx, cy - 38, &label, sz, WHITE);
+                let artist = f.ellipsize(
+                    if loaded {
+                        h.playback.subtitle()
+                    } else {
+                        "轻点选择音乐"
+                    },
+                    27.,
+                    x + w - tx - 20,
+                );
+                f.draw(c, tx, cy - 9, &artist, 27., WHITE, 222);
+                symbol(c, "queue", x + w - 35, cy - 39, WHITE);
+                for (label, pos) in [
+                    ("prev", tx + 26),
+                    (
+                        if h.playback.playing { "pause" } else { "play" },
+                        (tx + x + w - 12) / 2,
+                    ),
+                    ("next", x + w - 52),
+                ] {
+                    symbol(c, label, pos, cy + 36, WHITE)
+                }
+                let len = w - 72;
+                c.rrect_alpha(x + 36, y + ht - 20, len, 5, 2, WHITE, 70);
+                if hands.is_none() {
+                    progress_fill(c,x,y,w,ht,h.playback.progress_1024());
+                }
             }
-        }
-        self.bg = Some(v);
-    }
-
-    // ---- 几何 ------------------------------------------------------------
-
-    fn widget_rect(&self) -> Rect {
-        Rect {
-            x: MARGIN,
-            y: if self.widget_bottom { 458 } else { 100 },
-            w: CONTENT_W,
-            h: 232,
-        }
-    }
-
-    fn play_rect(&self) -> Rect {
-        let r = self.widget_rect();
-        Rect {
-            x: r.x + r.w - 92,
-            y: r.y + 156,
-            w: 64,
-            h: 64,
-        }
-    }
-
-    /// 第 `slot` 格的图标方框（2 列 × 2 行）。
-    fn icon_rect(&self, slot: usize) -> Rect {
-        let col = (slot % 2) as i32;
-        let row = (slot / 2) as i32;
-        let top = if self.widget_bottom { 118 } else { 358 };
-        Rect {
-            x: 96 + col * 176,
-            y: top + row * 170,
-            w: 112,
-            h: 112,
-        }
-    }
-
-    /// 命中哪一格（连图标下面的文字一起算）。
-    fn slot_hit(&self, x: i32, y: i32) -> Option<usize> {
-        (0..4).find(|&slot| {
-            let r = self.icon_rect(slot);
-            Rect {
-                x: r.x - 12,
-                y: r.y - 8,
-                w: r.w + 24,
-                h: r.h + 66,
+        } else if matches!(id,14|18..=20) {
+            let w=if edit{178}else{r.w};
+            let ht=r.h;
+            let x=cx-w/2;
+            if h.prefs.get("paper")<2{
+                c.blit_crop_rrect(sky(true),480,x.clamp(0,480-w),y.clamp(0,720-ht),w,ht,x,y,w,ht,35,250);
             }
-            .contains(x, y)
-        })
+            c.rrect_alpha(x,y,w,ht,35,rgb(26,30,54),83);
+            c.rrect_alpha(x,y,w,ht,35,WHITE,28);
+            c.rrect_outline(x,y,w,ht,35,WHITE,150);
+            if hands.is_none(){Self::paint_value(h,f,c,id,Rect{x,w,..r},0);}
+            if id==14{
+                let date=h.device.date_line.split("星期").next().unwrap_or("").replace(' ',"");
+                f.draw_center(c,x,x+w,cy+41,&date,22.,WHITE,224);
+            }else{
+                f.draw_center(c,x,x+w,cy+51,title(id),21.,WHITE,225);
+            }
+        } else {
+            let sz = if edit { 100 } else { 120 };
+            let stamp=match (id,hands.as_mut()){
+                (3,Some(out))=>{out.push((i,cx,y+60,sz));""},
+                _=>h.device.time.as_str()
+            };
+            super::icons::timed_tile(
+                c,
+                id,
+                cx,
+                y + 56 + if edit { 0 } else { 4 },
+                sz,
+                stamp,h.prefs.get("glass"),
+                if id==3{h.wall().rem_euclid(60) as i32}else{0},
+            );
+            if matches!(id,6..=9|16){
+                let px=cx+sz/2-8;let py=y+sz-9;
+                c.circle_aa(px,py,15,WHITE);
+                c.line(px-6,py+6,px+5,py-5,3,0);c.line(px-4,py-5,px+5,py-5,3,0);c.line(px+5,py-5,px+5,py+4,3,0);
+            }
+            let py = if edit { y + 137 } else { y + 157 };
+            let px = if edit { 25. } else { 30. };
+            f.draw_center(c, cx - 95, cx + 95, py + 2, title(id), px, 0, 170);
+            f.draw_center(c, cx - 95, cx + 95, py, title(id), px, WHITE, 255);
+        }
+        if edit {
+            c.circle_aa(x + 16, y + 17, 18, WHITE);
+            c.rrect(x + 7, y + 16, 18, 3, 1, 0);
+        }
     }
-
-    fn app_at(&self, slot: usize) -> Route {
-        home_apps()[self.order[slot]].1
-    }
-
-    // ---- 编辑态 ----------------------------------------------------------
-
-    /// 抖动：iOS 是靠微旋转，这里没有旋转图元，用两像素级的错位代替，
-    /// 每块图块相位错开，看上去就是一片在轻轻晃动。
-    fn jiggle(&self, now: u64, phase: usize) -> (i32, i32) {
-        const STEP: [(i32, i32); 8] = [
-            (2, 0),
-            (2, -1),
-            (0, -2),
-            (-2, -1),
-            (-2, 0),
-            (-1, 1),
-            (0, 2),
-            (1, 1),
-        ];
-        let t = (now.saturating_sub(self.edit_t0) / JIGGLE_MS + phase as u64 * 3) % 8;
-        STEP[t as usize]
-    }
-
-    fn begin_edit(&mut self, _host: &mut Shell, now: u64, hit: HomeHit) {
-        let (item, rect) = match hit {
-            HomeHit::App(slot) => (HomeHit::App(slot), self.icon_rect(slot)),
-            _ => (HomeHit::Widget, self.widget_rect()),
+    fn list(&self, h: &Shell, c: &mut Canvas, f: &mut Text) {
+        let mut t = h.th;
+        if t.dark {
+            t.surf = rgb(33, 34, 37);
+            t.surf3 = rgb(48, 49, 53);
+            t.text2 = rgb(162, 162, 166);
+        }
+        let all = self.view == View::All;
+        let accent = rgb(255, 94, 32);
+        c.fill(if t.dark { rgb(17, 18, 20) } else { t.bg });
+        symbol(c, "back", 36, 80, t.text);
+        f.draw_center(
+            c,
+            0,
+            480,
+            91,
+            if all {
+                "全部应用"
+            } else {
+                "添加到主屏幕"
+            },
+            34.,
+            t.text,
+            255,
+        );
+        let group = if let View::Picker(tab) = self.view {
+            tab
+        } else {
+            1
         };
-        let (tx, ty) = self.touch;
-        self.edit = true;
-        self.edit_t0 = now;
-        self.pressed = None;
-        self.drag = HomeDrag::None;
-        self.exit_on_up = false;
-        self.lift = Some(Lift {
-            item,
-            rect,
-            ox: (tx - rect.x).clamp(0, rect.w - 1),
-            oy: (ty - rect.y).clamp(0, rect.h - 1),
-            settle: None,
-        });
+        if all {
+            symbol(c, "grid", 444, 80, t.text)
+        } else {
+            c.rrect(20, 125, 440, 66, 20, t.surf);
+            c.rrect(24 + group as i32 * 144, 129, 144, 58, 16, t.surf3);
+            for (j, label) in ["小组件", "应用", "快捷方式"].iter().enumerate() {
+                f.draw_center(
+                    c,
+                    24 + 144 * j as i32,
+                    168 + 144 * j as i32,
+                    167,
+                    label,
+                    28.,
+                    t.text,
+                    255,
+                );
+            }
+            f.draw(
+                c,
+                32,
+                232,
+                [
+                    "选择组件，再点主屏上的位置",
+                    "选择应用，再点主屏上的位置",
+                    "直达应用内的页面",
+                ][group],
+                25.,
+                t.text2,
+                240,
+            );
+            c.set_clip(0,249,480,448);
+            c.rrect(20, 249-self.scroll, 440, GROUPS[group].len() as i32 * 82, 25, t.surf);
+        }
+        let (y0, step, size) = if all { (118, 95, 67) } else { (249-self.scroll, 82, 57) };
+        for (j, &id) in GROUPS[group].iter().enumerate() {
+            let y = y0 + j as i32 * step;
+            let cy = y + step / 2;
+            if j > 0 {
+                c.rect(23, y, 434, 1, t.surf3)
+            }
+            if group==0{
+                let (label,col)=match id{
+                    10=>("player",rgb(222,52,87)),
+                    13=>("queue",rgb(45,85,144)),
+                    17=>("wavePro",rgb(40,148,90)),
+                    18=>("moon",rgb(126,97,213)),
+                    19=>("heartOn",rgb(220,54,84)),
+                    20=>("battery",rgb(44,162,89)),
+                    _=>("clock",rgb(45,85,144)),
+                };
+                c.rrect(35,cy-28,57,57,17,col);symbol(c,label,63,cy,WHITE);
+            }else{tile(c, id, if all { 56 } else { 63 }, cy, size, &h.device.time,h.prefs.get("glass"));}
+            f.draw(
+                c,
+                if all { 114 } else { 108 },
+                cy + 9,
+                title(id),
+                if all { 33. } else { 29. },
+                t.text,
+                255,
+            );
+            if self.grid.0.contains(&id) {
+                if all {
+                    for k in 0..3 {
+                        c.circle_aa(416 + 9 * k, cy, 3, t.text2)
+                    }
+                } else {
+                    f.draw_right(c, 396, cy + 7, "已添加", 22., t.text2, 245);
+                    c.line(416,cy,423,cy+6,3,accent);c.line(423,cy+6,435,cy-7,3,accent);
+                }
+            } else {
+                if !all {
+                    let sub = match group {
+                        0 if wide(id) => "2 × 1",
+                        0 => "1 × 1",
+                        2 if id == 7 => "设置",
+                        2 => "音乐",
+                        _ => "",
+                    };
+                    f.draw_right(c, 396, cy + 7, sub, 25., t.text2, 245);
+                }
+                plus(c, 425, cy, accent)
+            }
+        }
+        if !all { c.clear_clip(); }
     }
-
-    /// 松手落到哪里：图标取最近格子并与其交换，小组件按落点高低选上/下。
-    /// 返回（松手后的图块身份、目标矩形、布局是否变化）。
-    fn drop_lift(&mut self, item: HomeHit, rect: Rect) -> (HomeHit, Rect, bool) {
-        match item {
-            HomeHit::App(slot) => {
-                let (cx, cy) = (rect.x + rect.w / 2, rect.y + rect.h / 2);
-                let mut best = slot;
-                let mut dist = i32::MAX;
-                for s in 0..4 {
-                    let r = self.icon_rect(s);
-                    let d = (r.x + r.w / 2 - cx).abs() + (r.y + r.h / 2 - cy).abs();
-                    if d < dist {
-                        dist = d;
-                        best = s;
+    fn open(&mut self, h: &mut Shell, id: u8, rect: Rect, now: u64) {
+        let r = route(id);
+        self.view = View::Desk;
+        h.invalidate_home();
+        if r == Route::NowPlaying && (id==19 || h.playback.is_loaded()) {
+            h.open_player(now);
+            if matches!(id,13|19) {
+                h.with_app(r, |a, h| a.shortcut(h, if id==19{15}else{13}, now));
+            }
+            return;
+        }
+        let r = if r == Route::NowPlaying {
+            Route::Library
+        } else {
+            r
+        };
+        let shortcut=match id{17=>33,18=>34,20=>28,_=>id};
+        if matches!(id, 6..=9|16..=18|20) || matches!(r, Route::Files | Route::Books | Route::Clock) {
+            h.with_app(r, |a, h| a.shortcut(h, shortcut, now));
+            h.last_frames.retain(|(k, _)| *k != r);
+            h.snap_cache.retain(|(k, _)| *k != r);
+            if h.snap_route == Some(r) {
+                h.snap_route = None;
+            }
+        }
+        self.last = Some((r, rect));
+        h.launch(r, now);
+        if let Some(surface) = &mut h.surface {
+            surface.rect = rect;
+        }
+    }
+    fn tap(&mut self, h: &mut Shell, x: i32, y: i32, now: u64) {
+        match self.view {
+            View::All => {
+                if y < 118 {
+                    if x < 100 {
+                        self.view = View::Desk
+                    } else if x > 380 {
+                        self.edit();
+                        self.view = View::Picker(1)
+                    }
+                    return;
+                }
+                if let Some(&id) = GROUPS[1].get(((y - 118) / 95) as usize) {
+                    if x >= 380 {
+                        self.edit();
+                        if let Some(i) = self.grid.0.iter().position(|&v| v == id) {
+                            self.page = i / 6
+                        } else {
+                            self.adding = id;
+                            if !self.grid.0[self.first()..self.first() + 6].contains(&0) {
+                                self.page ^= 1;
+                            }
+                        }
+                    } else {
+                        self.open(
+                            h,
+                            id,
+                            Rect {
+                                x: 22,
+                                y: 132 + 95 * (id as i32 - 1),
+                                w: 67,
+                                h: 67,
+                            },
+                            now,
+                        )
                     }
                 }
-                let changed = best != slot;
-                if changed {
-                    self.order.swap(slot, best);
+            }
+            View::Picker(_) => {
+                if y < 118 && x < 100 {
+                    self.view = View::Edit;
+                    return;
                 }
-                (HomeHit::App(best), self.icon_rect(best), changed)
+                if (125..192).contains(&y) {
+                    self.scroll=0;self.picker.cancel();self.view = View::Picker(((x - 22) / 145).clamp(0, 2) as usize);
+                    return;
+                }
+                if let View::Picker(tab) = self.view {
+                    if (249..697).contains(&y) && y+self.scroll>=249 {
+                        if let Some(&id) = GROUPS[tab].get(((y+self.scroll - 249) / 82) as usize) {
+                            if let Some(i) = self.grid.0.iter().position(|&v| v == id) {
+                                self.page = i / 6;
+                            } else {
+                                self.adding = id;
+                                let fits = |p: usize| {
+                                    self.grid.0[p * 6..p * 6 + 6].chunks(2).any(|pair| {
+                                        if wide(id) {
+                                            pair == [0, 0]
+                                        } else {
+                                            pair.contains(&0)
+                                        }
+                                    })
+                                };
+                                if !fits(self.page) && fits(1 - self.page) {
+                                    self.page ^= 1;
+                                }
+                            }
+                            self.view = View::Edit;
+                        }
+                    }
+                }
             }
-            _ => {
-                let bottom = rect.y + rect.h / 2 > 400;
-                let changed = bottom != self.widget_bottom;
-                self.widget_bottom = bottom;
-                (HomeHit::Widget, self.widget_rect(), changed)
+            View::Edit => {
+                if y < 111 {
+                    if x < 90 {
+                        if self.adding != 0 {
+                            self.adding = 0
+                        } else {
+                            self.finish(h, false)
+                        }
+                    } else if x < 177 {
+                        if let Some(g) = self.undo.pop() {
+                            self.grid = g
+                        }
+                        self.adding = 0
+                    } else if x < 338 {
+                        self.adding = 0;
+                        self.view = View::Picker(0)
+                    } else {
+                        self.finish(h, true)
+                    }
+                } else if y >= 590 {
+                    self.page = usize::from(x >= 240)
+                } else if let Some(i) = self.slot(x, y) {
+                    let r = self.rect(i);
+                    let old = self.grid;
+                    if self.adding != 0 {
+                        if self.grid.place(i, self.adding) {
+                            self.adding = 0
+                        } else {
+                            h.show_toast(
+                                if wide(self.adding) {
+                                    "请选择空白的一整行"
+                                } else {
+                                    "请选择空位"
+                                }
+                                .into(),
+                            );
+                        }
+                    } else if self.grid.0[i] == 0 {
+                        self.view = View::Picker(0)
+                    } else if x < r.x + 56 && y < r.y + 58 {
+                        self.grid.remove(i);
+                    }
+                    self.log(old);
+                }
+            }
+            View::Desk => {
+                if let Some(i) = self.slot(x, y) {
+                    let r = self.rect(i);
+                    let id = self.grid.0[i];
+                    if id == 0 {
+                        return;
+                    }
+                    if id == 10 && h.playback.is_loaded() {
+                        if y >= r.y + 93 && x > r.x + 155 {
+                            if x < r.x + 240 {
+                                h.prev_track()
+                            } else if x < r.x + 338 {
+                                h.toggle_play()
+                            } else {
+                                h.next_track()
+                            }
+                            return;
+                        }
+                        if x > r.x + 365 {
+                            self.open(h, 13, r, now);
+                            return;
+                        }
+                    }
+                    self.open(h, id, r, now)
+                }
             }
         }
     }
-
-    fn save_layout(&self, host: &mut Shell) {
-        host.invalidate_home();
-        host.push_action(Action::HomeLayout {
-            widget_bottom: self.widget_bottom,
-            order: self.order,
-        });
+}
+impl HomeApp {
+    fn grid_frame(&mut self,h:&mut Shell,c:&mut Canvas,f:&mut Text,now:u64) {
+        if h.mem_available_kb.is_some_and(|n|n<9*1024) {
+            self.deck=Default::default()
+        } else if self.view==View::Desk && self.lift.is_none() && self.settle.is_none() &&
+            (self.deck.ready() || h.mem_available_kb.is_some_and(|n|n>=12*1024)){
+            // Resolve the frame before temporarily borrowing the layers.
+            // tracking_page() must see the real deck, not its empty stand-in.
+            let offset=self.display_offset(now);
+            let mut deck=std::mem::take(&mut self.deck);
+            let ok=deck.frame(self,h,c,f,offset);
+            if ok{deck.painted_left=Some(offset-self.page as i32*480);}
+            self.deck=deck;
+            if ok{self.dots(c,false);return}
+        }
+        self.live_grid(h,c,f,now)
     }
-
-    // ---- 绘制 ------------------------------------------------------------
-
-    fn draw_widget(
-        &mut self,
-        host: &mut Shell,
-        c: &mut Canvas,
-        font: &mut Text,
-        r: Rect,
-        pressed: bool,
-    ) {
-        let t = host.th;
-        c.rrect(r.x, r.y, r.w, r.h, 36, t.surf);
-        c.rrect_outline(r.x, r.y, r.w, r.h, 36, t.rim, 12);
-        if pressed {
-            c.rrect_alpha(r.x, r.y, r.w, r.h, 36, t.text, 14);
-        }
-        host.ensure_art_for_playback();
-        let cov = Rect {
-            x: r.x + 20,
-            y: r.y + 22,
-            w: 128,
-            h: 128,
-        };
-        match host.art() {
-            Some(a) => c.blit_scaled_rrect(
-                &a.big,
-                crate::shell::ART_B as usize,
-                crate::shell::ART_B as usize,
-                cov.x,
-                cov.y,
-                cov.w,
-                cov.h,
-                30,
-                255,
-            ),
-            None => {
-                c.rrect(cov.x, cov.y, cov.w, cov.h, 30, t.surf2);
-                icon(c, Icon::Music, cov.x + 64, cov.y + 64, 64, t.text3);
+    fn live_grid(&mut self,h:&mut Shell,c:&mut Canvas,f:&mut Text,now:u64) {
+        let paper=h.prefs.get("paper");
+        if paper==0||paper==1{c.blit(sky(paper==1),480)}else{super::icons::wallpaper(c,h,paper,0,0,480,720,0);}
+        let edit = self.view == View::Edit;
+        if edit {
+            for (x, w, s) in [
+                (16, 62, "×"),
+                (104, 62, "↶"),
+                (194, 132, "＋ 添加"),
+                (353, 111, "完成"),
+            ] {
+                if x == 353 {
+                    c.rrect(x, 41, w, 62, 31, WHITE)
+                } else {
+                    c.rrect_alpha(x, 41, w, 62, 31, 0, 65);
+                    c.rrect_outline(x, 41, w, 62, 31, WHITE, 65)
+                }
+                if x == 104 {
+                    let col = if self.undo.is_empty() {
+                        rgb(170, 166, 179)
+                    } else {
+                        WHITE
+                    };
+                    symbol(c, "undo", 135, 72, col);
+                } else {
+                    f.draw_center(
+                        c,
+                        x,
+                        x + w,
+                        if x == 16 { 84 } else { 80 },
+                        s,
+                        if x == 16 { 43. } else { 27. },
+                        if x == 353 { 0 } else { WHITE },
+                        255,
+                    );
+                }
             }
+            f.draw_center(
+                c,
+                0,
+                480,
+                675,
+                if self.adding != 0 {
+                    if wide(self.adding) {
+                        "轻点空行放置 · 左右切换页面"
+                    } else {
+                        "轻点空位放置 · 左右切换页面"
+                    }
+                } else {
+                    "拖动排序 · 点减号移除"
+                },
+                25.,
+                WHITE,
+                245,
+            );
+            symbol(c, "back", 40, 665, WHITE);
+            crate::theme::icon(c, crate::theme::Icon::ChevronRight, 440, 665, 32, WHITE);
         }
-        let total = host.playback.total;
-        let rate = host.playback.rate.max(1);
-        let pos = host.playback.pos.min(total);
-        let frac = if total > 0 {
-            (pos * 1024 / total) as i32
-        } else {
-            0
-        };
-        let tx = cov.x + cov.w + 20;
-        let tw = r.x + r.w - 24 - tx;
-        let (title, artist) = if host.playback.is_loaded() {
-            (
-                host.playback.title().to_string(),
-                host.playback.subtitle().to_string(),
+        let offset = self.slide_offset(now);
+        for i in 0..12 {
+            if i / 6 != self.page && offset == 0 {
+                continue;
+            }
+            if i % 2 != 0 && wide(self.grid.0[i])
+                || self.lift == Some(i)
+                || self.settle.map(|s| s.0) == Some(i)
+            {
+                continue;
+            }
+            let mut r = self.rect(i);
+            if edit && wide(self.adding) && self.grid.0[i] == 0 && self.grid.0[i ^ 1] == 0 {
+                if i % 2 == 1 { continue; }
+                r.w = 434;
+            }
+            r.x += (i as i32 / 6 - self.page as i32) * 480 + offset;
+            if r.x + r.w < -40 || r.x > 520 {
+                continue;
+            }
+            if edit && self.grid.0[i] != 0 {
+                r.y += if (now / 130 + i as u64) % 2 == 0 {
+                    1
+                } else {
+                    -1
+                }
+            }
+            if !edit
+                && self
+                    .press
+                    .as_ref()
+                    .is_some_and(|p| !p.moved && self.slot(p.x, p.y) == Some(i))
+            {
+                r.y += 3;
+            }
+            self.item(h, c, f, i, r)
+        }
+        if let Some(i) = self.lift {
+            self.item(
+                h,
+                c,
+                f,
+                i,
+                if self.press.as_ref().is_some_and(|p| p.moved) {
+                    self.floating(i)
+                } else {
+                    self.rect(i)
+                },
             )
-        } else {
-            ("还没有播放".into(), "点按进入音乐库".into())
-        };
-        let title = font.ellipsize(&title, 30.0, tw);
-        font.draw(c, tx, r.y + 60, &title, 30.0, t.text, 255);
-        let artist = font.ellipsize(&artist, 22.0, tw);
-        font.draw(c, tx, r.y + 92, &artist, 22.0, t.text2, 225);
-        // progress
-        c.rrect(tx, r.y + 118, tw, 5, 2, t.surf3);
-        if frac > 0 {
-            c.rrect(tx, r.y + 118, (tw * frac / 1024).max(3), 5, 2, t.accent);
         }
-        font.draw(c, tx, r.y + 146, &fmt_time(pos / rate), 18.0, t.text3, 210);
-        font.draw_right(
-            c,
-            tx + tw,
-            r.y + 146,
-            &fmt_time(total.saturating_sub(pos) / rate),
-            18.0,
-            t.text3,
-            210,
-        );
-        // play / pause
-        if host.playback.is_loaded() {
-            let pr = Rect {
-                x: r.x + r.w - 92,
-                y: r.y + 156,
-                w: 64,
-                h: 64,
-            };
-            let cx = pr.x + pr.w / 2;
-            let cy = pr.y + pr.h / 2;
-            c.circle(cx, cy, 28, t.accent);
-            if host.playback.playing {
-                c.rrect(cx - 9, cy - 12, 6, 24, 3, t.on_accent);
-                c.rrect(cx + 3, cy - 12, 6, 24, 3, t.on_accent);
-            } else {
-                c.triangle(cx - 6, cy - 13, cx - 6, cy + 13, cx + 12, cy, t.on_accent);
+        if let Some((i, from, t)) = self.settle {
+            self.item(
+                h,
+                c,
+                f,
+                i,
+                lerp_rect(
+                    from,
+                    self.rect(i),
+                    ease_out((now.saturating_sub(t).min(190) * 1024 / 190) as i32),
+                ),
+            )
+        }
+        self.dots(c,edit);
+    }
+    fn dots(&self,c:&mut Canvas,edit:bool){
+        if edit || self.grid.0[6..] != [0; 6] || self.page == 1 {
+            for j in 0..2 {
+                let w = if j == self.page { 20 } else { 9 };
+                c.rrect_alpha(
+                    220 + j as i32 * 40 - w / 2,
+                    if edit { 608 } else { 679 },
+                    w,
+                    9,
+                    4,
+                    WHITE,
+                    if j == self.page { 255 } else { 130 },
+                );
             }
         }
-    }
-
-    fn draw_icon(&self, host: &Shell, c: &mut Canvas, font: &mut Text, slot: usize, r: Rect) {
-        let Some(icons) = &self.icons else { return };
-        let app = self.order[slot];
-        let (px, mask) = &icons[app];
-        c.blit_mask(px, mask, IMG as usize, r.x - PAD, r.y - PAD, IMG, IMG);
-        if matches!(self.pressed, Some((HomeHit::App(s), ..)) if s == slot) {
-            c.rrect_alpha(r.x, r.y, r.w, r.h, 30, host.th.text, 26);
-        }
-        font.draw_center(
-            c,
-            r.x - 30,
-            r.x + r.w + 30,
-            r.y + r.h + 40,
-            home_apps()[app].0,
-            24.0,
-            host.th.text,
-            240,
-        );
     }
 }
 
@@ -366,278 +993,484 @@ impl App for HomeApp {
     fn id(&self) -> Route {
         Route::Home
     }
-
-    /// 转场起点跟着当前布局走：拖动换位之后，展开/收回仍然从图标所在
-    /// 的那一格开始。
-    fn home_slot(&self, route: Route) -> Option<Rect> {
-        (0..4)
-            .find(|&slot| self.app_at(slot) == route)
-            .map(|slot| self.icon_rect(slot))
+    fn discard_transient(&mut self){self.deck=Default::default()}
+    fn debug_mem_bytes(&self)->usize{self.deck.bytes()+2*self.list_frame.capacity()}
+    fn set_home_layout(&mut self, b: bool, order: [usize; 4]) {
+        let mut g = Grid(GRID);
+        let start = if b { 0 } else { 2 };
+        if b {
+            g.0[4..6].fill(10)
+        }
+        for (i, v) in order.into_iter().enumerate() {
+            g.0[i + start] = v as u8 + 1;
+        }
+        self.grid = g;
+        self.saved = g;
     }
-
-    fn set_home_layout(&mut self, widget_bottom: bool, order: [usize; 4]) {
-        self.widget_bottom = widget_bottom;
-        self.order = order;
+    fn on_wallpaper(&self) -> bool {
+        matches!(self.view, View::Desk | View::Edit)
     }
-
+    fn saved_grid(&self)->Option<String>{Some(self.saved.encode())}
+    fn restore_grid(&mut self, s: &str) -> bool {
+        if let Some(g) = Grid::parse(s) {
+            self.touch_cancel();
+            self.page=0;
+            self.view=View::Desk;
+            self.last=None;
+            self.grid = g;
+            self.saved = g;
+            true
+        } else {
+            false
+        }
+    }
     fn debug_home_edit(&mut self) {
-        self.edit = true;
-        self.edit_t0 = 0;
+        self.edit()
     }
-
-    fn draw(&mut self, host: &mut Shell, c: &mut Canvas, font: &mut Text, now: u64) {
-        self.ensure_bg(host);
-        if let Some(bg) = &self.bg {
-            c.blit(bg, W as usize);
-        }
-        if self.icons.is_none() {
-            self.icons = Some(
-                [Art::Music, Art::Play, Art::Clock, Art::Settings]
-                    .iter()
-                    .map(|a| icons::build(*a))
-                    .collect(),
-            );
-        }
-        let lift = self.lift;
-        let widget_pressed = matches!(self.pressed, Some((HomeHit::Widget, ..)));
-        if !matches!(lift, Some(l) if l.item == HomeHit::Widget) {
-            let (dx, dy) = if self.edit { self.jiggle(now, 0) } else { (0, 0) };
-            let r = shifted(self.widget_rect(), dx, dy);
-            self.draw_widget(host, c, font, r, widget_pressed);
-        }
-        for slot in 0..4 {
-            if matches!(lift, Some(l) if l.item == HomeHit::App(slot)) {
-                continue;
-            }
-            let (dx, dy) = if self.edit {
-                self.jiggle(now, slot + 1)
-            } else {
-                (0, 0)
-            };
-            self.draw_icon(host, c, font, slot, shifted(self.icon_rect(slot), dx, dy));
-        }
-        // 被拿起来的图块画在最上层。
-        if let Some(l) = lift {
-            match l.item {
-                HomeHit::Widget => self.draw_widget(host, c, font, l.rect, false),
-                HomeHit::App(slot) => self.draw_icon(host, c, font, slot, l.rect),
-                HomeHit::Play => {}
+    fn home_slot(&self, r: Route) -> Option<Rect> {
+        if let Some((k, b)) = self.last {
+            if k == r {
+                return Some(b);
             }
         }
-        if self.edit {
-            font.draw_center(
-                c,
-                MARGIN,
-                W - MARGIN,
-                74,
-                "拖动图标调整位置，点按空白处完成",
-                22.0,
-                host.th.text2,
-                215,
-            );
-        }
+        (self.first()..self.first() + 6)
+            .find(|&i| self.grid.0[i] != 0 && route(self.grid.0[i]) == r)
+            .map(|i| self.rect(i))
     }
-
-    fn draw_layer(
-        &mut self,
-        host: &mut Shell,
-        c: &mut Canvas,
-        font: &mut Text,
-        now: u64,
-        _dy: i32,
-        _alpha: u32,
-    ) {
-        self.draw(host, c, font, now);
-    }
-
-    fn touch_down(&mut self, host: &mut Shell, x: i32, y: i32, now: u64) -> bool {
-        self.touch = (x, y);
-        if self.edit {
-            if let Some(slot) = self.slot_hit(x, y) {
-                let r = self.icon_rect(slot);
-                self.lift = Some(Lift {
-                    item: HomeHit::App(slot),
-                    rect: r,
-                    ox: x - r.x,
-                    oy: y - r.y,
-                    settle: None,
-                });
-                return true;
-            }
-            let w = self.widget_rect();
-            if w.inflated(8).contains(x, y) {
-                self.lift = Some(Lift {
-                    item: HomeHit::Widget,
-                    rect: w,
-                    ox: x - w.x,
-                    oy: y - w.y,
-                    settle: None,
-                });
-                return true;
-            }
-            self.exit_on_up = true;
-            return true;
+    fn draw(&mut self, h: &mut Shell, c: &mut Canvas, f: &mut Text, now: u64) {
+        // Only the visible live dial needs a second tick. Do not wake the
+        // display for clocks on other pages or when an overlay covers them.
+        self.next_second=None;
+        if self.view==View::Desk && self.overlay.is_none() && h.route==Route::Home
+            && self.grid.0[self.first()..self.first()+6].iter().any(|id| matches!(*id,3|12)) {
+            let sub=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default().subsec_millis() as u64;
+            self.next_second=Some(now+1000-sub);
         }
-        let play = self.play_rect();
-        if play.contains(x, y) && host.playback.is_loaded() {
-            self.pressed = Some((HomeHit::Play, play, now));
-            self.drag = HomeDrag::Pending { x0: x, y0: y };
-            return true;
-        }
-        let w = self.widget_rect();
-        if w.contains(x, y) {
-            self.pressed = Some((HomeHit::Widget, w, now));
-            self.drag = HomeDrag::Pending { x0: x, y0: y };
-            return true;
-        }
-        if let Some(slot) = self.slot_hit(x, y) {
-            self.pressed = Some((HomeHit::App(slot), self.icon_rect(slot), now));
-            self.drag = HomeDrag::Pending { x0: x, y0: y };
-            let route = self.app_at(slot);
-            if route != Route::NowPlaying {
-                host.set_prefetch(route);
+        if let Some((list,side,pos))=self.list_position(now) {
+            let saved=self.view;
+            self.view=list;
+            if self.list_frame.is_empty() {
+                let mut buf=vec![0;480*720];
+                self.list(h,&mut Canvas::new(&mut buf,480,480,720),f);
+                self.list_frame=buf;
             }
-            return true;
-        }
-        false
-    }
-
-    fn touch_move(&mut self, _host: &mut Shell, x: i32, y: i32, _now: u64) {
-        self.touch = (x, y);
-        if let Some(l) = &mut self.lift {
-            if l.settle.is_none() {
-                l.rect.x = x - l.ox;
-                l.rect.y = y - l.oy;
-            }
+            self.view=if list==View::All {View::Desk} else {View::Edit};
+            let press=self.press.take();
+            self.grid_frame(h,c,f,now);
+            self.press=press;
+            self.view=saved;
+            let (dx,dy)=if side {(pos,0)} else {(0,pos)};
+            c.blit_at(&self.list_frame,480,dx,dy,480,720,255);
             return;
         }
-        if self.edit {
+        if matches!(self.view, View::Picker(_) | View::All) {
+            self.list(h, c, f);
             return;
         }
-        if let HomeDrag::Pending { x0, y0 } = self.drag {
-            if (x - x0).abs() > TAP_SLOP || (y - y0).abs() > TAP_SLOP {
-                self.pressed = None;
-                self.drag = HomeDrag::None;
-            }
-        }
+        self.grid_frame(h,c,f,now)
     }
-
-    fn touch_up(&mut self, host: &mut Shell, x: i32, y: i32, now: u64) {
-        self.touch = (x, y);
-        if let Some(lift) = self.lift {
-            let (item, target, changed) = self.drop_lift(lift.item, lift.rect);
-            self.lift = Some(Lift {
-                item,
-                rect: lift.rect,
-                ox: lift.ox,
-                oy: lift.oy,
-                settle: Some((lift.rect, target, now)),
-            });
-            if changed {
-                self.save_layout(host);
-            }
-            return;
-        }
-        if self.exit_on_up {
-            self.exit_on_up = false;
-            self.edit = false;
-            return;
-        }
-        if let Some((hit, r, t0)) = self.pressed.take() {
-            if matches!(self.drag, HomeDrag::Pending { .. })
-                && r.contains(x, y)
-                && now.saturating_sub(t0) < 600
-            {
-                match hit {
-                    HomeHit::Widget => {
-                        if host.playback.is_loaded() {
-                            host.open_player(now);
-                        } else {
-                            host.launch(Route::Library, now);
-                        }
-                    }
-                    HomeHit::Play => host.toggle_play(),
-                    HomeHit::App(slot) => {
-                        let route = self.app_at(slot);
-                        // 播放器是盖在桌面上的抽屉，不是新开的页面。
-                        if route == Route::NowPlaying {
-                            host.open_player(now);
-                        } else {
-                            host.launch(route, now);
-                        }
-                    }
-                }
-            }
-        }
-        self.drag = HomeDrag::None;
-    }
-
-    fn touch_cancel(&mut self) {
-        self.pressed = None;
-        self.drag = HomeDrag::None;
-        self.exit_on_up = false;
-        if let Some(l) = self.lift {
-            if l.settle.is_none() {
-                let target = match l.item {
-                    HomeHit::App(slot) => self.icon_rect(slot),
-                    _ => self.widget_rect(),
-                };
-                self.lift = Some(Lift {
-                    settle: Some((l.rect, target, 0)),
-                    ..l
-                });
-            }
-        }
-    }
-
-    fn tick(&mut self, host: &mut Shell, now: u64) {
-        if let Some(mut l) = self.lift {
-            if let Some((from, to, t0)) = l.settle {
-                let el = now.saturating_sub(t0);
-                if el >= SETTLE_MS {
-                    self.lift = None;
-                    return;
-                }
-                l.rect = lerp_rect(from, to, ease_out(el as i32 * 1024 / SETTLE_MS as i32));
-                self.lift = Some(l);
-            }
-            return;
-        }
-        if self.edit {
-            return;
-        }
-        if let Some((hit, _, t0)) = self.pressed {
-            if now.saturating_sub(t0) >= LONG_PRESS_MS {
-                self.begin_edit(host, now, hit);
-            }
-        }
-    }
-
-    fn animating(&self, _now: u64) -> bool {
-        self.edit || self.lift.is_some()
-    }
-
-    fn status_tap(&mut self, _host: &mut Shell, _now: u64) -> bool {
-        if self.edit {
-            self.edit = false;
-            self.lift = None;
-        }
+    fn touch_down(&mut self, _: &mut Shell, x: i32, y: i32, now: u64) -> bool {
+        if self.view==View::Picker(0)&&y>=249{self.picker.start(self.scroll,y);}
+        self.contacts.reset(now, x);
+        // A touch can arrive while FBIOPAN is blocked. Stop where the
+        // last submitted image actually is, not at a later tween sample.
+        let carry=if self.slide.is_some() {
+            self.parked_offset().unwrap_or_else(||self.slide_offset(now))
+        }else{0};
+        self.slide = None;
+        self.overlay=None;
+        self.list_frame=Vec::new();
+        self.press = Some(Press {
+            x,
+            y,
+            at: now,
+            held: false,
+            moved: carry!=0,
+            horizontal:carry!=0,
+            feedback:false,
+            carry,
+        });
+        self.finger = (x, y);
+        self.settle = None;
         true
     }
-
-    fn on_theme_changed(&mut self) {
-        self.bg = None;
+    fn touch_move(&mut self, _: &mut Shell, x: i32, y: i32, now: u64) {
+        self.finger = (x, y);
+        let Some(p) = self.press.as_mut() else { return };
+        self.contacts.record(now, x);
+        let (dx,dy)=((p.x-x).abs(),(p.y-y).abs());
+        // Small horizontal movements already update the picture. Use the
+        // original tap slop for committing a gesture, independent of paint.
+        if !p.moved {
+            p.horizontal=self.view==View::Desk && self.grid.0[6..]!=[0;6]
+                && dx>=2 && dx>=dy*2 && ((self.page==0 && x<p.x)||(self.page==1 && x>p.x));
+        }
+        if !p.moved && dx.max(dy)>7 {
+            p.moved=true;
+            p.horizontal=(p.x-x).abs()>(p.y-y).abs();
+        }
+        if p.moved && !p.horizontal && p.y>=249 && self.view==View::Picker(0){
+            self.picker.mv(&mut self.scroll,y,GROUPS[0].len() as i32*82-448);
+        }
+        if p.moved && self.view == View::Edit && self.lift.is_none() && self.adding == 0 {
+            let (sx, sy) = (p.x, p.y);
+            if let Some(i) = self.slot(sx, sy) {
+                if self.grid.0[i] != 0 {
+                    self.lift = Some(i)
+                }
+            }
+        }
+    }
+    fn touch_up(&mut self, h: &mut Shell, x: i32, y: i32, now: u64) {
+        self.finger=(x,y);
+        let offset = self.slide_offset(now);
+        // The raw contact decides whether the gesture changes pages. Join
+        // the easing curve at the same sub-frame position the compositor
+        // would show now, avoiding a one-frame catch-up jump on lift.
+        let visible = if offset!=0 && offset.abs()<480 {self.display_offset(now)} else {offset};
+        let overlay=self.list_position(now);
+        let from=self.lift.map(|i| self.floating(i));
+        let old_page = self.page;
+        let Some(p) = self.press.take() else { return };
+        h.invalidate_home();
+        if self.view==View::Picker(0)&&p.y>=249&&!p.horizontal &&
+            self.picker.up(&mut self.scroll,h.gvy,GROUPS[0].len()as i32*82-448,now){return;}
+        let (dx, dy) = (x - p.x, y - p.y);
+        if let Some(i) = self.lift.take() {
+            if p.moved {
+                let before = self.grid;
+                let from = from.unwrap_or_else(||self.rect(i));
+                let mut j = self.slot(x, y).unwrap_or(i);
+                if y >= 625 {
+                    self.page = usize::from(x >= 240);
+                    j = self.first() + i % 6;
+                    if let Some(empty) = (self.first()..self.first() + 6).find(|&k| {
+                        self.grid.0[k] == 0 && (!wide(self.grid.0[i]) || self.grid.0[k ^ 1] == 0)
+                    }) {
+                        j = empty
+                    }
+                }
+                self.grid.swap(i, j);
+                if wide(self.grid.0[j]) {
+                    j &= !1
+                }
+                self.log(before);
+                self.settle = Some((j, from, now));
+            }
+            return;
+        }
+        if p.held {
+            return;
+        }
+        if let Some((list,side,pos))=overlay {
+            let go=if side {finish(pos,h.gvx,66)} else {finish(720-pos,-h.gvy,67)};
+            if go {
+                self.view=if !side {View::All} else if list==View::All {View::Desk} else {View::Edit};
+            }
+            let to=if side {if go {480} else {0}} else if go {0} else {720};
+            self.overlay=Some((list,side,Tween{from:pos,to,t0:now,dur:210,curve:ease_out}));
+        } else if p.moved && p.horizontal && matches!(self.view,View::Desk|View::Edit) {
+            if finish(offset.abs(),h.gvx*offset.signum(),66) {
+                self.page=usize::from(offset<0);
+            }
+        } else if !p.moved && dx.abs().max(dy.abs()) < 25 {
+            self.tap(h, x, y, now)
+        }
+        if matches!(self.view,View::Desk|View::Edit) && p.moved && p.horizontal && overlay.is_none() {
+            let distance = visible + (self.page as i32 - old_page as i32) * 480;
+            if distance != 0 {
+                self.slide = Some((distance, now, h.gvx));
+            }
+        }
+    }
+    fn touch_cancel(&mut self) {
+        self.picker.cancel();self.scroll=self.scroll.clamp(0,GROUPS[0].len()as i32*82-448);
+        self.press = None;
+        self.overlay=None;
+        self.list_frame=Vec::new();
+        self.slide = None;
+        self.lift = None;
+        self.settle = None;
+    }
+    fn tick(&mut self, h: &mut Shell, now: u64) {
+        if self.picker.animating(){ self.picker.tick(&mut self.scroll,now);h.invalidate_home(); }
+        if self.overlay.is_some_and(|(_,_,t)| t.done(now)) {
+            self.overlay=None;
+            self.list_frame=Vec::new();
+            h.invalidate_home();
+        }
+        if self.deck.refresh_at.is_some_and(|t| now>=t) {
+            self.deck.refresh_at=None;
+            h.invalidate_home();
+        }
+        if self
+            .slide
+            .is_some_and(|(_, start, _)| now.saturating_sub(start) >= pager::SETTLE_MS)
+        {
+            self.slide = None;
+            // A minute rollover, new cover or scan may have invalidated
+            // the cards while moving. Present the final position first.
+            // The deck cancels this timer if the visible cache is current.
+            if self.view==View::Desk && self.deck.ready() {
+                self.deck.refresh_at=Some(now.saturating_add(100));
+            }
+            h.invalidate_home();
+        }
+        if self
+            .settle
+            .is_some_and(|(_, _, t)| now.saturating_sub(t) >= 190)
+        {
+            self.settle = None;
+        }
+        if let Some(p)=self.press.as_mut() {
+            // Debounce the 3-pixel vertical press. A page swipe should
+            // never kick the starting icon down and back up.
+            if !p.moved && now.saturating_sub(p.at)>=55 {p.feedback=true;}
+        }
+        if self.long_press_delay(now) == Some(0) {
+            let p = self.press.as_mut().unwrap();
+            p.held = true;
+            let (x, y) = (p.x, p.y);
+            let item = self.slot(x, y).filter(|&i| self.grid.0[i] != 0);
+            self.edit();
+            self.lift = item;
+            h.invalidate_home();
+        }
+        // Repaint the two-pixel edit wobble only on its phase boundary.
+        // Moves still invalidate the page immediately, independent of this timer.
+        if self.view == View::Edit {
+            self.next_jiggle = now.saturating_add(130 - now % 130);
+        }
+    }
+    fn delayed_press(&self) -> bool {
+        self.view==View::Desk && self.deck.ready() && self.grid.0[6..]!=[0;6] &&
+            self.press.is_none() && (self.slide.is_none() || self.parked_offset().is_some()) && self.overlay.is_none() &&
+            self.lift.is_none() && self.settle.is_none()
+    }
+    fn home_left(&self)->Option<i32>{self.deck.painted_left}
+    fn tracking_page(&self, now: u64) -> bool {
+        self.view==View::Desk && self.deck.ready() && self.grid.0[6..]!=[0;6]
+            && (self.slide.is_some() || (self.press.as_ref().is_some_and(|p|p.horizontal)
+                && self.contacts.active(now)))
+    }
+    fn animating(&self, now: u64) -> bool {
+        self.tracking_page(now) || self.picker.animating() || self.overlay.is_some() || self.slide.is_some() || self.settle.is_some() || self.wake_after_ms(now) == Some(0)
+    }
+    fn wake_after_ms(&self, now: u64) -> Option<u64> {
+        if self.view == View::Edit {
+            let start = self.first();
+            return self.grid.0[start..start + 6]
+                .iter().any(|&id| id != 0)
+                .then(|| self.next_jiggle.saturating_sub(now));
+        }
+        let press=self.long_press_delay(now);
+        if self.view==View::Desk {
+            let feedback=self.press.as_ref().filter(|p|self.deck.ready() && !p.moved &&
+                !p.horizontal && !p.held && !p.feedback).map(|p|p.at.saturating_add(55).saturating_sub(now));
+            let refresh=self.deck.refresh_at.map(|t|t.saturating_sub(now));
+            return press.into_iter().chain(feedback).chain(refresh)
+                .chain(self.next_second.map(|t|t.saturating_sub(now))).min();
+        }
+        press
+    }
+    fn status_tap(&mut self, h: &mut Shell, _: u64) -> bool {
+        self.touch_cancel();
+        match self.view {
+            View::Edit => self.finish(h, true),
+            View::Picker(_) => self.view = View::Edit,
+            _ => self.view = View::Desk,
+        }
+        h.invalidate_home();
+        true
+    }
+}
+impl HomeApp {
+    fn long_press_delay(&self, now: u64) -> Option<u64> {
+        self.press.as_ref()
+            .filter(|p| self.view == View::Desk && !p.held && !p.moved)
+            .map(|p| p.at.saturating_add(460).saturating_sub(now))
+    }
+    fn floating(&self, i: usize) -> Rect {
+        let mut r = self.rect(i);
+        if let Some(p)=&self.press {
+            r.x+=self.finger.0-p.x;
+            r.y+=self.finger.1-p.y;
+        }
+        r
     }
 }
 
-// ---- 桌面网格 --------------------------------------------------------------
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn tap(a: &mut HomeApp, h: &mut Shell, x: i32, y: i32) {
+        a.touch_down(h, x, y, 500);
+        a.touch_up(h, x, y, 550)
+    }
+    #[test]
+    fn picker_scrolls_to_battery_and_all_eight_widgets_roundtrip(){
+        let all=Grid::parse("v2 10 10 12 12 13 13 17 17 14 18 19 20").unwrap();
+        assert_eq!(Grid::parse(&all.encode()),Some(all));
+        assert!(Grid::parse("v2 17 0 12 12 13 13 17 17 14 18 19 20").is_none());
+        let (mut a,mut h)=(HomeApp::new(),Shell::new());
+        a.edit();tap(&mut a,&mut h,240,72);
+        a.touch_down(&mut h,222,620,600);
+        a.touch_move(&mut h,222,412,710);
+        a.touch_up(&mut h,222,412,740);
+        assert_eq!(a.scroll,208);
+        tap(&mut a,&mut h,390,655);
+        assert_eq!((a.adding,a.page),(20,1));
+        tap(&mut a,&mut h,335,202);
+        assert_eq!(a.grid.0[7],20);
+    }
+    #[test]
+    fn next_widget_placement_has_bounded_redraws_and_no_phantom_long_press() {
+        let (mut a, mut h) = (HomeApp::new(), Shell::new());
+        a.touch_down(&mut h,130,348,0);
+        assert_eq!(a.wake_after_ms(459),Some(1));
+        a.tick(&mut h,460);
+        a.touch_up(&mut h,130,348,480);
+        assert!(a.view == View::Edit);
+        assert!(!a.animating(490));
+        tap(&mut a,&mut h,250,73);
+        tap(&mut a,&mut h,383,454);
+        assert_eq!((a.adding,a.page),(13,1));
+        assert_eq!(a.wake_after_ms(555),None);
+        tap(&mut a,&mut h,356,180);
+        assert_eq!(&a.grid.0[6..8],&[13,13]);
+        a.tick(&mut h,560);
+        let mut count=0;
+        for ms in 561..=1560 {
+            if a.animating(ms) { a.tick(&mut h,ms); count+=1; }
+        }
+        assert_eq!(count,8);
+        assert_eq!(a.lift,None);
+        tap(&mut a,&mut h,410,73);
+        let Some(Action::HomeLayout(s))=h.actions().pop() else {panic!("missing layout")};
+        assert_eq!(Grid::parse(&s),Some(a.grid));
+        assert_eq!(a.wake_after_ms(2000),None);
+    }
+    #[test]
+    fn second_page_follows_finger_and_settles_in_both_directions() {
+        let (mut a, mut h) = (HomeApp::new(), Shell::new());
+        assert!(a.grid.place(6, 5));
+        for (start, end, expected) in [(345, 150, 1), (150, 345, 0)] {
+            a.touch_down(&mut h, start, 300, 10);
+            a.touch_move(&mut h, end, 300, 50);
+            assert_eq!(a.slide_offset(50), end - start);
+            a.touch_up(&mut h, end, 300, 60);
+            assert_eq!(a.page, expected);
+            assert_eq!(a.slide_offset(60).abs(), 285);
+            a.tick(&mut h, 310);
+            assert_eq!(a.slide_offset(310), 0);
+            assert!(!a.animating(310));
+        }
+    }
+    #[test]
+    fn grid_rejects_duplicates_unknown_and_split_pairs() {
+        for bad in [
+            "v2 1 2",
+            "v2 10 0 1 2 3 4 0 0 0 0 0 0",
+            "v2 1 1 0 0 0 0 0 0 0 0 0 0",
+            "v2 255 0 0 0 0 0 0 0 0 0 0 0",
+            "v2 0 12 12 0 0 0 0 0 0 0 0 0",
+        ] {
+            assert!(Grid::parse(bad).is_none())
+        }
+        for i in 0..12 {
+            for j in 0..12 {
+                let mut g = Grid(GRID);
+                g.swap(i, j);
+                assert_eq!(Grid::parse(&g.encode()), Some(g));
+            }
+        }
+    }
+    #[test]
+    fn editing_undo_cancel_and_commit_are_transactional() {
+        let (mut a, mut h) = (HomeApp::new(), Shell::new());
+        a.edit();
+        tap(&mut a, &mut h, 41, 293);
+        assert_eq!(a.grid.0[2], 0);
+        tap(&mut a, &mut h, 134, 66);
+        assert_eq!(a.grid.0, GRID);
+        tap(&mut a, &mut h, 41, 293);
+        tap(&mut a, &mut h, 50, 61);
+        assert_eq!(a.grid.0, GRID);
+        assert!(h.actions().is_empty());
+        a.edit();
+        tap(&mut a, &mut h, 41, 293);
+        tap(&mut a, &mut h, 251, 73);
+        tap(&mut a, &mut h, 380, 166);
+        tap(&mut a, &mut h, 181, 367);
+        tap(&mut a, &mut h, 130, 348);
+        assert_eq!(a.grid.0[2], 7);
+        assert!(h.actions().is_empty());
+        tap(&mut a, &mut h, 410, 73);
+        let mut b = HomeApp::new();
+        let Some(Action::HomeLayout(s)) = h.actions().pop() else {
+            panic!("missing commit")
+        };
+        assert!(b.restore_grid(&s));
+        assert_eq!(a.grid, b.grid);
+    }
+    #[test]
+    fn all_apps_add_files_to_page_two_then_launch() {
+        let (mut a, mut h) = (HomeApp::new(), Shell::new());
+        a.touch_down(&mut h, 220, 615, 10);
+        a.touch_move(&mut h, 220, 310, 125);
+        a.touch_up(&mut h, 220, 240, 180);
+        assert!(a.view == View::All);
+        tap(&mut a, &mut h, 425, 548);
+        assert_eq!((a.adding, a.page), (5, 1));
+        tap(&mut a, &mut h, 128, 176);
+        tap(&mut a, &mut h, 398, 70);
+        assert_eq!(a.grid.0[6], 5);
+        tap(&mut a, &mut h, 128, 135);
+        let s = h.surface.unwrap();
+        assert_eq!(s.route, Route::Files);
+        assert_eq!(s.rect.x, 67);
+    }
+    #[test]
+    fn long_press_and_drop_do_not_start_playback() {
+        let (mut a, mut h) = (HomeApp::new(), Shell::new());
+        a.touch_down(&mut h, 130, 349, 10);
+        a.tick(&mut h, 471);
+        a.touch_move(&mut h, 337, 493, 601);
+        a.touch_up(&mut h, 337, 493, 730);
+        assert_eq!(a.grid.0[5], 1);
+        assert_eq!(a.grid.0[2], 4);
+        assert!(h.surface.is_none());
+        assert!(h.actions().is_empty());
+    }
+    #[test]
+    fn v1_bottom_layout_and_widget_move_preserve_apps() {
+        let mut a = HomeApp::new();
+        a.set_home_layout(true, [1, 0, 3, 2]);
+        assert_eq!(&a.grid.0[..6], &[2, 1, 4, 3, 10, 10]);
+        a.grid.swap(4, 1);
+        assert_eq!(&a.grid.0[..6], &[10, 10, 4, 3, 2, 1]);
+    }
+}
 
-/// 桌面上的四个 APP：(名称, 目的地)。顺序即 `order` 的取值域。
-pub(crate) fn home_apps() -> [(&'static str, Route); 4] {
-    [
-        ("音乐", Route::Library),
-        ("播放", Route::NowPlaying),
-        ("时钟", Route::Clock),
-        ("设置", Route::Settings),
-    ]
+#[cfg(test)]
+#[test]
+fn drag_offsets_survive_direction_changes_and_off_center_grabs() {
+    let (mut a,mut h)=(HomeApp::new(),Shell::new());
+    a.grid.place(6,5);
+    a.touch_down(&mut h,310,311,0);
+    for x in [257,34,260,309,310] {
+        a.touch_move(&mut h,x,322,40);
+        assert_eq!(a.slide_offset(40),x-310);
+    }
+    a.touch_cancel();
+    a.touch_down(&mut h,260,610,100);
+    a.touch_move(&mut h,255,520,200);
+    assert_eq!(a.list_position(200).unwrap().2,630);
+    a.touch_cancel();
+    a.edit();
+    a.touch_down(&mut h,55,133,300);
+    let r=a.rect(0);
+    a.touch_move(&mut h,95,244,400);
+    assert_eq!((a.floating(0).x-r.x,a.floating(0).y-r.y),(40,111));
 }

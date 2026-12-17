@@ -1,16 +1,19 @@
 //! 音乐库的绘制：页头（大标题 + 搜索按钮 + 当前筛选）、分段控件、
 //! 歌曲 / 专辑 / 歌手 / 文件夹四个视图，以及底部迷你播放条。
 
-use crate::canvas::{blend565, rgb, shade, Canvas};
+use crate::canvas::{blend565, rgb, Canvas};
+use crate::shell::app::App;
 use crate::font::Text;
+use crate::shell::telemetry::Cache;
 use crate::shell::{Rect, Shell, H, W};
 use crate::theme::{icon, Icon, Theme};
 
 use super::group::Tab;
+use super::super::{icons::symbol,home::bold};
 use super::{
-    clear_rect, mini_rect, search_rect, tabs_rect, LibraryApp, GRID_CELL_W, GRID_COLS, GRID_COVER,
-    GRID_GAP, GRID_M, GRID_PITCH, GROUP_H, HEAD_COVER, HEAD_H, HIST_HEAD, LIST_BOTTOM, LIST_TOP,
-    ROW_H, ROW_THUMB, SONG_ROW_CAP, SORT_LABELS, TAB_H, TAB_Y,
+    mini_rect, tabs_rect, LibraryApp, GRID_CELL_W, GRID_COLS, GRID_COVER,
+    GRID_GAP, GRID_M, GRID_PITCH, GROUP_H, HIST_HEAD, LIST_BOTTOM, LIST_TOP,
+    ROW_H, ROW_THUMB, SONG_ROW_CAP, TAB_H, TAB_Y,
 };
 
 impl LibraryApp {
@@ -29,15 +32,25 @@ impl LibraryApp {
 
     /// 把页头、分段控件、空状态和迷你条画进整屏缓存图；只有主题、分类、
     /// 过滤条件、曲目或播放状态变化时才需要重来一次。
-    pub(super) fn render_chrome(&mut self, host: &mut Shell, font: &mut Text) {
+    pub(super) fn render_chrome(&mut self, host: &mut Shell, font: &mut Text, mini_only: bool) {
         let mut buf = std::mem::take(&mut self.chrome);
-        buf.clear();
         buf.resize((W * H) as usize, 0);
         {
             let mut cc = Canvas::new(&mut buf, W as usize, W, H);
-            cc.fill(host.th.bg);
-            self.draw_header(host, &mut cc, font);
-            self.draw_tabs(host, &mut cc, font);
+            if host.tracks.is_empty() {
+                cc.fill(host.th.bg);
+            } else {
+                if !mini_only {
+                    // draw_header overwrites the gradient. List pixels never come from chrome.
+                    let end = TAB_Y + TAB_H + 10;
+                    cc.rect(0, end, W, LIST_TOP - end, host.th.bg);
+                }
+                cc.rect(0, LIST_BOTTOM, W, H - LIST_BOTTOM, host.th.bg);
+            }
+            if !mini_only {
+                self.draw_header(host, &mut cc, font);
+                if !self.in_detail(){self.draw_tabs(host, &mut cc, font);}
+            }
             if host.tracks.is_empty() {
                 self.draw_empty(host, &mut cc, font);
             } else if host.playback.is_loaded() {
@@ -60,6 +73,7 @@ impl LibraryApp {
             subtitle: host.playback.subtitle().to_string(),
             art_key: host.playback.art_key().map(str::to_string),
             art: host.art().is_some(),
+            cover_revision: host.cover_revision,
             sort: self.sort,
             search_mode: self.search_mode,
             hist: self.hist.len(),
@@ -81,168 +95,62 @@ impl LibraryApp {
             "请插入存储卡"
         };
         font.draw_center(c, 0, W, 454, msg, 30.0, t.text, 245);
-        font.draw_center(c, 0, W, 486, "把音乐放进 MUSIC 文件夹", 22.0, t.text2, 180);
+        font.draw_center(c, 0, W, 486, if host.scanning{"正在检查存储卡中的文件夹"}else{"支持卡根目录和各级音乐文件夹"}, 22.0, t.text2, 180);
     }
 
-    pub(super) fn draw_header(&self, host: &Shell, c: &mut Canvas, font: &mut Text) {
-        let t = host.th;
-        let top = if t.dark {
-            shade(t.bg, 175)
-        } else {
-            shade(t.bg, 252)
-        };
-        c.gradient_v(0, 0, W, TAB_Y + TAB_H + 10, top, t.bg);
-        icon(c, Icon::Back, 52, 92, 40, t.text2);
-        font.draw(c, 104, 104, "音乐库", 46.0, t.text, 255);
-
-        let s = search_rect();
-        let cx = s.x + s.w / 2;
-        let cy = s.y + s.h / 2;
-        c.circle(cx, cy, 25, t.surf);
-        c.ring(cx, cy, 25, 1, blend565(t.bg, t.rim, 26));
-        icon(c, Icon::Search, cx, cy, 38, t.text2);
-
-        // 第二行：默认是统计信息，搜索或从分组进来时显示当前过滤条件。
-        let filter = self.scope.is_some() || !self.query.is_empty();
-        let hist = self.history_shown();
-        let line = if let Some(sc) = &self.scope {
-            format!("{}「{}」· {} 首", sc.tab.label(), sc.name, self.count())
-        } else if !self.query.is_empty() && self.search_active {
-            format!("搜索「{}」· 正在筛选…", self.query)
-        } else if !self.query.is_empty() {
-            format!("搜索「{}」· {} 个结果", self.query, self.count())
-        } else if hist {
-            format!("最近搜索 · {} 条", self.hist.len())
-        } else {
-            format!("{} 首 · {} 张专辑", host.tracks.len(), self.album_count)
-        };
-        let right = if filter {
-            clear_rect().x - 8
-        } else {
-            Self::sort_rect().x - 8
-        };
-        let line = font.ellipsize(&line, 20.0, right - 104);
-        let col = if filter { t.text2 } else { t.text3 };
-        font.draw(c, 104, 136, &line, 20.0, col, 255);
-        if filter {
-            let r = clear_rect();
-            let ccx = r.x + r.w / 2;
-            let ccy = r.y + r.h / 2;
-            c.circle(ccx, ccy, 13, t.surf3);
-            c.line(ccx - 5, ccy - 5, ccx + 5, ccy + 5, 2, t.text2);
-            c.line(ccx - 5, ccy + 5, ccx + 5, ccy - 5, 2, t.text2);
-        } else if hist {
-            // 搜索态：这个位置是「退出」，点一下回到全量列表。
-            let r = Self::sort_rect();
-            let bg = if t.dark { t.surf2 } else { t.surf3 };
-            c.rrect(r.x, r.y, r.w, r.h, 17, bg);
-            let w = font.width("退出", 17.0);
-            font.draw(c, r.x + (r.w - w) / 2, r.y + 23, "退出", 17.0, t.text2, 255);
-        } else {
-            // 排序切换：未搜索时显示在统计行右端，点一下换一种排序。
-            let r = Self::sort_rect();
-            let bg = if t.dark { t.surf2 } else { t.surf3 };
-            c.rrect(r.x, r.y, r.w, r.h, 17, bg);
-            let label = format!(
-                "排序·{}",
-                SORT_LABELS[self.sort as usize % SORT_LABELS.len()]
-            );
-            let w = font.width(&label, 17.0);
-            font.draw(c, r.x + (r.w - w) / 2, r.y + 23, &label, 17.0, t.text2, 255);
+    pub(super) fn draw_header(&self,host:&Shell,c:&mut Canvas,font:&mut Text){
+        let t=host.th;let orange=if t.dark{rgb(255,94,36)}else{rgb(202,60,16)};
+        c.rect(0,0,W,LIST_TOP,t.bg);
+        symbol(c,"back",32,81,t.text);
+        if self.in_detail(){
+            bold(font,c,63,92,if self.artist_page(){"歌手"}else{"专辑"},32.,t.text);
+            symbol(c,"search",377,80,t.text);symbol(c,"more",441,80,t.text);return
+        }
+        bold(font,c,63,92,"音乐",32.,t.text);
+        let albums=self.tab==Tab::Albums&&self.scope.is_none()&&self.query.is_empty()&&!self.search_mode;
+        symbol(c,"heart",if albums{251}else{313},80,t.text);
+        if albums{symbol(c,"disc",314,80,orange);}
+        if self.scope.is_some()||!self.query.is_empty()||self.search_mode{
+            font.draw_center(c,340,407,90,"退出",26.,orange,255);
+        }else{symbol(c,if albums{if self.browse.album_list{"grid"}else{"queue"}}else if self.tab==Tab::Folders{"rotate"}else{"sort"},377,80,t.text)}
+        symbol(c,"search",441,80,t.text);
+        let y=220;
+        if self.history_shown(){font.draw(c,28,y,"搜索音乐库",26.,t.text2,255);}
+        else if self.search_active{font.draw(c,28,y,"正在筛选…",25.,t.text2,255);}
+        else if let Some(sc)=&self.scope{
+            let s=font.ellipsize(&sc.name,26.,324);font.draw(c,24,y,&s,26.,t.text2,255);
+            font.draw_right(c,450,y,&format!("{} 首",self.count()),24.,t.text2,255);
+        }else if self.tab==Tab::Songs&&self.count()>0{
+            symbol(c,"play",40,211,orange);
+            font.draw(c,66,y,"播放全部",27.,orange,255);
+            font.draw(c,169,y,&self.count().to_string(),24.,t.text2,245);
+            symbol(c,"shuffle",366,211,t.text2);
+            font.draw(c,392,y,"随机",26.,t.text2,255);
+        }else if self.tab==Tab::Folders&&!self.tree.parents.is_empty()&&!host.tracks.is_empty(){
+            let root=self.tree.path.as_deref().and_then(|s|std::path::Path::new(s).file_name()).and_then(|n|n.to_str()).unwrap_or("音乐文件夹");
+            let name=font.ellipsize(root,26.,276);
+            if !self.tree.parents.is_empty(){
+                symbol(c,"back",35,210,orange);
+                font.draw_right(c,455,y,"上一级",22.,orange,255);
+            }
+            font.draw(c,if self.tree.parents.is_empty(){24}else{65},y,&name,26.,orange,255);
+        }
+        if !self.query.is_empty(){
+            let s=font.ellipsize(&self.query,24.,120);font.draw(c,150,92,&s,24.,t.text2,255);
         }
     }
-
-    pub(super) fn draw_tabs(&self, host: &Shell, c: &mut Canvas, font: &mut Text) {
-        let t = host.th;
-        let r = tabs_rect();
-        let bg = if t.dark { t.surf2 } else { t.surf3 };
-        let on = if t.dark { t.surf3 } else { t.surf };
-        c.rrect(r.x, r.y, r.w, r.h, r.h / 2, bg);
-        let seg = r.w / 4;
-        for (i, tab) in Tab::ALL.iter().enumerate() {
-            let x = r.x + seg * i as i32;
-            let sel = *tab == self.tab;
-            if sel {
-                c.rrect(x + 3, r.y + 3, seg - 6, r.h - 6, (r.h - 6) / 2, on);
-            }
-            let col = if sel { t.text } else { t.text2 };
-            font.draw_center(c, x, x + seg, r.y + r.h / 2 + 9, tab.label(), 23.0, col, 255);
+    pub(super) fn draw_tabs(&self,host:&Shell,c:&mut Canvas,font:&mut Text){
+        let t=host.th;let r=tabs_rect();let seg=r.w/5;
+        c.rect(0,r.y+r.h-1,W,1,t.surf3);
+        for i in 0..5{
+            let x=r.x+seg*i as i32;let sel=if i==4{self.lists.active()}else{!self.lists.active()&&Tab::ALL[i]==self.tab};
+            font.draw_center(c,x,x+seg,157,if i==4{"歌单"}else{Tab::ALL[i].label()},26.,if sel{t.text}else{t.text2},255);
+            if sel{c.rrect(x+seg/2-18,176,36,5,2,rgb(255,94,36));}
         }
     }
 
     pub(super) fn draw_hint(&self, host: &Shell, c: &mut Canvas, font: &mut Text, msg: &str) {
         font.draw_center(c, 0, W, LIST_TOP + 120, msg, 26.0, host.th.text2, 220);
-    }
-
-    /// 专辑/歌手详情头部：大封面、名称、曲目数、播放全部 / 随机播放。
-    fn draw_scope_header(&mut self, host: &Shell, c: &mut Canvas, font: &mut Text, y0: i32) {
-        if y0 >= LIST_BOTTOM || y0 + HEAD_H <= LIST_TOP {
-            return;
-        }
-        let t = host.th;
-        let (name, count) = match &self.scope {
-            Some(sc) => (sc.name.clone(), self.songs.len()),
-            None => return,
-        };
-        c.rrect(16, y0 + 12, W - 32, HEAD_H - 24, 26, t.surf);
-        // 封面：取当前列表第一首的封面（专辑内各曲共用同一张内嵌图）。
-        let (cx, cy) = (32, y0 + 30);
-        if let Some(&gi) = self.songs.first() {
-            let tr = &host.tracks[gi];
-            let akey = Self::art_key(tr);
-            let mut drew = false;
-            if let Some(Some(px)) = self.art.get(akey) {
-                c.blit_scaled_rrect(
-                    px,
-                    HEAD_COVER as usize,
-                    HEAD_COVER as usize,
-                    cx,
-                    cy,
-                    HEAD_COVER,
-                    HEAD_COVER,
-                    18,
-                    255,
-                );
-                drew = true;
-            }
-            if !drew {
-                if !self.art.contains_key(akey)
-                    && !self.art_pending.contains(akey)
-                    && self.art_pending.len() < 6
-                {
-                    self.art_pending.insert(akey.to_string());
-                    let _ = self
-                        .art_req
-                        .send((akey.to_string(), tr.path.clone(), HEAD_COVER as usize));
-                }
-                let ki = self.thumb_index(&tr.path, HEAD_COVER);
-                c.blit_scaled_rrect(
-                    &self.thumbs[ki].2,
-                    HEAD_COVER as usize,
-                    HEAD_COVER as usize,
-                    cx,
-                    cy,
-                    HEAD_COVER,
-                    HEAD_COVER,
-                    18,
-                    255,
-                );
-            }
-        }
-        let tx = cx + HEAD_COVER + 20;
-        let width = W - 32 - tx;
-        let title = self.fit_text(&name, width, 26.0, font);
-        font.draw(c, tx, y0 + 66, &title, 26.0, t.text, 245);
-        font.draw(c, tx, y0 + 94, &format!("{} 首", count), 19.0, t.text2, 225);
-        let (b1, b2) = self.head_rects();
-        c.rrect(b1.x, b1.y, b1.w, b1.h, 22, t.accent);
-        let l1 = "播放全部";
-        let w1 = font.width(l1, 18.0);
-        font.draw(c, b1.x + (b1.w - w1) / 2, b1.y + 29, l1, 18.0, t.on_accent, 255);
-        c.rrect_outline(b2.x, b2.y, b2.w, b2.h, 22, t.rim, 22);
-        let l2 = "随机播放";
-        let w2 = font.width(l2, 18.0);
-        font.draw(c, b2.x + (b2.w - w2) / 2, b2.y + 29, l2, 18.0, t.text, 255);
     }
 
     /// 按宽度截断文本，超出部分用省略号。
@@ -351,15 +259,12 @@ impl LibraryApp {
             );
             return;
         }
-        c.set_clip(0, LIST_TOP, W, LIST_BOTTOM - LIST_TOP);
-        let head = self.header_h();
-        if head > 0 {
-            self.draw_scope_header(host, c, font, LIST_TOP - self.scroll);
-        }
-        let body = (self.scroll - head).max(0);
+        c.set_clip(0,self.view_top(),W,self.view_bottom()-self.view_top());
+        let body = self.view_scroll().max(0);
         let first = body / ROW_H;
-        let mut y = LIST_TOP + head - (body % ROW_H);
+        let mut y = LIST_TOP + first * ROW_H - self.scroll;
         let mut i = first;
+        if y>self.view_top(){ c.rect(0,self.view_top(),W,y-self.view_top(),t.bg); }
         let query_owned;
         let query = if self.query.is_empty() {
             ""
@@ -375,19 +280,22 @@ impl LibraryApp {
                 Self::text_lut(t.bg, t.text3, 225),
             ];
             self.selected_luts = [
-                Self::text_lut(t.surf, t.text, 245),
-                Self::text_lut(t.surf, t.text2, 225),
-                Self::text_lut(t.surf, t.text3, 225),
+                Self::text_lut(t.bg, t.text, 245),
+                Self::text_lut(t.bg, t.text2, 225),
+                Self::text_lut(t.bg, t.text3, 225),
             ];
             self.row_lut_colors = colors;
         }
         let row_cache_enabled = self.row_cache_enabled;
-        while y < LIST_BOTTOM && i < n {
+        while y < self.view_bottom() && i < n {
             let gi = self.songs[i as usize];
             let tr = &host.tracks[gi];
             let r = Rect { x: 0, y, w: W, h: ROW_H };
-            let full_row = y >= LIST_TOP && y + ROW_H <= LIST_BOTTOM;
-            let art_state = self.art.contains_key(Self::art_key(tr));
+            let full_row = y >= self.view_top() && y + ROW_H <= self.view_bottom();
+            let art_state = self.art.contains_key(tr.path.as_str());
+            Cache::CoverKeys.lookup(art_state);
+            // A cached placeholder may have missed its first request when the queue was full.
+            if !art_state { self.request_art(&tr.path, &tr.path, ROW_THUMB); }
             let has_divider = i + 1 < n;
             let cache_hit = self.row_cache_enabled
                 && self.song_rows.get(&gi).is_some_and(|row| {
@@ -400,6 +308,7 @@ impl LibraryApp {
                         query,
                     )
                 });
+            if self.row_cache_enabled { Cache::SongRows.lookup(cache_hit); }
             if cache_hit {
                 self.diag_rows_hit = self.diag_rows_hit.saturating_add(1);
                 let row = &self.song_rows[&gi];
@@ -412,55 +321,44 @@ impl LibraryApp {
                 i += 1;
                 continue;
             }
+            c.rect(0,y,W,ROW_H,t.bg);
             let selected = gi == host.sel;
-            if selected {
-                c.rrect(12, r.y + 4, W - 24, r.h - 8, 22, t.surf);
+            if selected && host.playback.track_index()==Some(gi) {
+                c.rrect(7,r.y+32,5,29,2,rgb(255,94,36));
             }
             // 只复制本行需要的 LUT，避免跨 &mut self 方法持有借用。
             let luts = if selected { self.selected_luts } else { self.normal_luts };
             let title_lut = &luts[0];
             let sub_lut = &luts[1];
-            let ext_lut = &luts[2];
-            let akey = Self::art_key(tr);
+            let akey = tr.path.as_str();
             let mut drew_art = false;
             if let Some(Some(px)) = self.art.get(akey) {
                 c.blit_scaled_rrect(px, ROW_THUMB as usize, ROW_THUMB as usize,
-                    28, r.y + (ROW_H - ROW_THUMB) / 2,
-                    ROW_THUMB, ROW_THUMB, 14, 255);
+                    22, r.y + (ROW_H - ROW_THUMB) / 2,
+                    ROW_THUMB, ROW_THUMB, 10, 255);
                 drew_art = true;
             }
             if !drew_art {
-                if self.art_requests_enabled
-                    && !self.art.contains_key(akey)
-                    && !self.art_pending.contains(akey)
-                    && self.art_pending.len() < 6
-                {
-                    self.art_pending.insert(akey.to_string());
-                    let _ = self.art_req.send((akey.to_string(), tr.path.clone(), ROW_THUMB as usize));
-                }
                 let ki = self.thumb_index(&tr.path, ROW_THUMB);
                 c.blit_scaled_rrect(&self.thumbs[ki].2, ROW_THUMB as usize, ROW_THUMB as usize,
-                    28, r.y + (ROW_H - ROW_THUMB) / 2,
-                    ROW_THUMB, ROW_THUMB, 14, 255);
+                    22, r.y + (ROW_H - ROW_THUMB) / 2,
+                    ROW_THUMB, ROW_THUMB, 10, 255);
             }
             let rx = 12;
             let rw = W - 24;
-            let tx = rx + 16 + ROW_THUMB + 16;
-            let width = rx + rw - 60 - tx;
+            let tx = 22 + ROW_THUMB + 17;
+            let width = rx + rw - 44 - tx;
             let (title, sub) = self.row_text(gi, tr, width, font);
-            Self::draw_marked(&query, c, font, tx, r.y + 40, title, 28.0,
+            Self::draw_marked(&query, c, font, tx, r.y + 40, title, super::SONG_SIZE,
                 t.text, t.accent, 245, Some(&title_lut));
-            Self::draw_marked(&query, c, font, tx, r.y + 66, sub, 19.0,
+            Self::draw_marked(&query, c, font, tx, r.y + 72, sub, 20.0,
                 t.text2, t.accent, 225, Some(&sub_lut));
-            let ext_w = font.width(&tr.ext, 17.0);
-            font.draw_on_solid(c, W - 30 - ext_w, r.y + 46, &tr.ext, 17.0, &ext_lut);
             if has_divider {
-                c.rect(36, r.y + ROW_H - 1, W - 72, 1, blend565(t.bg, t.rim, 12));
+                c.rect(tx, r.y + ROW_H - 1, 423-tx, 1, t.surf3);
             }
             if row_cache_enabled && full_row {
-                let text_ready = font.text_ready(title, 28.0)
-                    && font.text_ready(sub, 19.0)
-                    && font.text_ready(&tr.ext, 17.0);
+                let text_ready = font.text_ready(title, super::SONG_SIZE)
+                    && font.text_ready(sub, 20.0);
                 if text_ready {
                     self.diag_rows_written = self.diag_rows_written.saturating_add(1);
                     let mut px = self.song_row_pool.pop().unwrap_or_else(|| {
@@ -475,6 +373,7 @@ impl LibraryApp {
                     if self.song_row_order.len() >= SONG_ROW_CAP {
                         if let Some(old) = self.song_row_order.pop_front() {
                             if let Some(old_row) = self.song_rows.remove(&old) {
+                                crate::shell::telemetry::count("evict", "song_row", self.art_epoch, 1, old_row.px.len()*2);
                                 if self.song_row_pool.len() < SONG_ROW_CAP {
                                     self.song_row_pool.push(old_row.px);
                                 }
@@ -497,10 +396,12 @@ impl LibraryApp {
             y += ROW_H;
             i += 1;
         }
+        if y<self.view_bottom(){ c.rect(0,y,W,self.view_bottom()-y,t.bg); }
         c.clear_clip();
     }
 
     pub(super) fn draw_albums(&mut self, host: &Shell, c: &mut Canvas, font: &mut Text) {
+        self.take_grid_warmup();
         self.diag_art_us = 0;
         self.diag_text_us = 0;
         let t = host.th;
@@ -509,81 +410,66 @@ impl LibraryApp {
             self.draw_hint(host, c, font, "没有匹配的专辑");
             return;
         }
-        c.set_clip(0, LIST_TOP, W, LIST_BOTTOM - LIST_TOP);
-        let first_row = (self.scroll / GRID_PITCH).max(0);
-        let mut y = LIST_TOP - self.scroll % GRID_PITCH;
+        c.set_clip(0,self.view_top(),W,self.view_bottom()-self.view_top());
+        let first_row = (self.view_scroll() / GRID_PITCH).max(0);
+        let mut y = self.list_top() + first_row*GRID_PITCH-self.scroll;
         let mut i = first_row * GRID_COLS;
-        while y < LIST_BOTTOM && i < n {
+        while y < self.view_bottom() && i < n {
             let mut col = 0;
             while col < GRID_COLS && i < n {
-                let (key, name, count, artist, sample) = {
-                    let g = &self.albums[self.album_view[i as usize]];
-                    (
-                        g.key.clone(),
-                        g.name.clone(),
-                        g.count,
-                        g.extra.first().cloned(),
-                        g.sample.clone(),
-                    )
-                };
-                let x =
-                    GRID_M + col * (GRID_CELL_W + GRID_GAP) + (GRID_CELL_W - GRID_COVER) / 2;
-                let art_t0 = std::time::Instant::now();
-                // 专辑封面：优先用组内第一首歌的内嵌封面；读回来之前先画
-                // 生成图占位，并且只请求一次（失败也缓存 None，不反复读盘）。
-                let mut drew_art = false;
-                if let Some(Some(px)) = self.art.get(&key) {
-                    c.blit_scaled_rrect(
-                        px,
-                        GRID_COVER as usize,
-                        GRID_COVER as usize,
-                        x,
-                        y,
-                        GRID_COVER,
-                        GRID_COVER,
-                        18,
-                        255,
-                    );
-                    drew_art = true;
-                }
-                if !drew_art {
-                    if !self.art.contains_key(&key)
-                        && !self.art_pending.contains(&key)
-                        && self.art_pending.len() < 6
-                        && !sample.is_empty()
-                    {
-                        self.art_pending.insert(key.clone());
-                        let _ = self.art_req.send((key.clone(), sample, GRID_COVER as usize));
+                let mut timer = self.probe.then(std::time::Instant::now);
+                let mut finish = |us: &mut u64| {
+                    if let Some(start) = timer.as_mut() {
+                        let now = std::time::Instant::now();
+                        *us += now.duration_since(*start).as_micros() as u64;
+                        *start = now;
                     }
-                    let ki = self.thumb_index(&key, GRID_COVER);
-                    c.blit_scaled_rrect(
-                        &self.thumbs[ki].2,
-                        GRID_COVER as usize,
-                        GRID_COVER as usize,
-                        x,
-                        y,
-                        GRID_COVER,
-                        GRID_COVER,
-                        18,
-                        255,
-                    );
-                }
-                self.diag_art_us = self.diag_art_us.saturating_add(art_t0.elapsed().as_micros() as u64);
-                let text_t0 = std::time::Instant::now();
-                let name = font.ellipsize(&name, 20.0, GRID_COVER);
-                font.draw(c, x, y + GRID_COVER + 26, &name, 20.0, t.text, 245);
-                let sub = match artist {
-                    Some(a) => format!("{} 首 · {}", count, a),
-                    None => format!("{} 首", count),
                 };
-                let sub = font.ellipsize(&sub, 17.0, GRID_COVER);
-                font.draw(c, x, y + GRID_COVER + 46, &sub, 17.0, t.text2, 225);
-                self.diag_text_us = self.diag_text_us.saturating_add(text_t0.elapsed().as_micros() as u64);
+                let index = self.album_view[i as usize];
+                let g = &self.albums[index];
+                let key = Self::sized_key(&g.key, GRID_COVER);
+                let x = GRID_M + col * (GRID_CELL_W + GRID_GAP) + (GRID_CELL_W - GRID_COVER) / 2;
+                let known = self.art.contains_key(&key);
+                Cache::CoverKeys.lookup(known);
+                if !known && !self.art_pending.contains(&key)
+                    && self.art_inflight < super::ART_INFLIGHT {
+                    let path = g.sample.clone();
+                    self.request_art(&key, &path, GRID_COVER);
+                }
+                finish(&mut self.album_stages[0]);
+                let pixels = if let Some(Some(px)) = self.art.get(&key) {
+                    px
+                } else {
+                    let style_key = self.albums[index].key.clone();
+                    let ki = self.thumb_index(&style_key, GRID_COVER);
+                    &self.thumbs[ki].2
+                };
+                finish(&mut self.album_stages[1]);
+                if self.album_spans {
+                    c.blit_album(pixels, GRID_COVER, x, y);
+                } else {
+                    c.blit_scaled_rrect(pixels, GRID_COVER as usize, GRID_COVER as usize,
+                        x, y, GRID_COVER, GRID_COVER, 18, 255);
+                }
+                finish(&mut self.album_stages[2]);
+                let g = &self.albums[index];
+                let name = font.ellipsize(&g.name, 24.0, GRID_COVER);
+                let sub = match g.extra.first() {
+                    Some(a) => a.clone(),
+                    None => format!("{} 首", g.count),
+                };
+                let sub = font.ellipsize(&sub, 20.0, GRID_COVER);
+                finish(&mut self.album_stages[3]);
+                font.draw(c, x, y + GRID_COVER + 34, &name, 24.0, t.text, 245);
+                font.draw(c, x, y + GRID_COVER + 62, &sub, 20.0, t.text2, 225);
+                finish(&mut self.album_stages[4]);
                 i += 1;
                 col += 1;
             }
             y += GRID_PITCH;
         }
+        self.diag_art_us = self.album_stages[..3].iter().sum();
+        self.diag_text_us = self.album_stages[3..].iter().sum();
         c.clear_clip();
     }
 
@@ -596,36 +482,18 @@ impl LibraryApp {
         circle: bool,
     ) {
         let t = host.th;
-        let n = if circle {
-            self.artist_view.len() as i32
-        } else {
-            self.folder_view.len() as i32
-        };
-        if n == 0 {
-            self.draw_hint(
-                host,
-                c,
-                font,
-                if circle {
-                    "没有匹配的歌手"
-                } else {
-                    "没有匹配的文件夹"
-                },
-            );
-            return;
-        }
-        c.set_clip(0, LIST_TOP, W, LIST_BOTTOM - LIST_TOP);
-        let first = (self.scroll / GROUP_H).max(0);
-        let mut y = LIST_TOP - self.scroll % GROUP_H;
-        let mut i = first;
-        while y < LIST_BOTTOM && i < n {
-            let (key, name, count, albums) = if circle {
-                let g = &self.artists[self.artist_view[i as usize]];
-                (g.key.clone(), g.name.clone(), g.count, g.extra.len())
-            } else {
-                let g = &self.folders[self.folder_view[i as usize]];
-                (g.key.clone(), g.name.clone(), g.count, 0)
-            };
+        let album=self.tab==Tab::Albums;
+        let n=if album{self.album_view.len()}else if circle{self.artist_view.len()}else{self.tree.rows.len()} as i32;
+        if n==0{self.draw_hint(host,c,font,"暂无内容");return}
+        let top=self.list_top();
+        c.set_clip(0,self.view_top(),W,self.view_bottom()-self.view_top());
+        let mut i=(self.view_scroll()/GROUP_H).max(0);
+        let mut y=top+i*GROUP_H-self.scroll;
+        while y<self.view_bottom() && i<n{
+            let g=if album{&self.albums[self.album_view[i as usize]]}else if circle{&self.artists[self.artist_view[i as usize]]}else{&self.tree.rows[i as usize]};
+            let sample=g.sample.clone();
+            let name=g.name.clone();
+            let sub=if album{g.extra.first().map(|s|format!("{} · {} 首",s,g.count)).unwrap_or_else(||format!("{} 首",g.count))}else{format!("{} 首",g.count)};
             let r = Rect {
                 x: 12,
                 y,
@@ -639,32 +507,16 @@ impl LibraryApp {
                 h: 56,
             };
             if circle {
-                let ki = self.thumb_index(&key, 56);
-                c.blit_scaled_rrect(
-                    &self.thumbs[ki].2,
-                    56,
-                    56,
-                    art.x,
-                    art.y,
-                    56,
-                    56,
-                    28,
-                    255,
-                );
-            } else {
-                c.rrect(art.x, art.y, art.w, art.h, 16, t.surf2);
-                icon(c, Icon::Folder, art.x + 28, art.y + 28, 34, t.text2);
+                self.thumbnail(c,&sample,art.x-5,art.y-4,64,!album);
+            }else{
+                symbol(c,"folder",art.x+26,art.y+28,rgb(255,96,32));
             }
             let tx = art.x + 56 + 16;
-            let name = font.ellipsize(&name, 26.0, r.x + r.w - 24 - tx);
-            font.draw(c, tx, r.y + 38, &name, 26.0, t.text, 245);
-            let sub = if circle {
-                format!("{} 首 · {} 张专辑", count, albums)
-            } else {
-                format!("{} 首", count)
-            };
-            font.draw(c, tx, r.y + 64, &sub, 19.0, t.text2, 225);
-            font.draw_right(c, r.x + r.w - 22, r.y + 44, "›", 24.0, t.text3, 200);
+            let name = font.ellipsize(&name, 25.0, r.x + r.w - 74 - tx);
+            font.draw(c, tx, r.y + 38, &name, 25.0, t.text, 245);
+            let sub=font.ellipsize(&sub,21.,302);
+            font.draw(c, tx, r.y + 70, &sub, 21.0, t.text2, 225);
+            symbol(c,"right",if self.tab==Tab::Artists{410}else{440},r.y+46,t.text3);
             if i + 1 < n {
                 c.rect(r.x + 24, r.y + r.h - 1, r.w - 48, 1, blend565(t.bg, t.rim, 12));
             }
@@ -682,35 +534,19 @@ impl LibraryApp {
         r: Rect,
     ) {
         let t = host.th;
-        c.rrect(r.x, r.y, r.w, r.h, 30, t.surf);
-        c.rrect_outline(r.x, r.y, r.w, r.h, 30, t.rim, 14);
+        c.rect(0,r.y,W,H-r.y,if t.dark{rgb(33,34,37)}else{t.surf});
+        c.rect(0,r.y,W,3,t.surf3);
         host.ensure_art_for_playback();
-        if let Some(a) = host.art() {
-            c.blit_scaled_rrect(
-                &a.big,
-                crate::shell::ART_B as usize,
-                crate::shell::ART_B as usize,
-                r.x + 14,
-                r.y + 12,
-                64,
-                64,
-                18,
-                255,
-            );
+        if let Some(a)=host.art(){
+            let n=crate::shell::ART_B as usize;
+            c.blit_scaled_rrect(&a.big,n,n,18,r.y+14,62,62,10,255);
         }
-        let title = font.ellipsize(host.playback.title(), 28.0, r.w - 214);
-        font.draw(c, r.x + 94, r.y + 40, &title, 28.0, t.text, 255);
-        let sub = font.ellipsize(host.playback.subtitle(), 20.0, r.w - 214);
-        font.draw(c, r.x + 94, r.y + 68, &sub, 20.0, t.text2, 220);
-        let cx = r.x + r.w - 52;
-        let cy = r.y + r.h / 2;
-        c.circle(cx, cy, 26, t.accent);
-        if host.playback.playing {
-            c.rrect(cx - 10, cy - 10, 7, 20, 3, t.on_accent);
-            c.rrect(cx + 3, cy - 10, 7, 20, 3, t.on_accent);
-        } else {
-            c.triangle(cx - 7, cy - 11, cx - 7, cy + 11, cx + 10, cy, t.on_accent);
-        }
+        let title=font.ellipsize(host.playback.title(),24.,236);
+        let artist=font.ellipsize(host.playback.subtitle(),20.,236);
+        font.draw(c,95,r.y+40,&title,24.,t.text,255);
+        font.draw(c,95,r.y+68,&artist,20.,t.text2,255);
+        symbol(c,if host.playback.playing{"pause"}else{"play"},372,r.y+45,t.text);
+        symbol(c,"next",438,r.y+45,t.text);
     }
 
     /// 右侧滚动条：滑块长度按「可见高度 / 内容总高」算，橡皮筋越界时
@@ -721,12 +557,12 @@ impl LibraryApp {
             return;
         }
         let t: Theme = host.th;
-        let view = LIST_BOTTOM - LIST_TOP;
+        let view = self.view_bottom()-self.view_top();
         let track_h = view - 16;
         let knob_h = (track_h * view / (view + max)).max(48);
         let s = self.scroll.clamp(0, max);
-        let y = LIST_TOP + 8 + (track_h - knob_h) * s / max;
-        let knob = if t.dark { t.rim } else { rgb(176, 178, 186) };
+        let y = self.view_top() + 8 + (track_h - knob_h) * s / max;
+        let knob = if t.dark { t.surf3 } else { rgb(176, 178, 186) };
         c.rrect(W - 8, y, 3, knob_h, 2, knob);
     }
 
@@ -737,27 +573,43 @@ impl LibraryApp {
             return;
         }
         let t = host.th;
-        let r = Self::index_rect();
-        let n = self.sections.len() as i32;
-        let cell = (r.h / n.max(1)).max(1);
-        // 字母多的时候字号也要跟着缩，否则会糊成一条。
-        let base = (cell as f32 - 3.0).clamp(9.0, 11.0);
-        let pos = (self.scroll / ROW_H) as usize;
-        let mut cur = self.sections.first().map(|s| s.0).unwrap_or('#');
-        for (ch, at) in &self.sections {
-            if *at <= pos {
-                cur = *ch;
-            }
+        let r=self.index_rect();
+        let held=match self.pressed{Some((super::LibHit::Index(ch),_,_))=>Some(ch),_=>None};
+        let pos=(self.view_scroll().max(0)/self.index_row())as usize;
+        let sections=self.index_sections();
+        let n=sections.len()as i32;
+        let cur=held.or_else(||sections.iter().rev().find(|s|s.1<=pos).map(|s|s.0)).unwrap_or('#');
+        let orange=if t.dark{rgb(255,105,45)}else{rgb(188,55,13)};
+        let cell=r.h/n.max(1);
+        // Only move the anchors during the header transition. Arbitrary
+        // intermediate font sizes would each enqueue the entire alphabet.
+        let compact=(LIST_BOTTOM-self.list_top()-8)/n.max(1);
+        let size=if self.focus_ui.moving(){compact.min(cell)}else{cell};
+        let base=((size-1)as f32).clamp(11.,18.);
+        if held.is_some(){c.rrect_alpha(r.x+1,r.y-3,43,r.h+6,13,t.text,15);}
+        for (i,(ch,_)) in sections.iter().enumerate(){
+            let y=r.y+((2*i as i32+1)*r.h)/(2*n);
+            let on=*ch==cur;
+            let ink=if held.is_some()&&on{c.rrect(r.x+6,y-cell/2,32,cell.max(12),6,orange);t.bg}
+              else if on||held.is_some(){orange}else{t.text2};
+            font.draw_center(c,r.x-2,W-2,y+(base as i32+1)/3,&ch.to_string(),base,ink,255);
         }
-        // 半透明底，避免直接压在歌曲行文字上。
-        let bg = blend565(t.bg, t.surf3, 215);
-        c.rrect(r.x - 3, r.y - 4, r.w + 3, r.h + 8, 13, bg);
-        for (i, (ch, _)) in self.sections.iter().enumerate() {
-            let y = r.y + cell * i as i32 + cell / 2;
-            let on = *ch == cur;
-            let size = if on { base + 2.0 } else { base };
-            let col = if on { t.accent } else { t.text3 };
-            font.draw_center(c, r.x - 3, r.x + r.w, y + 4, &ch.to_string(), size, col, 255);
+        if let Some(ch)=held{
+           let Some(i)=self.index_target(ch)else{return};
+           let name=if self.tab==Tab::Artists{
+             self.artist_view.get(i).and_then(|&j|self.artists.get(j)).map(|g|g.name.clone())
+           }else{
+             self.songs.get(i).and_then(|&j|host.tracks.get(j)).map(|tr|match self.sort{
+               2=>super::group::artist_of(tr).to_string(),3=>super::group::album_of(tr),_=>tr.title.clone()})
+           }.unwrap_or_default();
+           let large=name.chars().next().unwrap_or(ch).to_string();
+           let caption=font.ellipsize(&format!("{} · {}",ch,name),22.,156);
+           let width=(font.width(&caption,22.)+30).clamp(124,190);
+           let x=24;let y=(self.view_top()+self.view_bottom())/2-69;
+           c.rrect_alpha(x,y+5,width,138,24,0,42);
+           c.rrect_alpha(x,y,width,138,24,rgb(39,40,45),242);
+           font.draw_center(c,x,x+width,y+82,&large,72.,rgb(255,255,255),255);
+           font.draw_center(c,x,x+width,y+117,&caption,22.,rgb(228,228,230),255);
         }
     }
 }
