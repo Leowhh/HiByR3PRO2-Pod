@@ -143,6 +143,8 @@ static ALLOC: memlog::LogAlloc = memlog::LogAlloc;
 const W: i32 = shell::W;
 const H: i32 = shell::H;
 
+// ioctl 请求码在 libc 里的形参类型随目标变化：mipsel 上是 i32，x86_64 宿主
+// 测试上是 c_ulong。这里统一保持 i32，调用处用 `as _` 让目标决定宽度。
 const FBIOGET_VSCREENINFO: c_int = 0x4600;
 const FBIOGET_FSCREENINFO: c_int = 0x4602;
 const FBIOPAN_DISPLAY: c_int = 0x4606;
@@ -436,8 +438,8 @@ impl Fb {
         let mut var = FbVarScreeninfo::default();
         let mut fix = FbFixScreeninfo::default();
         unsafe {
-            if libc::ioctl(fd, FBIOGET_VSCREENINFO, &mut var) < 0
-                || libc::ioctl(fd, FBIOGET_FSCREENINFO, &mut fix) < 0
+            if libc::ioctl(fd, FBIOGET_VSCREENINFO as _, &mut var) < 0
+                || libc::ioctl(fd, FBIOGET_FSCREENINFO as _, &mut fix) < 0
             {
                 libc::close(fd);
                 return None;
@@ -455,7 +457,7 @@ impl Fb {
                 libc::close(fd);
                 return None;
             }
-            libc::ioctl(fd, FBIOBLANK, FB_BLANK_UNBLANK);
+            libc::ioctl(fd, FBIOBLANK as _, FB_BLANK_UNBLANK);
             Some(Fb {
                 panel: panel_power::Panel::default(),
                 fd,
@@ -486,7 +488,7 @@ impl Fb {
     fn flip(&mut self, buf: usize) -> bool {
         let mut request=self.var;
         request.yoffset = buf as u32 * request.yres;
-        let ok = unsafe { libc::ioctl(self.fd, FBIOPAN_DISPLAY, &mut request) >= 0 };
+        let ok = unsafe { libc::ioctl(self.fd, FBIOPAN_DISPLAY as _, &mut request) >= 0 };
         if ok {
             self.front = buf;
             self.var.yoffset = buf as u32 * self.var.yres;
@@ -498,7 +500,7 @@ impl Fb {
 
     fn sync_front(&mut self) {
         let mut current=self.var;
-        if unsafe{libc::ioctl(self.fd,FBIOGET_VSCREENINFO,&mut current)}>=0 {
+        if unsafe{libc::ioctl(self.fd,FBIOGET_VSCREENINFO as _,&mut current)}>=0 {
             if let Some(front)=front_page(&current,&self.fix){
                 self.var=current;
                 self.front=front;
