@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-12-10T14:42:46Z",
-  "updated_at": "2026-12-17T14:06:00Z",
+  "updated_at": "2026-12-17T14:15:22Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -82,9 +82,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "0eef99ee75ecbb54079eddf016a7f37730e22a01cdacf396e9bf8a346fec371e",
-      "size": 79625,
-      "normalized_sha256": "0eef99ee75ecbb54079eddf016a7f37730e22a01cdacf396e9bf8a346fec371e"
+      "sha256": "b88bb02be3eb88cb77705e37e1d8c536a15edd341e595f56ca512bc37748b7d5",
+      "size": 79732,
+      "normalized_sha256": "b88bb02be3eb88cb77705e37e1d8c536a15edd341e595f56ca512bc37748b7d5"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -100,9 +100,9 @@
     },
     "docs/DEV-BOARD.md": {
       "role": "index",
-      "sha256": "bc10e058cfbee2e59f798af6109f380c080387ea7d7d215428c1ced69bd7ae9b",
-      "size": 18677,
-      "normalized_sha256": "bc10e058cfbee2e59f798af6109f380c080387ea7d7d215428c1ced69bd7ae9b"
+      "sha256": "6aa5649206910595dc7bbebc639838dc5f24332bc627238a12b8a017a587e37f",
+      "size": 19094,
+      "normalized_sha256": "6aa5649206910595dc7bbebc639838dc5f24332bc627238a12b8a017a587e37f"
     },
     "docs/PRD-播放器-功能与迭代计划.md": {
       "role": "index",
