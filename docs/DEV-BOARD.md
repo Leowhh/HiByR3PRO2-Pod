@@ -27,9 +27,9 @@
 | 系统事件 | 单一事件流（`events.log` + UI 告警），生产者为挂载、电源、看门狗、校时 | 卡只读原因、挂载失败、文件系统错误可见 |
 | 挂载表 | 统一解析 `/proc/mounts` 与 `/tmp/mass_storage/*`，替代散落的 `sd_0` 硬编码 | 只读原因区分“主动保护”与“内核只读” |
 | 电源状态机 | `Discharging/Charging/Full/ChargeLimited/UsbDacNoCharge`，输入 PMIC 状态、温度与 Type-C 协商结果 | 充电上限（阈值+回差+温度+拔线释放），默认关；供电协商可见（实际电压/限流/是否 PD）并据此设输入限流 |
-| 生命周期 | 看门狗外部心跳、启动健康检查、浅待机与 RTC 唤醒、RTC 回写与 NTP | 看门狗自恢复 + 浅待机 |
+| 生命周期 | 看门狗外部心跳、启动健康检查、深度待机（内核 mem）与 RTC 唤醒、RTC 回写与 NTP | 看门狗自恢复 + 深度待机 |
 
-阶段划分（每阶段独立可真机验收、可回退）：**P0（已完成 2026-12-17）** 三模块接口与单测骨架，不动行为，并取证 Type-C 协商节点（`/sys/class/typec/port0`、`port0-partner`、`mp2731-charger` 的 `input_*` 与 `sdp_current_max`）；**P1（已完成 2026-12-17）** 故障可见；**P2（已完成 2026-12-17）** 看门狗（必须在待机之前）；**P3（已完成 2026-12-17）** 唤醒源矩阵与应用级浅待机，内核 suspend 实测不可用已停用；**P4（已完成 2026-12-17）** 充电上限、供电协商可见与校时。
+阶段划分（每阶段独立可真机验收、可回退）：**P0（已完成 2026-12-17）** 三模块接口与单测骨架，不动行为，并取证 Type-C 协商节点（`/sys/class/typec/port0`、`port0-partner`、`mp2731-charger` 的 `input_*` 与 `sdp_current_max`）；**P1（已完成 2026-12-17）** 故障可见；**P2（已完成 2026-12-17）** 看门狗（必须在待机之前）；**P3（已完成 2026-12-17）** 唤醒源矩阵与应用级浅待机；**P4（已完成 2026-12-17）** 充电上限、供电协商可见与校时；**P5（已完成 2026-12-18）** 浅待机改为硬件级深度待机（内核 `mem`），见下文。
 
 验收口径：卡死注入 ≤30 s 自恢复且 ADB 始终可救；断电/待机/重启 20 次播放位置与队列零丢失；浅待机 8 h 掉电达标（先测基线再定）；断电重启时间误差 ≤2 s；上述故障均有 UI 提示与事件记录。
 
@@ -97,6 +97,15 @@ P4 交付（2026-12-17）：充电上限、供电协商可见与校时。
 - 所以关键是**睡前必须先把屏幕真正熄掉**（`panel_power.rs` 的熄屏路径发 `FBIOBLANK(4)`，同时把该标志清 0）；如果只关背光直接睡，醒来标志仍是 1，`UNBLANK` 是空操作，画面永远黑。之前 v4/v7/v8 失败就是这个原因；v5b 能看到关机页面也印证了这一点。
 - 最终验证（v9）：短按电源键熄屏（`bl=0 gesture=1`）→ `bt_suspend` → arm 40 s RTC 闹钟 → `echo mem` 正常返回 → 后台重绑 UDC + `wlan0 down/up` + `bt_resume` → 醒来 `bl=41`、唤醒后画面恢复（用户确认有画面）。`/sys/power/state` 里的 `standby` 会整机卡死（RTC 闹钟与电源键都唤不醒，只能长按电源重启），不要用。
 - 产品化仍需处理：40 s 睡眠超过守护的 20 s 心跳门限，播放器会被重启（本次恢复靠新进程 `Fb::new` 的 UNBLANK 触发重建）；要保留播放状态就得在睡眠期间暂停/放宽心跳。代码目前仍不写 `/sys/power/state`；“定时唤醒不做”的决定不变。
+
+P5 交付（2026-12-18）：应用级浅待机改为硬件级深度待机（内核 `mem`），设置项「浅待机」与门限不动。
+
+- 进入睡眠：门限仍为熄屏 + 无播放 + 无扫描 + 无无线输出 + 空闲 ≥ 120 s。满足后先等 500 ms（让电源灯 OFF 与 `standby_enter` 落盘），确认面板已下电（`fb.panel.suspended()`；没下电就补一次 `FBIOBLANK(4)`，仍失败记 `standby_blocked panel_on` 不睡），再跑 `/usr/bin/bt_suspend` → 写 `/sys/power/state` 的 `mem`（阻塞到唤醒）。面板下电的前提见上文 jzfb 根因——睡前标志必须为 0。
+- 醒来恢复：`system::standby::spawn_recovery()` 在后台线程重绑 UDC（`adb_demo` / `13500000.otg_new`，解绑 2 s 再绑）、`ifconfig wlan0 down/up`、`/usr/bin/bt_resume`。屏幕保持熄灭（面板 Off/Doze、背光 0、`display.lit=false`），照常由电源键或触摸的下一次 `UNBLANK` 重初始化并点亮。`/sys/power/state` 的 `standby` 会整机卡死，代码只用 `mem`。
+- 守护与睡眠标记：新增 `MARKER=/usr/data/r3dev/suspended`，写 `mem` 前落、醒来后延迟 1 s 再删（先让工作线程把新心跳写下去）；写 `mem` 失败立刻删。`player-supervisor.sh` 看到标记跳过判死，标记消失后再给 20 s 宽限；播放器启动先清遗留标记，避免守护永久不判死。醒来重置 `last_beat`、`activity`、`idle_since`，立即补心跳并重新计 120 s 空闲。
+- 事件：进入仍记 `standby_enter`；醒来记 `standby_exit mem 待机{N}s`（N 为 `/proc/uptime` 差，内核在睡眠期间仍累加；`Instant` 不累加，所以墙钟列会比真实间隔小）；写失败记 `standby_fail`。事件时间戳按单调时钟偏移换算，睡眠期间不跳。
+- 真机验证（2026-12-18）：① 注入短按熄屏（`bl=0 gesture=1`）→ 120 s 后自动写 mem，adb 断开；约 28 s 后物理短按电源键唤醒，屏幕恢复、背光 41，`events.log` 记 `standby_exit mem 待机28s`；醒来后 `wlan0` UP RUNNING、rfkill 全 state=1、`bluetoothd`/`bluealsa`/`brcm_patchram_plus` 在跑、`hci0` 存在、心跳新鲜。② 修复标记竞态后第二轮（`standby_exit mem 待机30s`）播放器 pid 3284 全程未变，守护没有误杀或重启。③ 双击唤醒（`wakeDouble=1`）用户实测可用。宿主 378 通过 / 24 忽略；交叉编译产物 sha256 `b391e6838e671e5e492953ca79739774d1c39b3dc3b23ca53b8551b8e7c93c80`（7720312 字节）。
+- 待定位：用户反馈「醒来后有概率变得非常卡」。已修一个我方缺陷——`spawn_recovery` 线程从界面线程（nice -12）拉起却未降优先级，`bt_resume` 与它拉起的 `brcm_patchram_plus` 继承 -12，在单核上与界面同优先级抢 CPU；已在线程入口 `setpriority(…, 15)`（及以上 sha256 的构建，尚未部署到设备）。其它可疑项等设备回来后抓 `top`/`loadavg`/`dmesg` 确认：`mmc0: Error resetting SDIO communications (-1)` 的 Wi-Fi 恢复是否彻底、`ifconfig wlan0 down/up` 与 `bt_resume` 期间的额外负载、唤醒后的 CPU 频率状态。
 
 ## 下一次提交前
 1. 在同一份源码上更新版本，跑宿主测试和受影响的页面预览。确认新增的资源、锁文件、测试或本地依赖都能被 Git 收录。

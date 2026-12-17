@@ -12,6 +12,7 @@ set -u
 D=/usr/data/r3dev
 BIN=$D/r3player.bin
 BEAT=$D/heartbeat
+SLEEP=$D/suspended   # 播放器进入内核休眠时放的标记（system/standby.rs 的 MARKER）
 LOG=$D/supervisor.log
 LIMIT=20          # 与 watchdog.rs 的 LIMIT_S 一致：停跳这么久就当界面卡死
 POLL=2
@@ -33,11 +34,28 @@ while :; do
     pid=$!
     log "start pid=$pid"
     hung=0
+    asleep=0
+    grace=0
     while kill -0 "$pid" 2>/dev/null; do
         sleep $POLL
         kill -0 "$pid" 2>/dev/null || break
+        # 播放器进入内核休眠期间整个用户态都冻结，心跳必然停跳：
+        # 看到标记就暂停判死；醒来删掉标记后再留 LIMIT 秒宽限等新心跳。
+        if [ -e "$SLEEP" ]; then
+            if [ "$asleep" != 1 ]; then
+                asleep=1
+                log "suspend pid=$pid"
+            fi
+            continue
+        fi
+        if [ "$asleep" = 1 ]; then
+            asleep=0
+            grace=$(( $(now) + LIMIT ))
+            log "resume pid=$pid"
+        fi
         # 启动后 LIMIT 秒内不判卡死，慢启动不该被自己杀掉。
         [ $(( $(now) - started )) -lt $LIMIT ] && continue
+        [ $(now) -lt "$grace" ] && continue
         beat=$(sed -n 's/^uptime=//p' "$BEAT" 2>/dev/null | head -1)
         case "$beat" in ''|*[!0-9]*) beat=0 ;; esac
         # 这次启动之后没有心跳，或心跳已经超过 LIMIT 没更新，都算卡死。

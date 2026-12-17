@@ -2362,6 +2362,8 @@ fn main() {
     }
     // 心跳只在这次运行期间有效，正常退出时由 Guard 删掉。
     let _beat_guard = system::watchdog::Guard::new(system::watchdog::BEAT);
+    // 上次异常退出可能留下深度待机的睡眠标记，启动即清掉别让守护一直不判死。
+    system::standby::clear_marker();
     // P3 唤醒源矩阵：把这次开机实测到的能力记一条。缺必需源时更要留证据，
     // 否则“按电源键没反应”只能靠人猜。
     {
@@ -2586,10 +2588,12 @@ fn main() {
     let mut listen_sample=None;
     let mut hw_bright = shell.brightness;
     let mut save_bright_at:Option<Instant>=None;
-    // P3 应用级浅待机：熄屏且无播放一段时间后进入；进入与退出都落事件，
-    // 待机期间按固定间隔采样电流，8 小时掉电由实测折算。
+    // 深度待机（硬件级内核 suspend）：门限与原来的应用级浅待机一致，
+    // 满足后先熄电源灯再按原厂顺序写 /sys/power/state 的 mem。
+    // suspend_at 是给灯效/事件这些工作线程留的落盘时间。
     let mut standby_since: Option<u64> = None;
-    let mut standby_sample_at = Instant::now();
+    let mut suspend_at: Option<Instant> = None;
+    let mut clear_marker_at: Option<Instant> = None;
     let mut standby_wake: Option<system::standby::Wake> = None;
     let mut standby_block: Option<system::standby::Gate> = None;
     let touch_log = std::env::var_os("R3_TOUCH_LOG").is_some();
@@ -3117,9 +3121,11 @@ fn main() {
             }
             dirty=true;
         }
-        // P3 应用级浅待机。内核 suspend 在这台机器上唤不回来（真机两次试验
-        // 都是黑屏、电源键无效，只能长按重启），所以这里不写 /sys/power/state：
-        // 待机 = 面板已下电 + 背光 0 + 不渲染 + 记基线，任何输入立刻回亮屏。
+        // 深度待机（硬件级内核 suspend）。门限沿用原来的浅待机；满足后：
+        // 屏幕此前已由暗帧路径 FBIOBLANK(4) 下电（jzfb 的“已点亮”标志清零，
+        // 醒来 UNBLANK 才会重新初始化 LCDC 与面板）→ 熄电源灯 → 关射频 →
+        // 写 /sys/power/state 的 mem。醒来恢复 USB/Wi-Fi/蓝牙，屏幕保持熄灭，
+        // 等下一次电源键/触摸 UNBLANK 点亮。
         match standby_since {
             None => {
                 let on = shell.prefs.get("standby") == 1;
@@ -3136,7 +3142,8 @@ fn main() {
                     standby_block = None;
                 } else if verdict.ready() {
                     standby_since = Some(clock);
-                    standby_sample_at = Instant::now();
+                    // 给灯效与事件写入这些工作线程留一点时间再睡。
+                    suspend_at = Some(Instant::now() + Duration::from_millis(500));
                     standby_block = None;
                     let d = system::standby::read_drain();
                     // 插着线时读到的电流是充电器侧的数，不能拿来推 8 小时掉电。
@@ -3164,22 +3171,64 @@ fn main() {
                 }
             }
             Some(since) => {
-                // 待机期间按固定间隔留一条基线，事后能算出 8 小时掉电。
-                if standby_sample_at.elapsed() >= Duration::from_millis(system::standby::SAMPLE_MS) {
-                    standby_sample_at = Instant::now();
-                    let d = system::standby::read_drain();
-                    system::event::report(monotonic_us() / 1000, system::event::Kind::Power,
-                        "standby_sample", system::standby::drain_line(&d));
-                }
                 if display.lit || active {
                     let source = standby_wake.take().unwrap_or(system::standby::Wake::None);
                     system::event::report(monotonic_us() / 1000, system::event::Kind::Power,
                         "standby_exit", format!("{} 待机{}s", source.label(),
                             clock.saturating_sub(since) / 1000));
                     standby_since = None;
+                    suspend_at = None;
                     dirty = true;
+                } else if suspend_at.is_some_and(|at| Instant::now() >= at) {
+                    suspend_at = None;
+                    // 暗帧之后面板应已下电；若没有（例如没经过暗帧路径），
+                    // 这里补一次 POWERDOWN，否则睡醒后 UNBLANK 不会重建画面。
+                    if !fb.panel.suspended() {
+                        fb.panel.sleep(fb.fd, shell.prefs.get("wakeDouble") == 1);
+                    }
+                    if !fb.panel.suspended() {
+                        // 面板没下电就不睡：睡了 UNBLANK 也不会重新初始化画面。
+                        system::event::report(monotonic_us() / 1000, system::event::Kind::Power,
+                            "standby_blocked", "panel_on".to_string());
+                        standby_since = None;
+                        activity = clock;
+                        dirty = true;
+                    } else {
+                        system::standby::suspend_radios();
+                        match system::standby::suspend() {
+                            Ok(slept) => {
+                                // 醒来：外设恢复放后台，播放器继续跑，屏幕仍熄灭。
+                                system::standby::spawn_recovery();
+                                standby_since = None;
+                                standby_wake = None;
+                                activity = clock;
+                                idle_since = clock;
+                                last_beat = Instant::now()
+                                    - Duration::from_secs(system::watchdog::INTERVAL_S);
+                                // 先让新心跳写下去，再删睡眠标记：守护醒来后
+                                // 要么还看到标记，要么看到新心跳，不会误杀。
+                                clear_marker_at = Some(Instant::now() + Duration::from_secs(1));
+                                system::event::report(monotonic_us() / 1000, system::event::Kind::Power,
+                                    "standby_exit", format!("mem 待机{slept}s"));
+                                dirty = true;
+                            }
+                            Err(e) => {
+                                system::event::report(monotonic_us() / 1000, system::event::Kind::Power,
+                                    "standby_fail", e);
+                                standby_since = None;
+                                activity = clock;
+                                dirty = true;
+                            }
+                        }
+                    }
                 }
             }
+        }
+        // 醒来后延迟删睡眠标记：新心跳已由工作线程写下去（见 last_beat 重置），
+        // 给守护留出“看到标记或看到新心跳”的确定顺序。
+        if clear_marker_at.is_some_and(|at| Instant::now() >= at) {
+            clear_marker_at = None;
+            system::standby::clear_marker();
         }
         // Actions from the UI.
         for a in shell.actions() {

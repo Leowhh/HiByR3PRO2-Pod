@@ -1,22 +1,24 @@
-//! 浅待机与唤醒源矩阵（应用级）。
+//! 待机与唤醒源矩阵（2026-12-18 起改为硬件级内核 suspend）。
 //!
-//! 为什么不是内核 suspend：真机两次受控试验（2026-12-17）里写入
-//! `/sys/power/state` 的 `freeze` 之后系统都没有回来——屏幕停在最后一帧，
-//! 已注册的电源键与 RTC 闹钟都没能把人叫醒，只能长按电源重启；第二次还带上了
-//! 完整静默、面板下电、闹钟兜底与待机标记，结果一致。这是内核/驱动层缺陷，
-//! 修复它属于改内核，不在本版边界内，所以本模块不写 `/sys/power/state`。
+//! P3 曾实现应用级浅待机（只熄屏不睡 SoC），当时写 `/sys/power/state` 的
+//! `freeze` 唤不回来。复盘确认：`standby` 会卡死，而 `mem` 能被 RTC 闹钟
+//! 唤醒；显示回不来的根因是 `jzfb_blank` 只在“当前已点亮”标志为 0 时才走
+//! 完整重初始化——睡前只关背光直接睡，醒来 `UNBLANK` 是空操作。按原厂顺序
+//! 先把屏幕下电（`FBIOBLANK(4)`），再关射频、写 `mem`，醒来恢复外设，下一次
+//! `UNBLANK` 就会重新初始化 LCDC 与面板。
 //!
-//! 应用级浅待机做三件能测的事：
+//! 本模块负责：
 //! 1. 唤醒源矩阵：这台机器上哪些设备真正具备唤醒能力，逐项读 sysfs 取证；
-//! 2. 待机状态机：熄屏 + 无播放 + 无线输出关闭 + 空闲够久才进入，退出时记录
-//!    是被什么叫醒的；
-//! 3. 掉电基线：待机期间按固定间隔采样电压/电流/容量，8 小时掉电由实测折算，
-//!    不拍脑袋给阈值。
+//! 2. 待机门限：熄屏 + 无播放 + 卡片空闲 + 无线输出关闭 + 空闲够久才进入；
+//! 3. 睡眠与恢复：写 `mem`、给守护脚本的睡眠标记、醒来的外设恢复。
 //!
 //! `/sys/class/wakeup` 在这个内核上不存在，唤醒能力只能从每个设备的
 //! `power/wakeup` 读；缺失与 `disabled` 都算不能唤醒。
 
 use std::fs;
+use std::process::{Command, Stdio};
+
+use super::watchdog;
 
 /// `power/wakeup` 只有 enabled / disabled 两种文本；其他取值一律当未知。
 pub fn parse_enabled(text: &str) -> Option<bool> {
@@ -352,6 +354,81 @@ pub fn read_drain() -> Drain {
             .map(|v| v as i32)
             .unwrap_or(-1),
     }
+}
+
+/// 内核睡眠状态节点。写入 `mem` 后本线程阻塞到系统被唤醒。
+pub const STATE: &str = "/sys/power/state";
+/// 睡眠标记。存在时守护脚本不判心跳停跳：内核冻结用户态期间心跳必然停。
+/// 播放器醒来立即删掉，启动时也会清掉上次遗留的标记。
+pub const MARKER: &str = "/usr/data/r3dev/suspended";
+/// 原厂射频休眠脚本：睡前关蓝牙，醒来由 bt_resume 恢复。
+pub const BT_SUSPEND: &str = "/usr/bin/bt_suspend";
+pub const BT_RESUME: &str = "/usr/bin/bt_resume";
+/// USB gadget 的 UDC 节点；醒来解绑再绑定，host 才会重新枚举。
+pub const UDC: &str = "/sys/kernel/config/usb_gadget/adb_demo/UDC";
+pub const UDC_NAME: &str = "13500000.otg_new";
+
+fn uptime_s() -> u64 {
+    fs::read_to_string("/proc/uptime")
+        .ok()
+        .as_deref()
+        .and_then(watchdog::uptime_s)
+        .unwrap_or(0)
+}
+
+/// 启动时清掉上次异常退出可能留下的睡眠标记，别让守护一直不判死。
+pub fn clear_marker() {
+    let _ = fs::remove_file(MARKER);
+}
+
+/// 进入内核 `mem` 睡眠，阻塞到被唤醒。返回睡眠秒数（按 /proc/uptime 计，
+/// 内核在睡眠期间仍在累加）。
+///
+/// 调用前屏幕必须已经下电（见模块注释），否则醒来画面不会重建。
+/// 成功返回时标记文件故意保留：调用方要等新心跳写下去后再 `clear_marker`，
+/// 否则守护可能在醒来瞬间读到旧心跳、把睡眠误判成停跳。写入失败则立即清标记。
+pub fn suspend() -> Result<u64, String> {
+    let before = uptime_s();
+    fs::write(MARKER, "1").map_err(|e| format!("{MARKER}: {e}"))?;
+    if let Err(e) = fs::write(STATE, "mem") {
+        let _ = fs::remove_file(MARKER);
+        return Err(format!("{STATE}: {e}"));
+    }
+    Ok(uptime_s().saturating_sub(before))
+}
+
+/// 睡前按原厂顺序关射频。失败不挡睡眠：只是少关一个可能的唤醒源。
+pub fn suspend_radios() {
+    let _ = Command::new("/bin/sh")
+        .arg(BT_SUSPEND)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// 醒来后的外设恢复：重绑 UDC、复位 SDIO 上的 Wi-Fi、恢复蓝牙。
+/// 全部是慢操作（合计数秒），放在后台线程，不能挡界面线程。
+pub fn spawn_recovery() {
+    std::thread::spawn(|| {
+        // 这个线程是从 UI 线程（nice -12）拉起的，新线程会继承 -12；不降的话
+        // bt_resume 及其拉起的 brcm_patchram_plus 会和界面同优先级抢单核 CPU。
+        // 与 main.rs 的 background_priority() 保持一致。
+        unsafe {
+            libc::setpriority(libc::PRIO_PROCESS, 0, 15);
+        }
+        let script = format!(
+            "echo '' > {UDC}; sleep 2; echo {UDC_NAME} > {UDC}; \
+             /sbin/ifconfig wlan0 down >/dev/null 2>&1; sleep 1; \
+             /sbin/ifconfig wlan0 up >/dev/null 2>&1; \
+             [ -x {BT_RESUME} ] && /bin/sh {BT_RESUME} >/dev/null 2>&1"
+        );
+        let _ = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(script)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    });
 }
 
 #[cfg(test)]
