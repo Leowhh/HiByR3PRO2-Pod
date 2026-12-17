@@ -577,8 +577,9 @@ impl Deck {
             } else if self.refresh_at.is_none()
                 && self.key.is_some()
                 && self.layout == Some(layout)
-                && !self.retry_text
             {
+                // 字形还没就绪（retry_text）只需要重画卡片与文字，不能因此整层
+                // 重建：解锁那一帧曾因此吃掉 70ms，占掉四个扫描周期。
                 let bg = if matches!(paper, 0 | 1) {
                     sky(paper == 1)
                 } else if self.paper.len() == W * H {
@@ -595,6 +596,18 @@ impl Deck {
                 self.retry_fields = f.used_placeholder();
                 self.key = Some(key);
             } else if self.key.is_none() || self.refresh_at.is_none() {
+                // 整层重建要 40-80ms。R3_PROF 下打出触发原因，避免在解锁路径上
+                // 靠猜。
+                if h.diag_prof {
+                    eprintln!(
+                        "prof deck rebuild key_none={} layout_same={} refresh_none={} retry_text={} retry_fields={}",
+                        self.key.is_none(),
+                        self.layout == Some(layout),
+                        self.refresh_at.is_none(),
+                        self.retry_text,
+                        self.retry_fields
+                    );
+                }
                 self.key = None;
                 let bg = if matches!(paper, 0 | 1) {
                     self.paper = Vec::new();
