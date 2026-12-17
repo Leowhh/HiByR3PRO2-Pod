@@ -2268,6 +2268,18 @@ fn main() {
     }
     // 心跳只在这次运行期间有效，正常退出时由 Guard 删掉。
     let _beat_guard = system::watchdog::Guard::new(system::watchdog::BEAT);
+    // P3 唤醒源矩阵：把这次开机实测到的能力记一条。缺必需源时更要留证据，
+    // 否则“按电源键没反应”只能靠人猜。
+    {
+        let matrix = system::standby::Matrix::read();
+        let missing = matrix.missing_required();
+        system::event::report(
+            monotonic_us() / 1000,
+            system::event::Kind::Power,
+            if missing.is_empty() { "wake_ready" } else { "wake_missing" },
+            matrix.summary(),
+        );
+    }
     // 缓存曲库就是上次扫描的结果：先恢复上次播放状态，不等卡片挂载和走查。
     // 如果之后扫描发现曲库变了，publish_scan 会按路径重映射当前曲与队列。
     if let Some(txt) = saved_state.take() {
@@ -2471,6 +2483,12 @@ fn main() {
     let mut listen_sample=None;
     let mut hw_bright = shell.brightness;
     let mut save_bright_at:Option<Instant>=None;
+    // P3 应用级浅待机：熄屏且无播放一段时间后进入；进入与退出都落事件，
+    // 待机期间按固定间隔采样电流，8 小时掉电由实测折算。
+    let mut standby_since: Option<u64> = None;
+    let mut standby_sample_at = Instant::now();
+    let mut standby_wake: Option<system::standby::Wake> = None;
+    let mut standby_block: Option<system::standby::Gate> = None;
     let touch_log = std::env::var_os("R3_TOUCH_LOG").is_some();
     let memprof = std::env::var_os("R3_MEMPROF").is_some();
     let mut next_memprof = Instant::now();
@@ -2716,6 +2734,7 @@ fn main() {
                         && shell.prefs.get("wakeDouble") == 1;
                     if fb.panel.gesture_key(ev.value, allowed) {
                         fb.wake_display(&mut display, hw_bright);
+                        standby_wake = Some(system::standby::Wake::Touch);
                         input_batch_events += 1;
                         dirty = true;
                     }
@@ -2815,6 +2834,7 @@ fn main() {
                             } else if held >= 800 {
                                 if !display.lit {
                                     fb.wake_display(&mut display, hw_bright);
+                                    standby_wake = Some(system::standby::Wake::Key);
                                 }
                                 shell.open_power();
                                 dirty = true;
@@ -2823,6 +2843,7 @@ fn main() {
                                     blank_display(&mut display, &mut shell, n2);
                                 } else {
                                     fb.wake_display(&mut display, hw_bright);
+                                    standby_wake = Some(system::standby::Wake::Key);
                                 }
                                 dirty = true;
                             }
@@ -2843,6 +2864,7 @@ fn main() {
                             TouchRoute::Ignore => return,
                             TouchRoute::Wake => {
                                 set_backlight_percent(hw_bright);
+                                standby_wake = Some(system::standby::Wake::Touch);
                                 input_batch_events += 1;
                                 dirty = true;
                                 return;
@@ -2992,6 +3014,66 @@ fn main() {
             }
             dirty=true;
         }
+        // P3 应用级浅待机。内核 suspend 在这台机器上唤不回来（真机两次试验
+        // 都是黑屏、电源键无效，只能长按重启），所以这里不写 /sys/power/state：
+        // 待机 = 面板已下电 + 背光 0 + 不渲染 + 记基线，任何输入立刻回亮屏。
+        match standby_since {
+            None => {
+                let info = system::standby::Idle {
+                    lit: display.lit,
+                    playing: active,
+                    card_busy: card_check_inflight || shell.scanning,
+                    wireless_out: shell.device.wireless.is_some(),
+                    idle_ms: clock.saturating_sub(activity),
+                };
+                if system::standby::gate(&info).ready() {
+                    standby_since = Some(clock);
+                    standby_sample_at = Instant::now();
+                    standby_block = None;
+                    let d = system::standby::read_drain();
+                    // 插着线时读到的电流是充电器侧的数，不能拿来推 8 小时掉电。
+                    let wired = shell.device.plugged || shell.device.charging;
+                    let projected = system::standby::percent_8h(d.current_ua, 1600)
+                        .map_or_else(|| "na".to_string(), |p| format!("{p}%"));
+                    let extra = if wired {
+                        "充电中，基线需放电测量".to_string()
+                    } else {
+                        format!("8h≈{projected}")
+                    };
+                    system::event::report(monotonic_us() / 1000, system::event::Kind::Power,
+                        "standby_enter", format!("{} · {extra}", system::standby::drain_line(&d)));
+                    dirty = true;
+                } else if !info.lit && info.idle_ms >= system::standby::STANDBY_IDLE_MS {
+                    // 熄屏够久却没进待机时说明原因，否则“灯不灭”只能靠猜。
+                    // 只在原因变化时记一条，避免日志刷屏。
+                    let verdict = system::standby::gate(&info);
+                    if standby_block != Some(verdict) {
+                        standby_block = Some(verdict);
+                        system::event::report(monotonic_us() / 1000, system::event::Kind::Power,
+                            "standby_blocked", format!("{} play={} card={} scan={} wl={} idle={}s",
+                                verdict.reason(), info.playing, info.card_busy,
+                                shell.scanning, info.wireless_out, info.idle_ms / 1000));
+                    }
+                }
+            }
+            Some(since) => {
+                // 待机期间按固定间隔留一条基线，事后能算出 8 小时掉电。
+                if standby_sample_at.elapsed() >= Duration::from_millis(system::standby::SAMPLE_MS) {
+                    standby_sample_at = Instant::now();
+                    let d = system::standby::read_drain();
+                    system::event::report(monotonic_us() / 1000, system::event::Kind::Power,
+                        "standby_sample", system::standby::drain_line(&d));
+                }
+                if display.lit || active {
+                    let source = standby_wake.take().unwrap_or(system::standby::Wake::None);
+                    system::event::report(monotonic_us() / 1000, system::event::Kind::Power,
+                        "standby_exit", format!("{} 待机{}s", source.label(),
+                            clock.saturating_sub(since) / 1000));
+                    standby_since = None;
+                    dirty = true;
+                }
+            }
+        }
         // Actions from the UI.
         for a in shell.actions() {
             match a {
@@ -3120,6 +3202,9 @@ fn main() {
         let applied=dac::applied_gain();
         if shell.device.applied_gain!=applied {shell.device.applied_gain=applied;dirty=true;}
         let (lamp,cancelled)=shell.lamp_tick(clock,display.lit);
+        // 待机期间电源键灯必须灭：常亮指示灯是待机时最不该留的负载之一。
+        // 只覆盖下发给驱动的值，灯效状态机本身照常推进，退出待机立刻恢复。
+        let lamp = if standby_since.is_some() { shell::board::OFF } else { lamp };
         let read=peripherals::lamp_read();
         if read!=shell.device.lamp_read || cancelled {shell.device.lamp_read=read;dirty=true;}
         if !preview_only && (lamp_sent!=lamp || (read==shell::board::FAULT && Instant::now()>=lamp_retry)){
