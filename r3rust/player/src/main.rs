@@ -28,6 +28,7 @@ mod shell;
 mod theme;
 mod touch;
 mod panel_power;
+mod system;
 use touch::Touch;
 use display_policy::TouchRoute;
 

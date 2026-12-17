@@ -2,9 +2,9 @@
 
 [文档目录](README.md) · [历史迭代与缺陷](archive/sprints.md) · [需求编号](archive/requirements.md)
 
-## 当前基线 · r144
+## 当前基线 · r145
 
-设备版本 **1.0.0.144**。唯一开发目录为 [r3rust/player](../r3rust/player/)。逐帧口径自 r142 起为 60 fps（相邻同步翻页间隔 ≤ 16.667 ms，且不允许 2× 面板周期漏帧），证据见[逐帧报告](hardware/frames-r144.md)。
+设备版本 **1.0.0.145**。唯一开发目录为 [r3rust/player](../r3rust/player/)。逐帧口径自 r142 起为 60 fps（相邻同步翻页间隔 ≤ 16.667 ms，且不允许 2× 面板周期漏帧），证据见[逐帧报告](hardware/frames-r144.md)。
 
 | 工作项 | 状态 | 证据与下一步 |
 | --- | --- | --- |
@@ -17,6 +17,27 @@
 | 显示与触摸 | 已有真机验证 | [F26](hardware/drivers-r140.md#features) 有硬件双击与显示模式记录。亮屏响应、熄屏功耗和滑动帧间隔需要分别测量 |
 | OTG 目录识别 | 待复核 | 按 [F01](hardware/drivers-r140.md#tests) 核对挂载路径，覆盖插入、拔出、同名目录以及播放中移除 |
 | 其他驱动 | 按功能核验 | [r140 清单](hardware/drivers-r140.md) 记录 31 个场景与 32 个模块。模块加载情况不能单独证明用户功能生效 |
+
+## r145 里程碑 · 系统底座（能长期用）
+
+主题：让播放器能长期挂着用——卡死能自愈、能待机省电、充电有保护、时间可信、故障看得见。排序原则是**架构正确优先于功能面广**：先立四个底座子系统的接口与状态机，每个子系统只落一个可验收功能作为首个消费者。
+
+| 子系统 | 职责 | r145 落地的首个功能 |
+| --- | --- | --- |
+| 系统事件 | 单一事件流（`events.log` + UI 告警），生产者为挂载、电源、看门狗、校时 | 卡只读原因、挂载失败、文件系统错误可见 |
+| 挂载表 | 统一解析 `/proc/mounts` 与 `/tmp/mass_storage/*`，替代散落的 `sd_0` 硬编码 | 只读原因区分“主动保护”与“内核只读” |
+| 电源状态机 | `Discharging/Charging/Full/ChargeLimited/UsbDacNoCharge`，输入 PMIC 状态、温度与 Type-C 协商结果 | 充电上限（阈值+回差+温度+拔线释放），默认关；供电协商可见（实际电压/限流/是否 PD）并据此设输入限流 |
+| 生命周期 | 看门狗外部心跳、启动健康检查、浅待机与 RTC 唤醒、RTC 回写与 NTP | 看门狗自恢复 + 浅待机 + 定时唤醒 |
+
+阶段划分（每阶段独立可真机验收、可回退）：**P0（已完成 2026-12-17）** 三模块接口与单测骨架，不动行为，并取证 Type-C 协商节点（`/sys/class/typec/port0`、`port0-partner`、`mp2731-charger` 的 `input_*` 与 `sdp_current_max`）；P1 故障可见；P2 看门狗（必须在待机之前）；P3 浅待机与唤醒源矩阵；P4 充电上限、供电协商联动与校时。
+
+验收口径：卡死注入 ≤30 s 自恢复且 ADB 始终可救；断电/待机/重启 20 次播放位置与队列零丢失；浅待机 8 h 掉电达标（先测基线再定）；断电重启时间误差 ≤2 s；上述故障均有 UI 提示与事件记录。
+
+边界：DSD/DoP、AAC/ALAC、USB 导出、蓝牙接收、Wi-Fi 传歌、外接 USB DAC 与同轴不在本版；曲库详情页与索引也不在本版。
+
+P0 交付（2026-12-17）：新增 `src/system/`，含 `event`（统一事件流与 3 秒合并窗口）、`mounts`（`/proc/mounts` 单一解析器，U 盘根补上原厂的 `/tmp/mass_storage/`，只读原因分“主动保护/内核只读”）、`power`（放电/充电/充满/限充/USB DAC 五态，限充阈值+3 点回差+温度上限）、`pd`（Type-C 协商只读，节点缺失降级为未知）。四个模块都没有调用方，宿主测试新增 20 条、总计 346 通过 / 24 忽略；交叉编译产物 sha256 `65ccb1c4d69ad769df136ed9e36574ba8fd268e6d4c86636fb3d26e936780e9d` 已上机，启动日志为 `1.0.0.145: normal scheduler`，曲库缓存命中 4628 首、挂载与翻页均正常。改完 `pd` 的布尔节点解析后重新交叉编译，产物哈希与改前完全一致，说明这四个模块没有进入二进制，本阶段确实没有改变运行行为。
+
+插线实测（充满态）：`port0` 为 `power_role=source [sink]`、`data_role=host [device]`、`usb_power_delivery_revision=3`、`usb_typec_revision=1.2`、`power_operation_mode=default`；`port0-partner` 只有 `accessory_mode`、`identity`、`power`、`supports_usb_power_delivery=no`，没有 `usb_power_delivery/` 子目录；`fusb302-typec-source-power` 为 `online=1`、`voltage_now=5000000`、`current_max=0`、`status=Not charging`；`mp2731-charger` 为 `input_current_limited=2000000`、`input_voltage_settled=4920000`、`sdp_current_max=0`、`input_suspend=0`、`typec_power_role=sink`、`real_type=USB`、`temp=20`；`battery` 为 `capacity=100`、`status=Full`。结论：内核有 PD 能力但没有 PD 契约，输入固定在 2A；布尔节点输出 `yes`/`no` 而非 `1`/`0`，解析层两种都接受。P4 的供电协商联动以此为准，不假设能切换到 PDO/PPS。
 
 ## 下一次提交前
 
