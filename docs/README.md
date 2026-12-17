@@ -8,7 +8,7 @@
 | --- | --- |
 | 初次接手 | [运行原型](../README.md#先体验原型) → [测试与预览](guides/development.md) → [调试设备](guides/device.md) |
 | 修改硬件相关设置 | [r140 驱动核查](hardware/drivers-r140.md) 中查 F01–F31 → [开发看板](DEV-BOARD.md) 确认后续进度 → 到对应版本源码核实 |
-| 排查掉帧 | [r141 播放中验收](hardware/frames-r141.md) → [r140 HGL 对照](hardware/hgl-r140.md) → [逐帧数据](measurements/) |
+| 排查掉帧 | [r142 交互帧 60 fps 验收](hardware/frames-r142.md) → [r141 播放中验收](hardware/frames-r141.md) → [r140 HGL 对照](hardware/hgl-r140.md) → [逐帧数据](measurements/) |
 | 追溯旧功能 | [早期需求](archive/requirements.md) → [迭代记录](archive/sprints.md) → [2026-12-11 批次 QA](archive/qa-20261211.md) |
 
 ## 如何判断一项功能是否可用

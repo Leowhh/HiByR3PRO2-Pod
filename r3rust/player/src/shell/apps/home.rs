@@ -1249,6 +1249,7 @@ impl App for HomeApp {
             self.lift.is_none() && self.settle.is_none()
     }
     fn home_left(&self)->Option<i32>{self.deck.painted_left}
+    fn deck_ready(&self)->bool{self.deck.ready()}
     fn tracking_page(&self, now: u64) -> bool {
         self.view==View::Desk && self.deck.ready() && self.grid.0[6..]!=[0;6]
             && (self.slide.is_some() || (self.press.as_ref().is_some_and(|p|p.horizontal)

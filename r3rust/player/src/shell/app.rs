@@ -138,6 +138,8 @@ pub trait App {
     fn delayed_press(&self) -> bool { false }
     /// A cached horizontal desktop drag can sample contacts at display cadence.
     fn home_left(&self)->Option<i32>{None}
+    /// 桌面缓存是否已建好。没建好时宿主用快照当底图，避免每帧现场重画 40ms。
+    fn deck_ready(&self)->bool{false}
     fn tracking_page(&self, _now: u64) -> bool { false }
     /// True while the app still owes frames.
     fn animating(&self, now: u64) -> bool {

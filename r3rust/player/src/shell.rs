@@ -650,6 +650,10 @@ pub struct Shell {
     last_library_capture: Option<(u64,usize)>,
     pub(crate) diag_capture_us: u64,
     pub(crate) diag_capture_count: u32,
+    /// R3_PROF 下打印慢帧的二级拆分；默认关闭，不影响正常绘制。
+    pub(crate) diag_prof: bool,
+    /// 上次预热桌面缓存的时刻（ms），限制失败重试的频率。
+    home_warm_at: u64,
     last_input: u64,
     snap: Option<Vec<u16>>,
     snap_route: Option<Route>,
@@ -849,6 +853,8 @@ impl Shell {
             last_library_capture:None,
             diag_capture_us: 0,
             diag_capture_count: 0,
+            diag_prof: std::env::var_os("R3_PROF").is_some(),
+            home_warm_at: 0,
             last_input: 0,
             snap: None,
             snap_route: None,
@@ -1647,6 +1653,9 @@ impl Shell {
             && self.sheet_p==0 && self.modal_p==0 && self.surface.is_none()
             && self.apps.iter().flatten().any(|a|a.id()==Route::Home && a.tracking_page(now))
     }
+    fn home_deck_ready(&self)->bool{
+        self.apps.iter().flatten().any(|a|a.id()==Route::Home && a.deck_ready())
+    }
     fn app_animating(&self, route: Route, now: u64) -> bool {
         if self.hidden_clock(route) {return false}
         self.apps
@@ -1723,11 +1732,18 @@ impl Shell {
         // the old desktop on release and at rest. Do this work only after
         // idle, never on a moving frame or on its final presentation.
         // draw_surface still has an on-demand fallback for a fast launch.
-        if self.home_snap.is_none() && self.lock == 0 && !self.in_motion()
+        // 停在锁屏时也要预热：桌面第一次绘制要 40ms 以上，放到解锁跟手动画里
+        // 会直接吞掉三个扫描周期。锁屏期间画的是不可见缓存，不影响用户画面。
+        // 桌面缓存没建好（开机内存紧张）时按 1.5s 重试，让解锁后第一帧不再
+        // 现场重画整页。
+        let warm_due = self.home_snap.is_none()
+            || (!self.home_deck_ready() && self.now.saturating_sub(self.home_warm_at) >= 1_500);
+        if warm_due && self.lock_anim.is_none() && !self.in_motion()
             && self.sheet_p == 0 && self.modal_p == 0 && !self.input.active()
             && self.power.is_none() && self.saver_since.is_none()
             && self.mem_available_kb.is_none_or(|kb| kb >= 9 * 1024)
         {
+            self.home_warm_at = self.now;
             self.render_home_snapshot(text);
         }
         // Cover replacement invalidates the library image. Warm it once while
@@ -3264,6 +3280,7 @@ impl Shell {
             if damage.try_paint(page,self,c,font) {return;}
         }
         let fully_locked = self.lock >= 1024 && self.lock_anim.is_none();
+        let t_base = std::time::Instant::now();
         if fully_locked {
             // 锁屏底下不用画
         } else if let Some(mut d)=self.detail.take() {
@@ -3321,7 +3338,11 @@ impl Shell {
                 } else {
                     self.last_frame_for(under)
                 };
-                if let Some(buf) = base.filter(|_| covered) {
+                // 锁屏底下的桌面是静止的；桌面缓存没建好时（开机内存紧张）也
+                // 先用快照。现场绘制要 40-70ms，塞进解锁跟手动画会一次吞掉两到
+                // 四个扫描周期。缓存由空闲重试补建，建好后自动改回实时绘制。
+                let frozen_desk = self.lock > 0 || !self.home_deck_ready();
+                if let Some(buf) = base.filter(|_| covered || frozen_desk) {
                     c.blit_rows(buf,W as usize,0,visible);
                     if under!=Route::Home {Self::clear_frozen_chrome(c,buf,0,0);}
                 } else {
@@ -3331,6 +3352,14 @@ impl Shell {
             if self.modal_p > 0 {
                 self.draw_modal(c, font, now);
             }
+        }
+        let base_us = t_base.elapsed().as_micros();
+        if self.diag_prof && base_us > 16_000 {
+            eprintln!(
+                "prof base route={:?} lock={} base={}us deck={} snap={} modal={} sheet={} detail={}",
+                self.route, self.lock, base_us, self.home_deck_ready(),
+                self.home_snap.is_some(), self.modal_p, self.sheet_p, self.detail.is_some()
+            );
         }
         if self.surface.is_some_and(|s|s.axis==Edge::Left) {
             c.rect(0,0,W,STATUS_H,self.th.bg);
@@ -3357,7 +3386,17 @@ impl Shell {
         }
         if self.lock > 0 {
             let dy = -pixels(1024-self.lock,H);
+            let t_lock = std::time::Instant::now();
             self.draw_lock(c, font, dy);
+            if self.diag_prof {
+                let lock_us = t_lock.elapsed().as_micros();
+                if base_us + lock_us > 16_000 {
+                    eprintln!(
+                        "prof slow route={:?} lock={} base={}us lockdraw={}us home_snap={}",
+                        self.route, self.lock, base_us, lock_us, self.home_snap.is_some()
+                    );
+                }
+            }
         } else if self.sheet_p == 0 {
             self.draw_status_bar(c, font);
         }
