@@ -269,7 +269,7 @@ mod.rs[AU7L]: F:管理半屏系统键盘、拼音候选、按压反馈与输入�
 pinyin.rs[KL6L]: F:实现全拼简拼候选、分词、隔音符和汉字反查，后台维护曲库用户词索引 | R:code:r3rust/player/src/shell/input/dict.rs,code:r3rust/player/src/shell/input/mod.rs | A:candidates,auto_separate,initial_mask,syllable | S:词表必须按全拼升序以支持二分前缀，后台待处理曲库以最新快照替换，保留混合文字和多读音的匹配能力
 
 ===/<repository>/docs/===
-DEV-BOARD.md[SQ6T]: F:跟踪 r145 系统底座的阶段划分、验收口径与提交前检查，记录 P0–P4 的交付与限制 | R:code:docs/hardware/frames-r144.md,code:docs/hardware/drivers-r140.md,code:r3rust/player/src/system/standby.rs,code:r3rust/player/src/system/charge.rs | A:- | S:只有实测满足门槛才标为通过；已取证与已知限制分开写，没有调用方时不能声称功能落地；充电上限只验证了写入路径与插拔释放，电池未满时的净充电电流未测，8 小时掉电仍待整夜实测；定时唤醒已由里程碑划掉，应用级浅待机不睡 SoC，本机唤醒等价于定时亮屏，不写 wakealarm
+DEV-BOARD.md[SQ6T]: F:跟踪 r145 系统底座的阶段划分、验收口径与提交前检查，记录 P0–P4 的交付与限制 | R:code:docs/hardware/frames-r144.md,code:docs/hardware/drivers-r140.md,code:r3rust/player/src/system/standby.rs,code:r3rust/player/src/system/charge.rs | A:- | S:只有实测满足门槛才标为通过；已取证与已知限制分开写，没有调用方时不能声称功能落地；充电上限只验证了写入路径与插拔释放，电池未满时的净充电电流未测，8 小时掉电仍待整夜实测；内核 suspend 复核后改为“mem 能被 RTC 闹钟唤醒，但显示与 USB 恢复不完整”，freeze 走的是未支持路径；定时唤醒已划掉
 README.md[SG5T]: F:按开发任务组织运行指南、原型、硬件报告与历史记录 | R:code:docs/DEV-BOARD.md | A:- | S:历史结论按原批次保存
 
 ===/<repository>/r3rust/player/r3eq/===
