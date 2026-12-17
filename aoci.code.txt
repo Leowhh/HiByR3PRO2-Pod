@@ -182,7 +182,7 @@ display_policy.rs[DH6M]: F:计算显示事件循环的等待时间并决定休�
 eq.rs[DC6M]: F:发布均衡器开关、增益、预放大和试听配置供播放线程读取 | R:code:r3rust/player/src/audio.rs | A:preamp_db | S:预览也引入本模块，避免 DSP 链接依赖，试听草稿不可被无关设置写盘
 font.rs[CU7L]: F:加载字体回退链并提供字形缓存、异步栅格化与排版绘制 | R:code:r3rust/player/src/canvas.rs | A:Text::load,Text::load_from | S:异步等待与成品字形需保持相同布局，宿主测试依赖可读的 R3_FONT
 gbk.rs[LL6L]: F:提供 CP936/GBK 双字节到 Unicode 标量的 23940 项静态映射表 | R:code:r3rust/player/src/cue.rs | A:GBK_TABLE | S:索引必须按 lead 0x81..0xFE、trail 0x40..0x7E 与 0x80..0xFE 的 190 列计算，即 (lead-0x81)*190+ti；表中 0 表示未定义，不要手改这份生成数据
-main.rs[EU9L]: F:组织原生输入与同步翻页、曲库扫描、播放及系统工作线程，导出逐帧采样 | R:code:r3rust/player/src/shell.rs,code:r3rust/player/src/playback.rs,code:r3rust/player/src/card_scan.rs,code:r3rust/player/src/display_policy.rs,code:r3rust/player/src/phase.rs,code:r3rust/player/src/panel_power.rs | A:main | S:按驱动页偏移选择后台页，翻页返回单调时间用于实测，不能用预测扫描时刻替代
+main.rs[EU9L]: F:组织原生输入与同步翻页、曲库扫描、播放及系统工作线程，导出逐帧采样 | R:code:r3rust/player/src/shell.rs,code:r3rust/player/src/playback.rs,code:r3rust/player/src/card_scan.rs,code:r3rust/player/src/display_policy.rs,code:r3rust/player/src/phase.rs,code:r3rust/player/src/panel_power.rs,code:r3rust/player/src/system/mod.rs | A:main | S:按驱动页偏移选择后台页，翻页返回单调时间用于实测，不能用预测扫描时刻替代
 media.rs[CD7L]: F:定义媒体身份、源元数据、无线端点、播放指令、跳转与共享快照 | R:code:r3rust/player/src/playback.rs,code:r3rust/player/src/audio.rs | A:PlaybackApi,Command,SharedState,Wireless | S:预览复用数据契约，避免解码和 ALSA 依赖
 metadata.rs[DD6L]: F:读取本地音频标签与技术信息，识别伴随文件并维护缓存 | R:code:r3rust/player/src/bin/tagscan.rs | A:Tags,Tags::comments,Tags::read,companion,hash,Cache | S:专辑和所属歌手使用独立标签字段
 motion.rs[KU6L]: F:计算整数缓动、手势速度和惯性滚动及转场时间 | R:- | A:ease_out,ScrollState,Tween | S:归一化进度为0到1024，未越过触摸阈值不启动拖动
@@ -226,7 +226,7 @@ home.rs[AU7L]: F:管理六格分页桌面、快捷方式、组件位置和编辑
 icons.rs[KU5M]: F:按材质绘制预制桌面图块、图形、动态表盘和壁纸 | R:code:r3rust/player/assets/blur.565,code:r3rust/player/assets/lake.565 | A:sky,star,symbol,tile | S:壁纸按小端像素解包并分别懒加载
 lock.rs[DU5S]: F:绘制锁屏播放状态并处理屏保与传输操作 | R:code:r3rust/player/src/shell.rs | A:Shell::start_saver | S:传输控制不触发解锁
 mod.rs[FU4T]: F:声明内置时钟、桌面、文件管理、音乐、设置及工具应用模块 | R:code:r3rust/player/src/shell.rs | A:clock,home,shelf,library,player,settings | S:-
-pager.rs[KP7L]: F:按屏幕时序插值真实触点并合成桌面左右滑动中的图块 | R:code:r3rust/player/src/shell/apps/home.rs,code:r3rust/player/src/shell/apps/icons.rs | A:Deck | S:壁纸固定，平移已绘制行后再画实时表针，内存不足时回退实时网格
+pager.rs[KP7L]: F:按屏幕时序插值真实触点并合成桌面左右滑动中的图块 | R:code:r3rust/player/src/shell/apps/home.rs,code:r3rust/player/src/shell/apps/icons.rs | A:Deck | S:壁纸固定，平移已绘制行后再画实时表针；缺字形只能重画卡片与文字，不能让 retry_text 退回整层重建
 player.rs[AU7L]: F:管理全屏播放器、传输手势、进度、收藏、队列和异步歌词信息 | R:code:r3rust/player/src/shell/apps/player_cover.rs,code:r3rust/player/src/shell/apps/player_panels.rs,code:r3rust/player/src/shell/apps/player_sheet.rs,code:r3rust/player/src/shell/apps/player_words.rs | A:PlayerApp | S:打开与下滑关闭的转场由宿主管理，歌词与信息读取绑定当前曲目
 player_cover.rs[DU5L]: F:处理播放页封面条带、工具模式与封面区域交互 | R:code:r3rust/player/src/shell/apps/player.rs | A:- | S:封面中心距357设备像素
 player_panels.rs[DU6L]: F:实现播放器内面板动作与队列编辑拖动 | R:code:r3rust/player/src/shell/apps/player.rs | A:- | S:拖动过程中不重启解码，松手后才提交位置
@@ -268,7 +268,7 @@ mod.rs[AU7L]: F:管理半屏系统键盘、拼音候选、按压反馈与输入�
 pinyin.rs[KL6L]: F:实现全拼简拼候选、分词、隔音符和汉字反查，后台维护曲库用户词索引 | R:code:r3rust/player/src/shell/input/dict.rs,code:r3rust/player/src/shell/input/mod.rs | A:candidates,auto_separate,initial_mask,syllable | S:词表必须按全拼升序以支持二分前缀，后台待处理曲库以最新快照替换，保留混合文字和多读音的匹配能力
 
 ===/<repository>/docs/===
-DEV-BOARD.md[SQ6T]: F:跟踪 r141 H 的驱动适配、帧率门槛与提交前验收任务 | R:code:docs/hardware/frames-r141.md,code:docs/hardware/drivers-r140.md | A:- | S:列表仍有一次超限，驱动加载与功能验收分别记录
+DEV-BOARD.md[SQ6T]: F:跟踪 r145 系统底座的阶段划分、验收口径与提交前检查 | R:code:docs/hardware/frames-r144.md,code:docs/hardware/drivers-r140.md | A:- | S:只有实测满足门槛才标为通过；新模块尚无调用方时不能据此声称功能已落地
 README.md[SG5T]: F:按开发任务组织运行指南、原型、硬件报告与历史记录 | R:code:docs/DEV-BOARD.md | A:- | S:历史结论按原批次保存
 
 ===/<repository>/r3rust/player/r3eq/===
@@ -303,10 +303,7 @@ spec.md[SQ5S]: F:界定 20261211 播放器功能回归、性能辨识、修复�
 tasks.md[SQ5M]: F:拆解全量 QA 测试计划并记录验收证据与未复核项 | R:code:.trae/specs/qa-perf-regression-20261211/spec.md,code:docs/archive/qa-20261211.md | A:- | S:失败留存日志截图，长测通过不能推出全部验收达标
 
 ===/<repository>/.trae/specs/r3-responsive-60fps/===
-AC4.html[TU4T]: F:收集真人触控体验评分并导出待复核 JSON | R:code:.trae/specs/r3-responsive-60fps/spec.md | A:evaluate | S:离线导出仅作真人评分证据，需复核
 HANDOFF-20261214.md[SP6L]: F:交接 r94 性能与触控优化的真机状态、脚本、证据和未通过指标 | R:code:.trae/specs/r3-responsive-60fps/R95-OFFLINE.md | A:- | S:r94 历史参数不适用于 r95，代理延迟不能当物理触控延迟
-R95-LAB-20261215.md[SP5S]: F:按构建与脚本记录 r95 真机帧率、交互和背光实验及测量口径 | R:code:.trae/specs/r3-responsive-60fps/spec.md | A:- | S:耗时按单调时钟，背光档位没有换算光学亮度
-R95-OFFLINE.md[SP5S]: F:说明 r95 离线候选、已有测试与待上机复测步骤 | R:code:.trae/specs/r3-responsive-60fps/HANDOFF-20261214.md | A:- | S:本文没有新真机结果，evdev 至翻页返回只作延迟代理
 spec.md[SP7S]: F:定义 R3 交互窗口逐帧 60 FPS、触控、资源和真机验证口径 | R:code:.trae/specs/r3-responsive-60fps/tasks.md | A:- | S:按原始微秒乘 60 不超过一百万判断，16667 微秒即超限，旧 62 Hz 仅对照
 tasks.md[SP6M]: F:分阶段安排交互性能优化、回退、复测及设备恢复 | R:code:.trae/specs/r3-responsive-60fps/spec.md | A:- | S:按真机效果逐项保留，错配或回退立即关闭开关并保存证据
 
@@ -314,6 +311,10 @@ tasks.md[SP6M]: F:分阶段安排交互性能优化、回退、复测及设备�
 r140-hgl.csv[TP5L]: F:保存八种显示路径正逆序实验每次搬运、线程 CPU、同步翻页耗时及相邻返回间隔 | R:code:docs/R3-Pro-II-r140-HGL-DMA.md | A:- | S:单位为微秒，仅首行 interval_us 为无前值的零，跨组间隔保留。1056 次翻页共 1055 段，run 12 的 k 62 超过 55 fps 预算
 r141-h1-active.csv[TP5M]: F:保存首次测试拔出耳机前七个播放手势的相邻翻页间隔 | R:code:docs/hardware/frames-r141.md | A:- | S:第502帧18272微秒超限
 r141-h2.csv[TP5L]: F:保存 r141 H 完整三轮 40 个手势的翻页间隔和播放帧数 | R:code:docs/hardware/frames-r141.md | A:- | S:仅含有效连续手势窗口
+r142-home-page.csv[TP5L]: F:保存 r142 桌面解锁加翻页的 631 个相邻翻页间隔 | R:code:docs/hardware/frames-r142.md | A:- | S:单位微秒，仅手势内样本；2 条超过 16667 微秒
+r142-library.csv[TP5L]: F:保存 r142 曲库连续滑动的 613 个相邻翻页间隔 | R:code:docs/hardware/frames-r142.md | A:- | S:单位微秒，仅手势内样本；1 条 18223 微秒超限
+r144-home-page.csv[TP5L]: F:保存 r144 桌面解锁加翻页的 630 个相邻翻页间隔 | R:code:docs/hardware/frames-r144.md | A:- | S:单位微秒，全部不超过 16667，最慢 16441
+r144-library.csv[TP5L]: F:保存 r144 曲库连续滑动的 617 个相邻翻页间隔 | R:code:docs/hardware/frames-r144.md | A:- | S:单位微秒，2 条超限是相位重对齐的滑移，不是整周期漏帧
 
 ===/<repository>/docs/archive/===
 qa-20261211.md[SQ6S]: F:归档十二月十一日批次回归、性能、两小时长测和恢复记录 | R:code:.trae/specs/qa-perf-regression-20261211/tasks.md | A:- | S:c13 长测通过但 AC-1、4、5 未全部达成
@@ -327,6 +328,8 @@ device.md[SH7T]: F:说明通过 ADB 核对进程、分析日志、采集显示�
 ===/<repository>/docs/hardware/===
 drivers-r140.md[SH7M]: F:归档 r140 与原厂 1.6 的 31 项功能、模块证据、待机和验收方法 | R:code:docs/DEV-BOARD.md,code:docs/hardware/hgl-r140.md | A:- | S:32 个模块已加载不能证明应用均已适配，按原二进制核对
 frames-r141.md[SP7T]: F:定义播放中滑动逐帧复核方法并记录 H 版本两组有效数据 | R:code:docs/measurements/r141-h1-active.csv,code:docs/measurements/r141-h2.csv | A:- | S:完整三轮包含于合并样本，判据是相邻翻页微秒数乘55超过一百万即失败
+frames-r142.md[SP6T]: F:记录 r142 把交互帧口径统一到 60 fps 的实测数据与改动前后对照 | R:code:docs/measurements/r142-home-page.csv,code:docs/measurements/r142-library.csv,code:docs/hardware/frames-r144.md | A:- | S:只统计手势内相邻同步翻页间隔，超过 16667 微秒即超限；本轮桌面仍有 2 个超限，不能当作达标
+frames-r144.md[SP7T]: F:记录 r144 解锁 81 毫秒长帧的根因与 60 fps 验收结果 | R:code:docs/measurements/r144-home-page.csv,code:docs/measurements/r144-library.csv,code:r3rust/player/src/shell/apps/pager.rs | A:- | S:桌面零超限只覆盖翻页与解锁；布局真正变化时仍会整层重建 40 到 80 毫秒
 hgl-r140.md[SP6T]: F:比较暂停条件下同步翻页与 HGL 复制的耗时及线程成本 | R:code:docs/measurements/r140-hgl.csv,code:docs/hardware/frames-r141.md | A:- | S:驻留图块重复复用同一源，不能推断整机播放帧率
 
 ===/<repository>/r3rust/player/ape-decoder/===
@@ -399,4 +402,11 @@ input.rs[DU5M]: F:分派调音编辑器触摸、取消、返回与输出跳转 |
 mod.rs[AU6L]: F:管理固定视口中的均衡和听感编辑、试听与预设切换 | R:code:r3rust/player/src/eq.rs,code:r3rust/player/src/shell/apps/settings/lab/panel.rs | A:Lab | S:先发布新预设再退出试听，防止中间态被播放线程消费
 panel.rs[DU5L]: F:管理调音弹窗、预设存取与命名、撤销和参数转移 | R:code:r3rust/player/src/shell/apps/settings/lab/mod.rs | A:- | S:-
 tests.rs[TU5S]: F:验证图示均衡手势、参数试听可逆性、预设保存与声场操作 | R:code:r3rust/player/src/shell/apps/settings/lab/mod.rs | A:- | S:单纯切换页签不能打开均衡器
+
+===/<repository>/r3rust/player/src/system/===
+event.rs[RO6S]: F:统一记录挂载、电源、看门狗与校时事件的内存环形缓冲 | R:code:r3rust/player/src/system/mod.rs | A:Log::push,Log::recent,Log::line | S:同类别同码在 3 秒窗口内合并为一条并累加次数；容量 256，溢出丢最旧并计数
+mod.rs[CG6T]: F:声明系统底座的四个子模块并屏蔽未接入代码的死代码告警 | R:code:r3rust/player/src/system/event.rs,code:r3rust/player/src/system/mounts.rs,code:r3rust/player/src/system/power.rs,code:r3rust/player/src/system/pd.rs | A:- | S:四个模块目前没有调用方，接入前不要认为它们已在运行
+mounts.rs[RD7M]: F:解析 /proc/mounts 判定卡与 U 盘角色并给出只读原因 | R:code:r3rust/player/src/system/mod.rs | A:parse,Role,Table::ro_reason | S:U 盘必须同时是 sdX 块设备且挂在已知根，/tmp 只放开 mass_storage 子目录；卡槽挂载点永不算 U 盘
+pd.rs[IH6M]: F:只读采集 Type-C 端口与 PMIC 的供电协商结果 | R:code:r3rust/player/src/system/power.rs | A:read,scan,Port::pd,Port::summary | S:布尔节点输出 yes/no 而非 1/0；current_max 为 0 表示没有协商结果；PD 契约需对端声明支持且有 PDO 目录
+power.rs[DH7M]: F:由 PMIC 状态、温度与 USB 角色推导电源状态并维护限充回差 | R:code:r3rust/player/src/system/pd.rs | A:next,Limiter::tick,State | S:节点缺失时保持上一状态不翻转；限充要到阈值下 3 个百分点才释放，温度到 45 度直接限流
 

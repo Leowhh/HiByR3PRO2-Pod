@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-12-10T14:42:46Z",
-  "updated_at": "2026-12-17T03:08:53Z",
+  "updated_at": "2026-12-17T08:17:39Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -45,41 +45,23 @@
       "size": 31377,
       "normalized_sha256": "0c146452aa748ec2db165bec6d19bf9fc2c8ebbe41bd3f92ea11766c44fcc9f8"
     },
-    ".trae/specs/r3-responsive-60fps/AC4.html": {
-      "role": "index",
-      "sha256": "1c19b253b2e3c2f8889620960e328f2c0fb79308d5cb757f139bd5f8a2f2b896",
-      "size": 7928,
-      "normalized_sha256": "1c19b253b2e3c2f8889620960e328f2c0fb79308d5cb757f139bd5f8a2f2b896"
-    },
     ".trae/specs/r3-responsive-60fps/HANDOFF-20261214.md": {
       "role": "index",
-      "sha256": "cffd63060835cc1a71c36eacb3cc5749f710925202defc52cd27699aeaf6c18f",
-      "size": 27922,
-      "normalized_sha256": "cffd63060835cc1a71c36eacb3cc5749f710925202defc52cd27699aeaf6c18f"
-    },
-    ".trae/specs/r3-responsive-60fps/R95-LAB-20261215.md": {
-      "role": "index",
-      "sha256": "e4d32d9d95e2af4134a24eb7fd2532f015fe985f564433f40e21c5a2cd7cc202",
-      "size": 28296,
-      "normalized_sha256": "e4d32d9d95e2af4134a24eb7fd2532f015fe985f564433f40e21c5a2cd7cc202"
-    },
-    ".trae/specs/r3-responsive-60fps/R95-OFFLINE.md": {
-      "role": "index",
-      "sha256": "9d676f21dc07084254f73516d1d9de745d4d13069528d9fd9a00cce682ad59ea",
-      "size": 13158,
-      "normalized_sha256": "9d676f21dc07084254f73516d1d9de745d4d13069528d9fd9a00cce682ad59ea"
+      "sha256": "b347da67bae4a7755a5b8f67b0d6ad1c9629c73e9f6dfa904c0761f1a2b94d90",
+      "size": 27717,
+      "normalized_sha256": "b347da67bae4a7755a5b8f67b0d6ad1c9629c73e9f6dfa904c0761f1a2b94d90"
     },
     ".trae/specs/r3-responsive-60fps/spec.md": {
       "role": "index",
-      "sha256": "fa56559b811127c12351a72f4e611f465e68080abe5684c342dd16062e332e6e",
-      "size": 14486,
-      "normalized_sha256": "fa56559b811127c12351a72f4e611f465e68080abe5684c342dd16062e332e6e"
+      "sha256": "3e93d262d5b1eae8c1d57f41af23bc94b91ba65b2dee488665ee166dc298bc27",
+      "size": 14076,
+      "normalized_sha256": "3e93d262d5b1eae8c1d57f41af23bc94b91ba65b2dee488665ee166dc298bc27"
     },
     ".trae/specs/r3-responsive-60fps/tasks.md": {
       "role": "index",
-      "sha256": "9002a7ccb05dc7385941cbb822a62a150448568f908478df46fbfa8f034271a7",
-      "size": 28865,
-      "normalized_sha256": "9002a7ccb05dc7385941cbb822a62a150448568f908478df46fbfa8f034271a7"
+      "sha256": "e351cb20578c1267b00929a7302f52e7b159666f507bebf68743bbb3eac5d250",
+      "size": 28622,
+      "normalized_sha256": "e351cb20578c1267b00929a7302f52e7b159666f507bebf68743bbb3eac5d250"
     },
     "AGENTS.md": {
       "role": "index",
@@ -100,9 +82,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "4ec43178afce80778cf4d7e6651c3a0f5a3f9fc443b336853a54fb12b0759ba7",
-      "size": 72318,
-      "normalized_sha256": "4ec43178afce80778cf4d7e6651c3a0f5a3f9fc443b336853a54fb12b0759ba7"
+      "sha256": "97ea302bdacacdf5489194e758e7f301d4d2443cc00667744e711d75d7206686",
+      "size": 74820,
+      "normalized_sha256": "97ea302bdacacdf5489194e758e7f301d4d2443cc00667744e711d75d7206686"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -118,9 +100,9 @@
     },
     "docs/DEV-BOARD.md": {
       "role": "index",
-      "sha256": "b909a6631f136c52608d9b2eabdd964d61cdeb9e2513d171eff60fd672f608ac",
-      "size": 1860,
-      "normalized_sha256": "b909a6631f136c52608d9b2eabdd964d61cdeb9e2513d171eff60fd672f608ac"
+      "sha256": "3c723186a901c9c84b67c61391249cd4bba50252fb830257c5cf04b6170f4220",
+      "size": 6691,
+      "normalized_sha256": "3c723186a901c9c84b67c61391249cd4bba50252fb830257c5cf04b6170f4220"
     },
     "docs/PRD-播放器-功能与迭代计划.md": {
       "role": "index",
@@ -148,9 +130,9 @@
     },
     "docs/README.md": {
       "role": "index",
-      "sha256": "786789894619f1727739262d33e9e7742f5bf5c43b78ce896cb87aedacbc8d48",
-      "size": 1783,
-      "normalized_sha256": "786789894619f1727739262d33e9e7742f5bf5c43b78ce896cb87aedacbc8d48"
+      "sha256": "1d3c3ea580eb91ed36ad262a4995b9f7db6998ef37dd2504666c473e5224f489",
+      "size": 1888,
+      "normalized_sha256": "1d3c3ea580eb91ed36ad262a4995b9f7db6998ef37dd2504666c473e5224f489"
     },
     "docs/archive/qa-20261211.md": {
       "role": "index",
@@ -172,9 +154,9 @@
     },
     "docs/guides/development.md": {
       "role": "index",
-      "sha256": "9856897fcb9d455c3aa14c9a498588b79f147cd69a6e64902e83f028b9b991c5",
-      "size": 7177,
-      "normalized_sha256": "9856897fcb9d455c3aa14c9a498588b79f147cd69a6e64902e83f028b9b991c5"
+      "sha256": "8c863b4431389a40a93f297b94ad55a779199bf610b02811e455d13170bcb2e2",
+      "size": 9455,
+      "normalized_sha256": "8c863b4431389a40a93f297b94ad55a779199bf610b02811e455d13170bcb2e2"
     },
     "docs/guides/device.md": {
       "role": "index",
@@ -193,6 +175,18 @@
       "sha256": "151d1347121ab0d124f0b4eda9ab228200c96a6dd23d4c039c39ec0a4dea5d77",
       "size": 3107,
       "normalized_sha256": "151d1347121ab0d124f0b4eda9ab228200c96a6dd23d4c039c39ec0a4dea5d77"
+    },
+    "docs/hardware/frames-r142.md": {
+      "role": "index",
+      "sha256": "113d45dde0d6ed4e3a59d744c4b8317186ac7ba975b218ac171d12dd71922dea",
+      "size": 6409,
+      "normalized_sha256": "113d45dde0d6ed4e3a59d744c4b8317186ac7ba975b218ac171d12dd71922dea"
+    },
+    "docs/hardware/frames-r144.md": {
+      "role": "index",
+      "sha256": "0ea4e6dc1ca1c02e0f644c45ae04f7fcc3dd2e24cd4e5dcf534a62d45667a695",
+      "size": 3851,
+      "normalized_sha256": "0ea4e6dc1ca1c02e0f644c45ae04f7fcc3dd2e24cd4e5dcf534a62d45667a695"
     },
     "docs/hardware/hgl-r140.md": {
       "role": "index",
@@ -217,6 +211,30 @@
       "sha256": "aeac53c06992ef7dc6bbb475cf65997c7cafeb2dcbadb9e4bced101118c943bb",
       "size": 127816,
       "normalized_sha256": "aeac53c06992ef7dc6bbb475cf65997c7cafeb2dcbadb9e4bced101118c943bb"
+    },
+    "docs/measurements/r142-home-page.csv": {
+      "role": "index",
+      "sha256": "2e0e162ad6cb11e5e9d546de65ba5fc2925be809bf5585badafd12f5b1f4e73b",
+      "size": 12615,
+      "normalized_sha256": "2e0e162ad6cb11e5e9d546de65ba5fc2925be809bf5585badafd12f5b1f4e73b"
+    },
+    "docs/measurements/r142-library.csv": {
+      "role": "index",
+      "sha256": "e91b04930a2ff0836154a2d0e499519bbad4a2771754e97ed3c2ede1de3fc117",
+      "size": 15339,
+      "normalized_sha256": "e91b04930a2ff0836154a2d0e499519bbad4a2771754e97ed3c2ede1de3fc117"
+    },
+    "docs/measurements/r144-home-page.csv": {
+      "role": "index",
+      "sha256": "65e9098f3329aaa647a2db2281f423b4015e7b7de3971e958feb63eeda8deb1b",
+      "size": 12598,
+      "normalized_sha256": "65e9098f3329aaa647a2db2281f423b4015e7b7de3971e958feb63eeda8deb1b"
+    },
+    "docs/measurements/r144-library.csv": {
+      "role": "index",
+      "sha256": "802af1538a4a23b606c211fbd7b1224ecb6e279f30685397f38a26bd8345bb46",
+      "size": 15439,
+      "normalized_sha256": "802af1538a4a23b606c211fbd7b1224ecb6e279f30685397f38a26bd8345bb46"
     },
     "firmware/HiBy_R3PROII_1.6/burn/configs/mac_device.cfg": {
       "role": "index",
@@ -1336,15 +1354,15 @@
     },
     "r3rust/player/Cargo.lock": {
       "role": "observe",
-      "sha256": "f27df3bd62cbf7cdbd92ddb9a563ca8726c491e978fd6c09a5eedd05daf370af",
-      "size": 3955,
-      "normalized_sha256": "f27df3bd62cbf7cdbd92ddb9a563ca8726c491e978fd6c09a5eedd05daf370af"
+      "sha256": "1b6b6fbf44bfea8b8771146764053dcdc2ef049926831689513d2318b348436e",
+      "size": 3958,
+      "normalized_sha256": "1b6b6fbf44bfea8b8771146764053dcdc2ef049926831689513d2318b348436e"
     },
     "r3rust/player/Cargo.toml": {
       "role": "index",
-      "sha256": "c2621dff8b75509fba1473cbfae3a473d2c44af5e6de23c3085e18bfd6947dcc",
-      "size": 455,
-      "normalized_sha256": "c2621dff8b75509fba1473cbfae3a473d2c44af5e6de23c3085e18bfd6947dcc"
+      "sha256": "263564525dec292d3a05044520734efeca417c9022c86f75632b2b5a62a0636d",
+      "size": 458,
+      "normalized_sha256": "263564525dec292d3a05044520734efeca417c9022c86f75632b2b5a62a0636d"
     },
     "r3rust/player/ape-decoder/Cargo.toml": {
       "role": "index",
@@ -1744,9 +1762,9 @@
     },
     "r3rust/player/src/main.rs": {
       "role": "index",
-      "sha256": "8e7857de3f2acf3481fcb4cb45fce10df124749b5d8998eed42f7eaec47564db",
-      "size": 148383,
-      "normalized_sha256": "8e7857de3f2acf3481fcb4cb45fce10df124749b5d8998eed42f7eaec47564db"
+      "sha256": "5e7f1ca261606d893ff16943260f934ec7acb1eddc18198029c44078e70af855",
+      "size": 153771,
+      "normalized_sha256": "5e7f1ca261606d893ff16943260f934ec7acb1eddc18198029c44078e70af855"
     },
     "r3rust/player/src/media.rs": {
       "role": "index",
@@ -1774,9 +1792,9 @@
     },
     "r3rust/player/src/panel_power.rs": {
       "role": "index",
-      "sha256": "edb3cc0b4b28750a07d7948f736fce19e87711a3414d24ed48383f24c33b08c3",
-      "size": 6584,
-      "normalized_sha256": "edb3cc0b4b28750a07d7948f736fce19e87711a3414d24ed48383f24c33b08c3"
+      "sha256": "deab8e0d97dcad8879deb536506cfcda520e653020d496c73f5f54a46bb5d7cf",
+      "size": 6589,
+      "normalized_sha256": "deab8e0d97dcad8879deb536506cfcda520e653020d496c73f5f54a46bb5d7cf"
     },
     "r3rust/player/src/peripherals.rs": {
       "role": "index",
@@ -1804,15 +1822,15 @@
     },
     "r3rust/player/src/shell.rs": {
       "role": "index",
-      "sha256": "60e175801bb5ba5d202e9966ab5af4d691949a7dbc2d2cc0f3417a7fc787e620",
-      "size": 139537,
-      "normalized_sha256": "60e175801bb5ba5d202e9966ab5af4d691949a7dbc2d2cc0f3417a7fc787e620"
+      "sha256": "bc79acb4d3f40d1600986bec5f2d8021b2e3824a753fa73e818f9b41246fc060",
+      "size": 141851,
+      "normalized_sha256": "bc79acb4d3f40d1600986bec5f2d8021b2e3824a753fa73e818f9b41246fc060"
     },
     "r3rust/player/src/shell/app.rs": {
       "role": "index",
-      "sha256": "2ca76de73b3168780c8b6b19655bfed583c6554b7860593831e3730e6c3f7d59",
-      "size": 7707,
-      "normalized_sha256": "2ca76de73b3168780c8b6b19655bfed583c6554b7860593831e3730e6c3f7d59"
+      "sha256": "f053e7b4385d653dd19a39e55b8679b8c6a511fada094d5b7a1af3e00fc07508",
+      "size": 7855,
+      "normalized_sha256": "f053e7b4385d653dd19a39e55b8679b8c6a511fada094d5b7a1af3e00fc07508"
     },
     "r3rust/player/src/shell/apps/clock.rs": {
       "role": "index",
@@ -1828,9 +1846,9 @@
     },
     "r3rust/player/src/shell/apps/home.rs": {
       "role": "index",
-      "sha256": "545c6631b11f01aa99de54b771173b4f11f7aee0981ac430f2c8870a22a6fa0c",
-      "size": 55733,
-      "normalized_sha256": "545c6631b11f01aa99de54b771173b4f11f7aee0981ac430f2c8870a22a6fa0c"
+      "sha256": "073a13369401dce5cd52bf1209604e931cd9d2cabee6c15c514940b4e2ab0ce6",
+      "size": 55783,
+      "normalized_sha256": "073a13369401dce5cd52bf1209604e931cd9d2cabee6c15c514940b4e2ab0ce6"
     },
     "r3rust/player/src/shell/apps/icons.rs": {
       "role": "index",
@@ -1924,9 +1942,9 @@
     },
     "r3rust/player/src/shell/apps/pager.rs": {
       "role": "index",
-      "sha256": "1c53bbec37a3f6109b35873dd9372da5b5d8930bbd02502d0b1c6c3a8565b81b",
-      "size": 56012,
-      "normalized_sha256": "1c53bbec37a3f6109b35873dd9372da5b5d8930bbd02502d0b1c6c3a8565b81b"
+      "sha256": "eebeeeb5644213c261a838743c6faacbdb48d1909bcda8a87ddc7ade59ce1840",
+      "size": 56760,
+      "normalized_sha256": "eebeeeb5644213c261a838743c6faacbdb48d1909bcda8a87ddc7ade59ce1840"
     },
     "r3rust/player/src/shell/apps/player.rs": {
       "role": "index",
@@ -2155,6 +2173,36 @@
       "sha256": "05557e7c14a8a2061703eb68078ca5bc1b875a8e2ca243026be9f59ed44c598a",
       "size": 12730,
       "normalized_sha256": "05557e7c14a8a2061703eb68078ca5bc1b875a8e2ca243026be9f59ed44c598a"
+    },
+    "r3rust/player/src/system/event.rs": {
+      "role": "index",
+      "sha256": "8d228e367dab60e7e59bdece615dc88885501de70c2a154ce098b0d1b8074c28",
+      "size": 6003,
+      "normalized_sha256": "8d228e367dab60e7e59bdece615dc88885501de70c2a154ce098b0d1b8074c28"
+    },
+    "r3rust/player/src/system/mod.rs": {
+      "role": "index",
+      "sha256": "b1f45fa84a2bcfbc8595020934c59939a7ab82b033e2df62943e1e10db193641",
+      "size": 364,
+      "normalized_sha256": "b1f45fa84a2bcfbc8595020934c59939a7ab82b033e2df62943e1e10db193641"
+    },
+    "r3rust/player/src/system/mounts.rs": {
+      "role": "index",
+      "sha256": "7e5e5dab1603b02cf2bf658335a390ca1cdcf0063cb2dd0ae7a72dfa0a4aa588",
+      "size": 7191,
+      "normalized_sha256": "7e5e5dab1603b02cf2bf658335a390ca1cdcf0063cb2dd0ae7a72dfa0a4aa588"
+    },
+    "r3rust/player/src/system/pd.rs": {
+      "role": "index",
+      "sha256": "2c75f7d8b414485c958761bf383aca9e9336686d777c52f33dc0ce283205a6fd",
+      "size": 10081,
+      "normalized_sha256": "2c75f7d8b414485c958761bf383aca9e9336686d777c52f33dc0ce283205a6fd"
+    },
+    "r3rust/player/src/system/power.rs": {
+      "role": "index",
+      "sha256": "bf7cb8e0bed0d3856bcb5fb7a8745a194cabf293ce61f72c49ac9cc167e6d35d",
+      "size": 8940,
+      "normalized_sha256": "bf7cb8e0bed0d3856bcb5fb7a8745a194cabf293ce61f72c49ac9cc167e6d35d"
     },
     "r3rust/player/src/text_codec.rs": {
       "role": "index",
