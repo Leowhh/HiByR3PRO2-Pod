@@ -1494,6 +1494,8 @@ enum SysJob {
     Dac,
     Line(bool,u32),
     Lamp(u8),
+    /// 界面心跳。界面线程只发序号和状态，读 /proc/uptime 与写盘都在工作线程。
+    Beat { seq: u32, state: String },
     Wifi(bool),
     WifiScan,
     WifiSelect(String),
@@ -1540,6 +1542,18 @@ fn spawn_sys_worker(net: Arc<Mutex<NetState>>,state:Arc<media::SharedState>) -> 
                 SysJob::Line(on,key)=>dac::choose_line(on,key,&state),
                 SysJob::Dac => dac::apply(false),
                 SysJob::Lamp(v) => peripherals::lamp(v),
+                SysJob::Beat{seq,state} => {
+                    let uptime = std::fs::read_to_string("/proc/uptime").unwrap_or_default();
+                    let beat = system::watchdog::Beat {
+                        pid: std::process::id() as i32,
+                        seq,
+                        uptime_s: system::watchdog::uptime_s(&uptime).unwrap_or(0),
+                        state,
+                    };
+                    if let Err(e) = system::watchdog::write(system::watchdog::BEAT, &beat) {
+                        eprintln!("heartbeat: {e}");
+                    }
+                }
                 SysJob::Wifi(on) => spawn_net(move || set_wifi(on)),
                 SysJob::WifiScan => spawn_net(move || wifi_scan(&n)),
                 SysJob::WifiSelect(id) => spawn_net(move || {
@@ -2239,6 +2253,21 @@ fn main() {
     shell.device.card_ok = table_mounted(&boot_mounts, MOUNT_POINT);
     shell.device.card_ro = card_ro(&boot_mounts);
     report_card(shell.device.card_ok, card_present(), shell.device.card_ro);
+    // 启动健康检查：上一条心跳还在，就说明上次没走正常退出（被 kill、panic
+    // 或界面卡死）。这条记录是看门狗唯一的“事后证据”。
+    if let Some(old) = system::watchdog::read(system::watchdog::BEAT) {
+        system::event::report(
+            monotonic_us() / 1000,
+            system::event::Kind::Watchdog,
+            "beat_stale",
+            format!(
+                "上次运行未正常退出 · pid={} uptime={}s seq={} state={}",
+                old.pid, old.uptime_s, old.seq, old.state
+            ),
+        );
+    }
+    // 心跳只在这次运行期间有效，正常退出时由 Guard 删掉。
+    let _beat_guard = system::watchdog::Guard::new(system::watchdog::BEAT);
     // 缓存曲库就是上次扫描的结果：先恢复上次播放状态，不等卡片挂载和走查。
     // 如果之后扫描发现曲库变了，publish_scan 会按路径重映射当前曲与队列。
     if let Some(txt) = saved_state.take() {
@@ -2262,6 +2291,9 @@ fn main() {
     let mut card_unmount_inflight = false;
     // 已经提示过的新事件数，避免同一条记录重复弹提示。
     let mut shown_events: u32 = 0;
+    // 界面心跳。发送在界面线程，读 uptime 与写盘在系统工作线程。
+    let mut last_beat = Instant::now();
+    let mut beat_seq: u32 = 0;
     let mut scan_epoch = 1u64;
     let mut scan_inflight = true;
     let mut scan_pending = false;
@@ -3243,6 +3275,19 @@ fn main() {
                     }
                 }
             }
+        }
+
+        // 界面心跳：守间隔而不是每轮都发。它是“界面还在转”的唯一外部信号，
+        // 停跳由进程外的守护脚本处理，进程不重启自己。
+        if last_beat.elapsed() >= Duration::from_secs(system::watchdog::INTERVAL_S) {
+            last_beat = Instant::now();
+            beat_seq = beat_seq.wrapping_add(1);
+            let state = format!(
+                "{:?}{}",
+                shell.route,
+                if shell.playback.playing { "+play" } else { "" }
+            );
+            let _ = sys_tx.send(SysJob::Beat { seq: beat_seq, state });
         }
 
         // Card insert / removal: /proc/mounts and mount/umount may block on

@@ -29,7 +29,7 @@
 | 电源状态机 | `Discharging/Charging/Full/ChargeLimited/UsbDacNoCharge`，输入 PMIC 状态、温度与 Type-C 协商结果 | 充电上限（阈值+回差+温度+拔线释放），默认关；供电协商可见（实际电压/限流/是否 PD）并据此设输入限流 |
 | 生命周期 | 看门狗外部心跳、启动健康检查、浅待机与 RTC 唤醒、RTC 回写与 NTP | 看门狗自恢复 + 浅待机 + 定时唤醒 |
 
-阶段划分（每阶段独立可真机验收、可回退）：**P0（已完成 2026-12-17）** 三模块接口与单测骨架，不动行为，并取证 Type-C 协商节点（`/sys/class/typec/port0`、`port0-partner`、`mp2731-charger` 的 `input_*` 与 `sdp_current_max`）；**P1（已完成 2026-12-17）** 故障可见；P2 看门狗（必须在待机之前）；P3 浅待机与唤醒源矩阵；P4 充电上限、供电协商联动与校时。
+阶段划分（每阶段独立可真机验收、可回退）：**P0（已完成 2026-12-17）** 三模块接口与单测骨架，不动行为，并取证 Type-C 协商节点（`/sys/class/typec/port0`、`port0-partner`、`mp2731-charger` 的 `input_*` 与 `sdp_current_max`）；**P1（已完成 2026-12-17）** 故障可见；**P2（已完成 2026-12-17）** 看门狗（必须在待机之前）；P3 浅待机与唤醒源矩阵；P4 充电上限、供电协商联动与校时。
 
 验收口径：卡死注入 ≤30 s 自恢复且 ADB 始终可救；断电/待机/重启 20 次播放位置与队列零丢失；浅待机 8 h 掉电达标（先测基线再定）；断电重启时间误差 ≤2 s；上述故障均有 UI 提示与事件记录。
 
@@ -47,6 +47,15 @@ P1 交付（2026-12-17）：把 `system::event` 与 `system::mounts` 接进三�
 - 曲库读不出来（已挂载但根目录不可读）记 `fs_error`，同一次故障只报一次；被取消的扫描不算故障。
 - 验证：宿主 351 通过 / 24 忽略，新增 5 条（事件落盘与合并、卡状态边沿、只读原因、扫描失败边沿）。真机用受控手段把同一张卡依次改成「主动保护」与「内核只读」再恢复，`/usr/data/r3dev/events.log` 依次为 `card_ok` → `card_ro_guarded` → `card_ok` → `card_ro_kernel` → `card_ok`，卡已恢复 rw、`card-guard-v1` 已删除。交叉编译产物 sha256 `aefb285bf20dfa68544e192da6d947934b9f780ff604713293d1b96aa4bd9f9e`（7675232 字节）已上机，启动与运行日志没有 `phase … ms` 停顿。
 - 已知限制：底部提示沿用既有绘制顺序，画在锁屏层之下，锁屏时看不到；解锁后正常，已注入一次上滑解锁并连拍三帧取证，胶囊显示「TF 卡只读 · 内核报告」。`/dev/fb0` 只能读出 691200 字节的一页，取证要连拍多帧再挑有提示的一帧。`fs_error` 只有代码路径与单测，尚未注入真实坏文件系统。本次未改渲染与输入调度，[r144 的满帧证据](hardware/frames-r144.md)仍然适用。
+
+P2 交付（2026-12-17）：界面心跳 + 进程外看门狗。
+
+- 心跳：新增 `system::watchdog`，界面线程每 2 秒把序号与当前页面交给系统工作线程，由它读 `/proc/uptime` 后原子替换 `/usr/data/r3dev/heartbeat`（先写 `.tmp` 再改名，守护脚本读不到半截文件）。判定只用开机时钟，校时改墙钟不会误判。
+- 启动健康检查：启动时若心跳文件还在，说明上次没走正常退出，记一条 `watchdog beat_stale`（带上次 pid、uptime、seq、页面）；正常退出由 `Guard` 删掉心跳。
+- 守护：[player-supervisor.sh](../r3dev/player-supervisor.sh) 部署为 `/usr/data/r3dev/r3player`（原厂启动包装固定从这个路径拉起，旧脚本备份为 `r3player.wrapper.bak`）。它每 2 秒看一次心跳：启动 20 秒后仍没有新心跳，或心跳超过 20 秒没更新，就 `kill -9` 重开。只重启播放器，不动 adbd，也不重启系统；收到 SIGTERM 正常退出仍交回原厂包装重启设备；连续 5 次“启动很快就退出”才放弃。
+- 验证：`kill -STOP` 注入界面卡死，**23 秒**后自动恢复（新 pid 1698），期间与之后 ADB 均可用；`kill -9` 注入崩溃，**1 秒**后重开（新 pid 1768），系统没有重启（uptime 连续）。两次都在 `events.log` 留下 `watchdog beat_stale`，`supervisor.log` 记录 `hang`/`exit`/`start`，重启后 `first flip ok`、心跳 seq 从 1 重新开始。
+- 副作用：部署播放器不再需要整机重启。以前 kill 掉播放器会触发原厂包装重启设备（要等 40–50 秒），现在 1 秒内重开。
+- 未做与限制：`/dev/watchdog` 与 `/dev/watchdog0` 存在，但 `/sys/class/watchdog/watchdog0` 只有符号链接，没有 `state/timeout/identity`，也没有进程占用它；在确认超时之前不武装硬件看门狗——一旦超时会复位 SoC 并中断 ADB。`断电/待机/重启 20 次播放位置与队列零丢失` 与浅待机一起留给 P3。
 
 ## 下一次提交前
 
