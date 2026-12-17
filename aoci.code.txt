@@ -183,7 +183,7 @@ display_policy.rs[DH6M]: F:计算显示事件循环的等待时间并决定休�
 eq.rs[DC6M]: F:发布均衡器开关、增益、预放大和试听配置供播放线程读取 | R:code:r3rust/player/src/audio.rs | A:preamp_db | S:预览也引入本模块，避免 DSP 链接依赖，试听草稿不可被无关设置写盘
 font.rs[CU7L]: F:加载字体回退链并提供字形缓存、异步栅格化与排版绘制 | R:code:r3rust/player/src/canvas.rs | A:Text::load,Text::load_from | S:异步等待与成品字形需保持相同布局，宿主测试依赖可读的 R3_FONT
 gbk.rs[LL6L]: F:提供 CP936/GBK 双字节到 Unicode 标量的 23940 项静态映射表 | R:code:r3rust/player/src/cue.rs | A:GBK_TABLE | S:索引必须按 lead 0x81..0xFE、trail 0x40..0x7E 与 0x80..0xFE 的 190 列计算，即 (lead-0x81)*190+ti；表中 0 表示未定义，不要手改这份生成数据
-main.rs[EU9L]: F:组织原生输入与同步翻页、曲库扫描、播放、卡挂载、系统工作线程与浅待机状态机，导出逐帧采样 | R:code:r3rust/player/src/shell.rs,code:r3rust/player/src/playback.rs,code:r3rust/player/src/card_scan.rs,code:r3rust/player/src/display_policy.rs,code:r3rust/player/src/panel_power.rs,code:r3rust/player/src/system/watchdog.rs,code:r3rust/player/src/system/event.rs,code:r3rust/player/src/system/standby.rs | A:main | S:按驱动页偏移选择后台页，翻页返回单调时间用于实测；卡状态按边沿上报，/proc/mounts 只在一处解析；心跳由界面线程发、读 uptime 与写盘在工作线程，启动时残留心跳记 beat_stale；熄屏够久没进待机时按原因变化记 standby_blocked，待机期间电源键灯强制灭、退出即恢复
+main.rs[EU9L]: F:组织原生输入与同步翻页、曲库扫描、播放、卡挂载、系统工作线程与浅待机状态机，导出逐帧采样 | R:code:r3rust/player/src/shell.rs,code:r3rust/player/src/playback.rs,code:r3rust/player/src/card_scan.rs,code:r3rust/player/src/display_policy.rs,code:r3rust/player/src/panel_power.rs,code:r3rust/player/src/system/watchdog.rs,code:r3rust/player/src/system/event.rs,code:r3rust/player/src/system/standby.rs | A:main | S:按驱动页偏移选择后台页，翻页返回单调时间用于实测；卡状态按边沿上报，/proc/mounts 只在一处解析；心跳由界面线程发、读 uptime 与写盘在工作线程，启动时残留心跳记 beat_stale；待机受设置 standby 开关控制，熄屏够久没进待机时按原因变化记 standby_blocked，待机期间电源键灯强制灭、退出即恢复
 media.rs[CD7L]: F:定义媒体身份、源元数据、无线端点、播放指令、跳转与共享快照 | R:code:r3rust/player/src/playback.rs,code:r3rust/player/src/audio.rs | A:PlaybackApi,Command,SharedState,Wireless | S:预览复用数据契约，避免解码和 ALSA 依赖
 metadata.rs[DD6L]: F:读取本地音频标签与技术信息，识别伴随文件并维护缓存 | R:code:r3rust/player/src/bin/tagscan.rs | A:Tags,Tags::comments,Tags::read,companion,hash,Cache | S:专辑和所属歌手使用独立标签字段
 motion.rs[KU6L]: F:计算整数缓动、手势速度和惯性滚动及转场时间 | R:- | A:ease_out,ScrollState,Tween | S:归一化进度为0到1024，未越过触摸阈值不启动拖动
@@ -211,7 +211,7 @@ board.rs[DH6M]: F:解释板级 USB 角色与预设 LED 模式并维护充电状�
 card_guard.rs[RR7S]: F:按本机卡标识决定只读保护并检查目录枚举异常 | R:code:r3rust/player/src/card_scan.rs | A:read_only | S:恢复记录中的路径绝不可用作扫描黑名单，CID 只影响挂载模式
 chrome.rs[CU6L]: F:提供系统栏、设备状态、共享控件和占位封面资源展开 | R:code:r3rust/player/src/shell.rs,code:r3rust/player/src/shell/artwork.rs | A:- | S:播放标记以是否已加载媒体为先决条件，生成索引来自构建输出
 energy.rs[DD6S]: F:按本地小时累积亮屏与播放组合的四类活动时间 | R:code:r3rust/player/src/shell/apps/settings/usage.rs | A:Activity::tick | S:墙钟只选时间桶，耗时使用单调时钟，不估算功率也不填补手工改时造成的空档
-preferences.rs[PD7L]: F:管理系统偏好、快捷控制、歌单、歌词偏移、定时和统计持久化 | R:code:r3rust/player/src/shell.rs,code:r3rust/player/src/shell/energy.rs | A:QUICK,Preferences,encode_offsets | S:逐曲歌词偏移单独存为 lyrics1，避免 r126 因未知行拒绝整个 lists1
+preferences.rs[PD7L]: F:管理系统偏好、快捷控制、歌单、歌词偏移、定时和统计持久化 | R:code:r3rust/player/src/shell.rs,code:r3rust/player/src/shell/energy.rs | A:QUICK,Preferences,encode_offsets | S:逐曲歌词偏移单独存为 lyrics1，避免 r126 因未知行拒绝整个 lists1；standby 与 led 等开关类偏好缺省为 1，未写盘时按开启处理
 resume_tests.rs[TB6L]: F:回归断点恢复、分轨、输出切换、控制中心绘制和转场行为 | R:code:r3rust/player/src/shell.rs,code:r3rust/player/src/font.rs | A:- | S:控制中心缓存绘制用例未忽略，默认宿主测试也需可用字体
 seek_pages.rs[KP6S]: F:跟踪两块物理显示页上的固定内容和进度局部重绘条件 | R:code:r3rust/player/src/shell.rs | A:- | S:截图与预览绘制不能填充真实页缓存，持有强引用避免地址重用导致误命中
 selection.rs[DD5S]: F:校验选中的卡内相对路径并支持可取消的扫描或照片任务 | R:code:r3rust/player/src/shell/apps/settings/picker.rs | A:- | S:路径相对 TF 卡，扫描和解码不在输入线程执行
@@ -254,9 +254,9 @@ fbprobe.c[XU4T]: F:设备探针：打印 framebuffer 参数，可选绘制彩条
 hello.c[TQ2T]: F:最小设备冒烟程序：打印 uname、uid、sqrt2 与启动参数，验证 musl 软浮点工具链 | R:- | A:main | S:仅验证工具链，除打印外不做其它操作
 
 ===/<repository>/r3rust/player/src/shell/apps/settings/===
-catalog.rs[DC5L]: F:用分组、跳转、开关和选项描述设置项目与动态摘要 | R:code:r3rust/player/src/shell/apps/settings/mod.rs | A:Kind | S:音量上限摘要区分无线和本地输出
+catalog.rs[DC5L]: F:用分组、跳转、开关和选项描述设置项目与动态摘要 | R:code:r3rust/player/src/shell/apps/settings/mod.rs | A:Kind | S:音量上限摘要区分无线和本地输出；电池与关机页的浅待机开关直接写 standby 偏好，说明文字必须与真实策略一致，不能照抄原厂深度待机的说法
 lists.rs[DU5S]: F:组织 Wi-Fi 与蓝牙分组、设备列表和操作提示的行模型 | R:code:r3rust/player/src/shell/apps/settings/mod.rs | A:RowKind | S:-
-menu.rs[DU5L]: F:绘制设置菜单、开关、输出接口图及快捷控制项 | R:code:r3rust/player/src/shell/apps/settings/catalog.rs | A:- | S:根据平衡口状态选择对应插孔图块
+menu.rs[DU5L]: F:绘制设置菜单、开关、输出接口图及快捷控制项 | R:code:r3rust/player/src/shell/apps/settings/catalog.rs | A:- | S:根据平衡口状态选择对应插孔图块；开关行按 0 与 1 切换并立即落盘，新增开关型偏好只需在 catalog 里声明
 mod.rs[AU7L]: F:管理分组设置导航、列表命中、设备操作和调音编辑 | R:code:r3rust/player/src/shell/apps/settings/lists.rs,code:r3rust/player/src/shell/apps/settings/catalog.rs,code:r3rust/player/src/shell/apps/settings/lab/mod.rs | A:SettingsApp | S:设置内逐级返回，退出根页再由宿主接管
 pages.rs[DU5L]: F:按设置页面绘制连接列表、输出状态、声音控件及设备摘要 | R:code:r3rust/player/src/shell/apps/settings/mod.rs,code:r3rust/player/src/shell/apps/settings/lists.rs | A:- | S:线路输出状态使用外接设备的音量提示
 picker.rs[AU6L]: F:通过异步逐层浏览目录选择照片或扫描目录，并缓存上级视图 | R:code:r3rust/player/src/shell/selection.rs | A:start,poll,pop | S:每次工作请求只读一个目录，照片最多选16项，目录32项
@@ -269,7 +269,7 @@ mod.rs[AU7L]: F:管理半屏系统键盘、拼音候选、按压反馈与输入�
 pinyin.rs[KL6L]: F:实现全拼简拼候选、分词、隔音符和汉字反查，后台维护曲库用户词索引 | R:code:r3rust/player/src/shell/input/dict.rs,code:r3rust/player/src/shell/input/mod.rs | A:candidates,auto_separate,initial_mask,syllable | S:词表必须按全拼升序以支持二分前缀，后台待处理曲库以最新快照替换，保留混合文字和多读音的匹配能力
 
 ===/<repository>/docs/===
-DEV-BOARD.md[SQ6T]: F:跟踪 r145 系统底座的阶段划分、验收口径与提交前检查 | R:code:docs/hardware/frames-r144.md,code:docs/hardware/drivers-r140.md,code:r3rust/player/src/system/standby.rs | A:- | S:只有实测满足门槛才标为通过；P0 到 P3 的已知限制必须和已取证部分分开写，模块没有调用方时不能据此声称功能已落地；内核 suspend 的失败要连同试验证据一起记，8 小时掉电没做整夜放电实测前不得写达标
+DEV-BOARD.md[SQ6T]: F:跟踪 r145 系统底座的阶段划分、验收口径与提交前检查 | R:code:docs/hardware/frames-r144.md,code:docs/hardware/drivers-r140.md,code:r3rust/player/src/system/standby.rs | A:- | S:只有实测满足门槛才标为通过；P0 到 P3 的已知限制必须和已取证部分分开写，模块没有调用方时不能据此声称功能已落地；内核 suspend 的失败要连同试验证据一起记，8 小时掉电没做整夜放电实测前不得写达标；设置开关要在真机上做开与关两个方向的 A/B
 README.md[SG5T]: F:按开发任务组织运行指南、原型、硬件报告与历史记录 | R:code:docs/DEV-BOARD.md | A:- | S:历史结论按原批次保存
 
 ===/<repository>/r3rust/player/r3eq/===
