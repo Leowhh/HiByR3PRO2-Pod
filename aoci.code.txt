@@ -268,7 +268,7 @@ mod.rs[AU7L]: F:管理半屏系统键盘、拼音候选、按压反馈与输入�
 pinyin.rs[KL6L]: F:实现全拼简拼候选、分词、隔音符和汉字反查，后台维护曲库用户词索引 | R:code:r3rust/player/src/shell/input/dict.rs,code:r3rust/player/src/shell/input/mod.rs | A:candidates,auto_separate,initial_mask,syllable | S:词表必须按全拼升序以支持二分前缀，后台待处理曲库以最新快照替换，保留混合文字和多读音的匹配能力
 
 ===/<repository>/docs/===
-DEV-BOARD.md[SQ6T]: F:跟踪 r145 系统底座的阶段划分、验收口径与提交前检查 | R:code:docs/hardware/frames-r144.md,code:docs/hardware/drivers-r140.md | A:- | S:只有实测满足门槛才标为通过；P0 与 P1 的已知限制必须和已取证部分分开写，模块没有调用方时不能据此声称功能已落地
+DEV-BOARD.md[SQ6T]: F:跟踪 r145 系统底座的阶段划分、验收口径与提交前检查 | R:code:docs/hardware/frames-r144.md,code:docs/hardware/drivers-r140.md | A:- | S:只有实测满足门槛才标为通过；P0 与 P1 的已知限制必须和已取证部分分开写，模块没有调用方时不能据此声称功能已落地；提示类改动要连拍多帧取证
 README.md[SG5T]: F:按开发任务组织运行指南、原型、硬件报告与历史记录 | R:code:docs/DEV-BOARD.md | A:- | S:历史结论按原批次保存
 
 ===/<repository>/r3rust/player/r3eq/===
