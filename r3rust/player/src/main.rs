@@ -1241,7 +1241,7 @@ fn fmt_uptime(sec: u64) -> String {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct BatterySample {
     bus:shell::board::Bus,
     plugged: bool,
@@ -1249,6 +1249,10 @@ struct BatterySample {
     charging: bool,
     voltage_mv: i32,
     temp_c: i32,
+    /// 这一轮之后充电上限是否在生效。由 `system::charge` 判定，UI 只读结论。
+    limited: bool,
+    /// Type-C 协商读数。电池页展示用，事件里也带这一行。
+    pd: system::pd::Port,
 }
 
 // Only one outstanding sample. The UI never waits for statfs, network commands
@@ -1324,7 +1328,7 @@ struct Poller {
 }
 
 impl Poller {
-    fn new(sh: &mut Shell, net: Arc<Mutex<NetState>>) -> Poller {
+    fn new(sh: &mut Shell, net: Arc<Mutex<NetState>>, charge_pct: Arc<std::sync::atomic::AtomicI32>) -> Poller {
         let serial = std::fs::read_to_string("/proc/cpuinfo")
             .ok()
             .and_then(|s| {
@@ -1363,6 +1367,15 @@ impl Poller {
             background_priority();
             let mut history=shell::board::InputHistory::default();
             let origin=Instant::now();
+            // 充电上限：启动时读一次节点基线，之后每 2 秒只按结论写。
+            let baseline = system::charge::read();
+            let release_ua = system::charge::release_value(baseline);
+            let mut limiter = system::power::Limiter::new(system::charge::percent(
+                charge_pct.load(std::sync::atomic::Ordering::Relaxed)));
+            let mut pct = charge_pct.load(std::sync::atomic::Ordering::Relaxed);
+            // 节点已经是 0 说明上次进程没来得及释放，按“正在限流”接管。
+            let mut applied = baseline.map(|v| v == 0);
+            let mut pd_sig: Option<(bool, Option<u16>, Option<u16>, Option<u16>)> = None;
             loop {
                 let t = shell::telemetry::start();
                 // Sysfs may initiate synchronous I2C transfers. Prefer a quiet
@@ -1374,16 +1387,60 @@ impl Poller {
                 let plugged=read_i64("/sys/class/power_supply/fusb302-typec-source-power/online")==Some(1);
                 let mut bus=peripherals::bus(plugged);
                 history.observe(&mut bus,origin.elapsed().as_secs());
+                let capacity=read_i64("/sys/class/power_supply/battery/capacity")
+                    .map(|v| v.clamp(0, 100) as i32).unwrap_or(-1);
+                let temp_c=read_i64("/sys/class/power_supply/mp2731-charger/temp")
+                    .filter(|v|(-50..=100).contains(v)).map(|v|v as i32*10).unwrap_or(i32::MIN);
+                let pd = system::pd::read();
+                let now_pct = charge_pct.load(std::sync::atomic::Ordering::Relaxed);
+                if now_pct != pct {
+                    // 改档从“未限流”重新判断，避免沿用上一档的 armed。
+                    pct = now_pct;
+                    limiter = system::power::Limiter::new(system::charge::percent(pct));
+                    applied = None;
+                }
+                let want = system::charge::decide(
+                    system::charge::Sample { plugged, capacity, temp_c }, &mut limiter, applied);
+                if let Some(limit) = want {
+                    let at = monotonic_us() / 1000;
+                    match system::charge::set(limit, release_ua) {
+                        Ok(()) => {
+                            applied = Some(limit);
+                            system::event::report(
+                                at,
+                                system::event::Kind::Power,
+                                if limit { "charge_limit" } else { "charge_release" },
+                                system::charge::line(system::charge::percent(pct),
+                                    system::charge::Sample { plugged, capacity, temp_c }, limit),
+                            );
+                        }
+                        // 写失败不改 applied，下一轮重试；事件里带读回的实测值。
+                        Err(e) => {
+                            system::event::report(at, system::event::Kind::Power,
+                                "charge_fail", e);
+                        }
+                    }
+                }
+                // 供电协商：只在结论变化时记一条。电压在 4.92/4.98 V 之间
+                // 每 2 秒跳一次，直接比摘要会把日志刷爆，所以比稳定签名。
+                if Some(pd.signature()) != pd_sig {
+                    system::event::report(monotonic_us() / 1000,
+                        system::event::Kind::Power, "pd_change", pd.summary());
+                    pd_sig = Some(pd.signature());
+                }
+                // 联动：只有建立 PD 契约时才按对端声明的电流设输入限流。
+                // 没有契约就不动内核已经固定好的 2 A。
+                if let Err(e) = pd.apply_input_limit() {
+                    system::event::report(monotonic_us() / 1000,
+                        system::event::Kind::Power, "pd_limit_fail", e);
+                }
                 let sample = BatterySample {
-                    plugged, bus,
-                    capacity: read_i64("/sys/class/power_supply/battery/capacity")
-                        .map(|v| v.clamp(0, 100) as i32).unwrap_or(-1),
+                    plugged, bus, capacity, limited: applied == Some(true), pd,
                     charging: read_trim("/sys/class/power_supply/battery/status")
                         .is_some_and(|s| s == "Charging"),
                     voltage_mv: read_i64("/sys/class/power_supply/battery/voltage_now")
                         .map(|v| (v / 1000) as i32).unwrap_or(-1),
-                    temp_c: read_i64("/sys/class/power_supply/mp2731-charger/temp")
-                        .filter(|v|(-50..=100).contains(v)).map(|v|v as i32*10).unwrap_or(i32::MIN),
+                    temp_c,
                 };
                 shell::telemetry::finish(t, "worker", "poll_battery", 0, 1, 0, true);
                 // 通道满时跳过本次发布；下一轮 2 秒采样会覆盖。
@@ -1441,6 +1498,9 @@ impl Poller {
             sh.device.temp_c=sample.temp_c;
             sh.device.charging = sample.charging;
             sh.device.plugged = sample.plugged || sample.charging;
+            sh.device.charge_limited = sample.limited;
+            sh.device.pd_line = sample.pd.summary();
+            sh.device.pd_ok = sample.pd.pd();
         }
         if let Some(sample) = result {
             if detailed { sample.apply(&mut sh.device); }
@@ -1500,6 +1560,10 @@ enum SysJob {
     WifiScan,
     WifiSelect(String),
     WifiConnect { ssid: String, psk: String, open: bool },
+    /// 系统时钟已经由界面线程设好，这里只回写 RTC 并留证据。
+    Clock,
+    /// 按需网络校时。失败只记事件，不改时间。
+    Ntp,
 }
 
 /// 后台线程采集、Poller 每 2 秒取一次的网络状态。
@@ -1563,6 +1627,36 @@ fn spawn_sys_worker(net: Arc<Mutex<NetState>>,state:Arc<media::SharedState>) -> 
                 SysJob::WifiConnect { ssid, psk, open } => spawn_net(move || {
                     wifi_connect(&ssid, &psk, open);
                     wifi_scan(&n);
+                }),
+                SysJob::Clock => {
+                    // 系统时钟已在界面线程设好，这里只做 RTC 回写这一件慢事。
+                    let now = system::clock::system_epoch();
+                    let at = monotonic_us() / 1000;
+                    match system::clock::to_rtc() {
+                        Ok(()) => {
+                            system::event::report(at, system::event::Kind::Clock,
+                                "clock_set",
+                                format!("{} · RTC 已回写", system::clock::stamp(now)));
+                        }
+                        Err(e) => {
+                            system::event::report(at, system::event::Kind::Clock,
+                                "clock_rtc_fail", e);
+                        }
+                    }
+                }
+                SysJob::Ntp => spawn_net(move || {
+                    let at = monotonic_us() / 1000;
+                    match system::clock::ntp() {
+                        Ok(epoch) => {
+                            system::event::report(at, system::event::Kind::Clock,
+                                "clock_ntp",
+                                format!("{} · RTC 已回写", system::clock::stamp(epoch)));
+                        }
+                        Err(e) => {
+                            system::event::report(at, system::event::Kind::Clock,
+                                "clock_ntp_fail", e);
+                        }
+                    }
                 }),
             }
         }
@@ -2280,6 +2374,12 @@ fn main() {
             matrix.summary(),
         );
     }
+    // P4 校时：记下这次开机 RTC 与系统时钟的差。断电重启误差的验收就靠这条，
+    // 没有它只能靠人对着表数秒。
+    {
+        let (code, detail) = system::clock::boot_line();
+        system::event::report(monotonic_us() / 1000, system::event::Kind::Clock, code, detail);
+    }
     // 缓存曲库就是上次扫描的结果：先恢复上次播放状态，不等卡片挂载和走查。
     // 如果之后扫描发现曲库变了，publish_scan 会按路径重映射当前曲与队列。
     if let Some(txt) = saved_state.take() {
@@ -2410,7 +2510,10 @@ fn main() {
     let mut current_cover = current_cover::CurrentCover::new()
         .map_err(|e| eprintln!("cover worker failed: {e}")).ok();
     let mut warm_pending = true;
-    let mut poller = Poller::new(&mut shell, net.clone());
+    // 设置页与电池线程共享的充电上限档位。后台线程读不到 prefs，所以档位
+    // 用原子量传递，界面线程每次偏好落盘时同步一次。
+    let charge_pct = Arc::new(std::sync::atomic::AtomicI32::new(shell.prefs.get("chargeLimit")));
+    let mut poller = Poller::new(&mut shell, net.clone(), charge_pct.clone());
     shell.device.card_ok = card_mounted;
 
     // Optional: start a track from argv[1].
@@ -3169,8 +3272,26 @@ fn main() {
                         zone=shell.prefs.get("zone4");
                         poller.t_clock=Instant::now();
                     }
+                    charge_pct.store(shell.prefs.get("chargeLimit"),std::sync::atomic::Ordering::Relaxed);
                     if dac::publish(&shell.prefs,shell.device.wireless.is_some()){let _=sys_tx.send(SysJob::Dac);}
                     eq::publish(eq::Profile::new(|k|shell.prefs.get(k)));store(PREFS,text)},
+                Action::SetClock(epoch) => {
+                    // clock_settime 是一次系统调用，界面线程直接设；RTC 回写
+                    // 走系统工作线程。设完立刻刷新一次墙钟显示。
+                    match system::clock::set_epoch(epoch) {
+                        Ok(()) => {
+                            correction=0;
+                            poller.t_clock=Instant::now();
+                            let _=sys_tx.send(SysJob::Clock);
+                        }
+                        Err(e) => {
+                            system::event::report(monotonic_us()/1000,
+                                system::event::Kind::Clock,"clock_set_fail",e);
+                            shell.show_toast("时间写入失败".into());
+                        }
+                    }
+                }
+                Action::NtpSync => {let _=sys_tx.send(SysJob::Ntp);}
                 Action::Collections(text)=>store(LISTS,text),
                 Action::LyricOffsets(text)=>store(LYRIC_OFFSETS,text),
                 Action::Rescan=>{scan_pending=true;shell.scanning=true;},

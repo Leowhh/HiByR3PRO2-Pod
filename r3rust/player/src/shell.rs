@@ -274,6 +274,11 @@ pub struct Device {
     pub plugged: bool,
     pub battery: i32,
     pub charging: bool,
+    /// 充电上限正在生效（已停充），由 `system::charge` 的写入结果决定。
+    pub charge_limited: bool,
+    /// Type-C 协商一行摘要与是否建立了 PD 契约。
+    pub pd_line: String,
+    pub pd_ok: bool,
     pub voltage_mv: i32,
     pub temp_c: i32,
     pub wifi_up: bool,
@@ -316,6 +321,9 @@ impl Default for Device {
             plugged: false,
             battery: 100,
             charging: false,
+            charge_limited: false,
+            pd_line: "未接入".into(),
+            pd_ok: false,
             voltage_mv: -1,
             temp_c: i32::MIN,
             wifi_up: false,
@@ -394,6 +402,10 @@ pub enum Action {
     HomeLayout(String),
     Favorites(String),
     Preferences(String), Collections(String),LyricOffsets(String),Backup(String),Rescan,
+    /// 用户确认了一个新的本地时间。宿主写系统时钟并回写 RTC。
+    SetClock(i64),
+    /// 按需网络校时。失败只记事件，不改时间。
+    NtpSync,
 }
 
 /// 宿主自己拥有的可点区域（页面返回键、快捷面板里的两行）。

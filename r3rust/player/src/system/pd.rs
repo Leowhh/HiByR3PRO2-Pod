@@ -55,6 +55,8 @@ pub struct Port {
     pub settled_mv: Option<u16>,
     /// mp2731 实际生效的输入限流。
     pub input_limit_ma: Option<u16>,
+    /// mp2731 当前实测输入限流。充电上限把它压到驱动下限时会与上一项不同。
+    pub input_now_ma: Option<u16>,
     /// 标准下行端口的基准限流。
     pub sdp_limit_ma: Option<u16>,
 }
@@ -89,6 +91,7 @@ pub fn scan(sys: &Sys) -> Port {
         source_current_max_ma: ma(sys, &format!("{SOURCE}/current_max")),
         settled_mv: mv(sys, &format!("{CHARGER}/input_voltage_settled")),
         input_limit_ma: ma(sys, &format!("{CHARGER}/input_current_limited")),
+        input_now_ma: ma(sys, &format!("{CHARGER}/input_current_now")),
         sdp_limit_ma: ma(sys, &format!("{CHARGER}/sdp_current_max")),
     }
 }
@@ -134,12 +137,64 @@ impl Port {
         };
         let kind = if self.pd() { "PD" } else { "SDP" };
         let limit = match self.input_limit_ma.or(self.source_current_max_ma) {
-            Some(ma) => format!("限流 {}.{:02}A", ma / 1000, ma % 1000 / 10),
+            Some(ma) => {
+                let head = format!("限流 {}.{:02}A", ma / 1000, ma % 1000 / 10);
+                // 充电上限会把实际输入压到驱动下限，此时两行读数不一致，
+                // 只报配置值会让人以为限流没生效。
+                match self.input_now_ma {
+                    Some(now) if now != ma => {
+                        format!("{head} · 实 {}.{:02}A", now / 1000, now % 1000 / 10)
+                    }
+                    _ => head,
+                }
+            }
             None => "限流未知".into(),
         };
         format!("{kind} {}.{:02}V {limit}", v / 1000, v % 1000 / 10)
     }
+
+    /// 事件去重用的稳定签名。实测输入电压在 4.92/4.98 V 之间来回跳 60 mV，
+    /// 直接比对摘要会把 `pd_change` 刷成每 2 秒一条，所以电压按 100 mV 归并。
+    pub fn signature(&self) -> (bool, Option<u16>, Option<u16>, Option<u16>) {
+        (
+            self.pd(),
+            self.voltage_mv().map(|v| v / 100),
+            self.input_limit_ma,
+            self.source_current_max_ma,
+        )
+    }
+
+    /// 该给输入限流设多少。只有建立了 PD 契约、且对端声明了电流时才给值；
+    /// 没有契约就返回 None——本机内核把输入固定在 2 A，用户态再写一遍只会
+    /// 让驱动多一次 I2C 往返，没有任何收益。
+    pub fn input_limit_target_ma(&self) -> Option<u16> {
+        if !self.pd() {
+            return None;
+        }
+        self.source_current_max_ma.map(|ma| ma.clamp(500, 3_000))
+    }
+
+    /// 按协商结果设输入限流并读回核对。单位换算在此完成：节点是 µA。
+    pub fn apply_input_limit(&self) -> Result<Option<u16>, String> {
+        let Some(target) = self.input_limit_target_ma() else {
+            return Ok(None);
+        };
+        if self.input_limit_ma == Some(target) {
+            return Ok(None);
+        }
+        std::fs::write(LIMIT, format!("{}\n", target as i64 * 1000))
+            .map_err(|e| format!("{LIMIT}: {e}"))?;
+        let now = read().input_limit_ma;
+        if now == Some(target) {
+            Ok(Some(target))
+        } else {
+            Err(format!("写入 {target} mA 读回 {now:?}"))
+        }
+    }
 }
+
+/// 输入限流的可写节点，单位 µA。
+pub const LIMIT: &str = "/sys/class/power_supply/mp2731-charger/input_current_limited";
 
 #[cfg(test)]
 mod tests {
@@ -178,6 +233,7 @@ mod tests {
                 ("/sys/class/power_supply/fusb302-typec-source-power/current_max", "0"),
                 ("/sys/class/power_supply/mp2731-charger/input_voltage_settled", "4920000"),
                 ("/sys/class/power_supply/mp2731-charger/input_current_limited", "2000000"),
+                ("/sys/class/power_supply/mp2731-charger/input_current_now", "2000000"),
                 ("/sys/class/power_supply/mp2731-charger/sdp_current_max", "0"),
             ],
         );
@@ -195,6 +251,13 @@ mod tests {
         assert_eq!(p.voltage_mv(), Some(4920));
         assert_eq!(p.input_limit_ma, Some(2000));
         assert_eq!(p.summary(), "SDP 4.92V 限流 2.00A");
+        // 60 mV 的输入电压抖动不该被当成一次协商变化。
+        assert_eq!(p.signature(), (false, Some(49), Some(2000), None));
+        let drift = fixture(&[
+            ("/sys/class/power_supply/mp2731-charger/input_voltage_settled", "4980000"),
+            ("/sys/class/power_supply/mp2731-charger/input_current_limited", "2000000"),
+        ]);
+        assert_eq!(port(&drift, &[]).signature(), p.signature());
     }
 
     #[test]
@@ -213,6 +276,22 @@ mod tests {
         assert!(with_pdo.pd());
         assert_eq!(with_pdo.voltage_mv(), Some(9000));
         assert_eq!(with_pdo.summary(), "PD 9.00V 限流 2.00A");
+    }
+
+    /// 充电上限生效时配置限流仍是 2 A，实际输入只有 100 mA，两行都要说清楚。
+    #[test]
+    fn summary_shows_the_effective_input_when_it_differs() {
+        let map = fixture(
+            &[
+                ("/sys/class/power_supply/mp2731-charger/input_voltage_settled", "4980000"),
+                ("/sys/class/power_supply/mp2731-charger/input_current_limited", "2000000"),
+                ("/sys/class/power_supply/mp2731-charger/input_current_now", "100000"),
+            ],
+        );
+        let p = port(&map, &[]);
+        assert_eq!(p.input_limit_ma, Some(2000));
+        assert_eq!(p.input_now_ma, Some(100));
+        assert_eq!(p.summary(), "SDP 4.98V 限流 2.00A · 实 0.10A");
     }
 
     #[test]
@@ -248,5 +327,49 @@ mod tests {
         assert_eq!(p.input_limit_ma, None);
         assert_eq!(p.power_role, PowerRole::Unknown);
         assert_eq!(p.summary(), "未接入");
+    }
+
+    /// 没有 PD 契约就不设输入限流：本机内核已经把输入固定在 2 A，
+    /// 用户态再写一遍只是多一次 I2C 往返。
+    #[test]
+    fn input_limit_target_only_exists_with_a_pd_contract() {
+        let sdp = fixture(
+            &[
+                ("/sys/class/typec/port0-partner/supports_usb_power_delivery", "no"),
+                ("/sys/class/power_supply/fusb302-typec-source-power/current_max", "2000000"),
+            ],
+        );
+        assert_eq!(port(&sdp, &[]).input_limit_target_ma(), None);
+
+        let pd = fixture(
+            &[
+                ("/sys/class/typec/port0-partner/supports_usb_power_delivery", "yes"),
+                ("/sys/class/power_supply/fusb302-typec-source-power/current_max", "1500000"),
+            ],
+        );
+        let with_pdo = port(&pd, &["/sys/class/typec/port0/usb_power_delivery"]);
+        assert_eq!(with_pdo.input_limit_target_ma(), Some(1500));
+
+        // 对端声明的电流超出范围时按上下限收口，不把 5 A 直接写进 2 A 的板子。
+        let high = fixture(
+            &[
+                ("/sys/class/typec/port0-partner/supports_usb_power_delivery", "yes"),
+                ("/sys/class/power_supply/fusb302-typec-source-power/current_max", "5000000"),
+            ],
+        );
+        assert_eq!(
+            port(&high, &["/sys/class/typec/port0/usb_power_delivery"]).input_limit_target_ma(),
+            Some(3_000)
+        );
+        let low = fixture(
+            &[
+                ("/sys/class/typec/port0-partner/supports_usb_power_delivery", "yes"),
+                ("/sys/class/power_supply/fusb302-typec-source-power/current_max", "100000"),
+            ],
+        );
+        assert_eq!(
+            port(&low, &["/sys/class/typec/port0/usb_power_delivery"]).input_limit_target_ma(),
+            Some(500)
+        );
     }
 }

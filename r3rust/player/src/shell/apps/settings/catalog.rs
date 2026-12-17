@@ -114,6 +114,9 @@ pub(super) const SLEEP: &[S] = &[
     "90 分钟",
 ];
 pub(super) const PLANS: &[S] = &["本机 DAC","USB Audio","S/PDIF","蓝牙"];
+/// 充电上限三档。百分比与写入规则只在 `system::charge` 里维护，这里只借用
+/// 文案，避免两处各写一份映射。
+pub(super) const CHARGE: &[S] = crate::system::charge::CHOICES;
 pub(super) const TONE: [S; 10] = [
     "整体冷暖",
     "低频下潜",
@@ -212,7 +215,7 @@ pub(super) fn rows(id: S, h: &Shell) -> Vec<Row> {
         DacState::Waiting=>"正在应用",
     };
     let power=if h.device.bus.intermittent {"充电反复中断"}
-        else if h.device.charging {"充电中"} else if h.device.plugged {
+        else if h.device.charge_limited {"已限充"} else if h.device.charging {"充电中"} else if h.device.plugged {
         if h.device.battery==100 {"已充满"} else {"已接电源"}
     } else {"电池供电"};
     let mut result = match id {
@@ -615,14 +618,24 @@ pub(super) fn rows(id: S, h: &Shell) -> Vec<Row> {
             sw("电量百分比", "percentage"),
             group(""),
             sw("浅待机","standby"),
+            Row::new("充电上限","battery",Choice("chargeLimit",CHARGE)),
             Row::new("省电关机","battery",Choice("off",&["关闭","5 分钟","10 分钟","15 分钟","30 分钟","60 分钟"])),
             Row::new("睡眠定时","moon",Choice("sleep",SLEEP)),
             note(if v("standby")==1 {"熄屏且无播放两分钟后进入浅待机，按电源键或\n触摸即返回。暂停且未接电时空闲到期提示关机。"}else {"浅待机已关闭。暂停且未接电时空闲到期\n提示关机，睡眠定时只执行一次。"}),
+            if crate::system::charge::percent(v("chargeLimit"))==0 {
+                note("充电上限只限制充电，不影响供电与 ADB。")
+            } else {
+                note("充到上限即停，降回上限下 3% 才恢复；拔线\n立即恢复。芯片温度过高也会暂停充电。")
+            },
             act("关机", "power", "power"),
         ],
         "电池状态" => vec![
             read("当前电量","battery",format!("{}%",h.device.battery)),
             read("供电状态","usbPortIO",power),
+            read("充电上限","",crate::system::charge::brief(
+                crate::system::charge::percent(v("chargeLimit")),h.device.charge_limited)),
+            read("供电协商","usbPortIO",h.device.pd_line.clone()),
+            read("PD 契约","",if h.device.pd_ok {"已建立"} else {"未建立"}),
             read("USB 输入","",match (h.device.bus.suspended,h.device.bus.mv){
                 (Some(true),_)=>"已暂停".into(),
                 (_,Some(mv))=>format!("{}.{:02} V",mv/1000,(mv%1000)/10),

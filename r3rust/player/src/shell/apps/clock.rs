@@ -5,7 +5,7 @@ use crate::{
     font::Text,
     motion::{ease_out, fling_dist, ScrollState, Tween},
     shell::{
-        app::App, draw_switch, timepiece as time, zones, Rect, Route, Shell,
+        app::App, draw_switch, timepiece as time, zones, Action, Rect, Route, Shell,
     },
 };
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -148,17 +148,18 @@ impl ClockApp {
         }
     }
     fn save_time(&mut self, h: &mut Shell) {
-        let utc = time::unix();
         let mut p = self.fields;
         if self.page == Page::Edit(0) {
             p[3..].copy_from_slice(&time::parts(zone(h), h.wall())[3..]);
         }
-        let Some(offset) = time::resolve(zone(h), p).and_then(|ts| i32::try_from(ts - utc).ok())
-        else {
+        let Some(target) = time::resolve(zone(h), p) else {
             h.show_toast("该时间不可用，请检查夏令时".into());
             return;
         };
-        h.prefs.set("clockOffset", offset);
+        // r145 P4：确认的时间直接落到系统时钟并回写 RTC。以前只改播放器
+        // 自己的偏移，断电重启就回到旧时间；现在重启后仍应保持。
+        h.push_action(Action::SetClock(target));
+        h.prefs.set("clockOffset", 0);
         h.refresh_clock();
         h.save_prefs();
         self.open(h, Page::Date);
@@ -248,11 +249,16 @@ impl ClockApp {
                 344..432 => self.open(h, Page::Zones),
                 432..510 => self.open(h, Page::Edit(0)),
                 510..588 => self.open(h, Page::Edit(3)),
-                602..676 => {
+                602..676 if x < 240 => {
                     h.prefs.set("clockOffset", 0);
                     h.refresh_clock();
                     h.save_prefs();
                     h.show_toast("已恢复系统时间".into());
+                }
+                602..676 => {
+                    // 需要已连 Wi-Fi；没有网络时只记一条失败事件，不改时间。
+                    h.push_action(Action::NtpSync);
+                    h.show_toast("正在网络校时".into());
                 }
                 _ => (),
             },
@@ -534,8 +540,11 @@ impl ClockApp {
                 }
             }
         }
-        c.rrect(18, 604, 444, 68, 20, t.surf);
-        f.draw_center(c, 0, 480, 647, "恢复系统时间", 23., h.accent(), 255);
+        // 两个按钮各占一半：左边恢复系统时间，右边按需网络校时。
+        c.rrect(18, 604, 214, 68, 20, t.surf);
+        f.draw_center(c, 18, 232, 647, "恢复系统时间", 22., h.accent(), 255);
+        c.rrect(248, 604, 214, 68, 20, t.surf);
+        f.draw_center(c, 248, 462, 647, "网络校时", 22., t.text, 255);
     }
     fn draw_zones(&self, h: &Shell, c: &mut Canvas, f: &mut Text) {
         let t = h.th;
@@ -929,9 +938,17 @@ mod tests {
         tap(&mut h, 200, 542, 300);
         assert!(h.clock_key(115));
         assert!(h.clock_key(164));
-        assert!(h.prefs.get("clockOffset").abs() > 3500);
+        // P4：确认时间改成写系统时钟并回写 RTC，不再留播放器本地偏移。
+        assert_eq!(h.prefs.get("clockOffset"), 0);
+        let actions = h.actions();
+        assert!(actions
+            .iter()
+            .any(|a| matches!(a, Action::SetClock(t) if *t > 1_700_000_000)));
         tap(&mut h, 202, 640, 400);
         assert_eq!(h.prefs.get("clockOffset"), 0);
+        // 右下角是网络校时：只排一个任务，不在这里改时间。
+        tap(&mut h, 350, 640, 500);
+        assert!(h.actions().iter().any(|a| matches!(a, Action::NtpSync)));
     }
     #[test]
     fn zones_sorted_and_links_keep_their_origin() {
