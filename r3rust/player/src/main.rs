@@ -676,18 +676,35 @@ fn sidecars_never_shift_resume_or_cue_queue(){
 }
 
 const DB_PATH: &str = "/usr/data/r3dev/library.txt";
+const CARD_HEAD: &str = "#r3card ";
+
+/// 卡片指纹：已用字节。FAT 根目录 mtime 在本机恒为 0，退出比对；驱动返回的
+/// 空闲簇会有一个簇的抖动，所以比较时容忍 64 KB。抓不到就返回 None（按未知
+/// 处理，照旧扫描）。
+fn card_fingerprint(root: &str) -> Option<u64> {
+    let path = CString::new(root).ok()?;
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statfs(path.as_ptr(), &mut st) } != 0 {
+        return None;
+    }
+    Some(
+        (st.f_blocks as u64)
+            .saturating_sub(st.f_bfree as u64)
+            .saturating_mul(st.f_bsize as u64),
+    )
+}
+
+fn fingerprint_same(saved: u64, now: u64) -> bool {
+    saved.abs_diff(now) <= 64 * 1024
+}
+
+fn cached_fingerprint(text: &str) -> Option<u64> {
+    let line = text.lines().find(|l| l.starts_with(CARD_HEAD))?;
+    line[CARD_HEAD.len()..].split_whitespace().next()?.parse().ok()
+}
 
 /// Path list from the last scan. Returns empty when the file is missing or
 /// was written for another root.
-fn load_cached(root: &str) -> Vec<Track> {
-    let t0 = Instant::now();
-    let s = match std::fs::read_to_string(DB_PATH) {
-        Ok(s) => s,
-        Err(_) => return Vec::new(),
-    };
-    parse_cached(root, &s, t0)
-}
-
 fn parse_cached(root: &str, s: &str, t0: Instant) -> Vec<Track> {
     let mut lines = s.lines();
     let head = lines.next().unwrap_or("");
@@ -698,7 +715,7 @@ fn parse_cached(root: &str, s: &str, t0: Instant) -> Vec<Track> {
         return Vec::new();
     }
     let tracks: Vec<Track> = lines
-        .filter(|l| !l.is_empty())
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .map(|l| {
             let mut it = l.split('\t');
             let p = it.next().unwrap_or("");
@@ -747,6 +764,9 @@ fn save_cached(root: &str, tracks: &[Track]) {
     s.push_str("#r3lib ");
     s.push_str(root);
     s.push('\n');
+    if let Some(used) = card_fingerprint(root) {
+        s.push_str(&format!("{CARD_HEAD}{used}\n"));
+    }
     for t in tracks {
         // start=end=0 也可能是 CUE 的第一轨或未知终点轨；仅按时间判断会
         // 丢掉其标题/艺术家，导致下次扫描判 changed 并清空全部行/封面缓存。
@@ -889,12 +909,25 @@ fn merge_scoped(root:&Path,job:&shell::selection::Scan,tracks:&mut Vec<Track>,pr
     tracks.sort_by(|a,b|a.path.cmp(&b.path).then(a.start_ms.cmp(&b.start_ms)));
 }
 fn spawn_scan(root: String, tx: std::sync::mpsc::Sender<ScanResult>, epoch: u64,
-              job:Arc<shell::selection::Scan>,previous:Arc<Vec<Track>>) {
+              job:Arc<shell::selection::Scan>,previous:Arc<Vec<Track>>,
+              cache_fingerprint:Option<u64>) {
     std::thread::spawn(move || {
         background_priority();
         let deadline = Instant::now() + Duration::from_secs(15);
         let mut mounted = mounted_at(MOUNT_POINT) || try_mount_card();
-        let (mut tracks, mut root_readable) = if mounted {
+        // 卡片没变就不走全卡：用上次的路径列表直接发布。只在开机首次扫描、
+        // 且没有目录选择/强制重建时生效；指纹缺失或抓不到一律照旧扫描。
+        let unchanged=|root:&str|->bool{
+            cache_fingerprint.is_some()
+                && job.folders.is_empty() && !job.full
+                && !job.cancelled()
+                && card_fingerprint(root).zip(cache_fingerprint)
+                    .is_some_and(|(now, saved)| fingerprint_same(saved, now))
+        };
+        let mut skipped = mounted && unchanged(&root);
+        let (mut tracks, mut root_readable) = if skipped {
+            (Vec::new(), true)
+        } else if mounted {
             scan_with(&root,&job)
         } else {
             (Vec::new(), false)
@@ -903,15 +936,23 @@ fn spawn_scan(root: String, tx: std::sync::mpsc::Sender<ScanResult>, epoch: u64,
             std::thread::sleep(Duration::from_millis(600));
             mounted = mounted_at(MOUNT_POINT) || try_mount_card();
             if mounted {
-                (tracks, root_readable) = scan_with(&root,&job);
+                skipped = unchanged(&root);
+                if skipped {
+                    root_readable = true;
+                } else {
+                    (tracks, root_readable) = scan_with(&root, &job);
+                }
             }
         }
-        if root_readable && !job.cancelled(){
+        if root_readable && !skipped && !job.cancelled(){
             merge_scoped(Path::new(&root),&job,&mut tracks,&previous);
         }
         mounted = mounted_at(MOUNT_POINT);
-        if !mounted || job.cancelled(){tracks.clear();root_readable=false;}
-        let tracks = share_scan(tracks, &previous);
+        if !mounted || job.cancelled(){tracks.clear();root_readable=false;skipped=false;}
+        let tracks = if skipped { previous.clone() } else { share_scan(tracks, &previous) };
+        if skipped {
+            eprintln!("library scan skipped: card fingerprint unchanged ({} tracks)", tracks.len());
+        }
         let _ = tx.send(ScanResult {
             root,
             mounted,
@@ -2057,10 +2098,23 @@ fn main() {
     // mounted and rescanned on a worker thread.
     let root = std::env::var("R3_MUSIC_DIR").unwrap_or_else(|_| MUSIC_ROOT.to_string());
     shell.library_root=Some(root.clone());
-    let cached = load_cached(&root);
+    let cache_text = std::fs::read_to_string(DB_PATH).unwrap_or_default();
+    let cached = parse_cached(&root, &cache_text, Instant::now());
+    let mut cache_fingerprint = cached_fingerprint(&cache_text);
     let cached_n = cached.len();
     shell.set_tracks(cached);
     shell.device.card_ok = mounted_at(MOUNT_POINT);
+    // 缓存曲库就是上次扫描的结果：先恢复上次播放状态，不等卡片挂载和走查。
+    // 如果之后扫描发现曲库变了，publish_scan 会按路径重映射当前曲与队列。
+    if let Some(txt) = saved_state.take() {
+        let t_restore = Instant::now();
+        shell.apply_saved(&txt);
+        audio::set_volume(shell.wired_volume());
+        eprintln!(
+            "library: restored saved state from cache in {}us",
+            t_restore.elapsed().as_micros()
+        );
+    }
     shell.scanning = true;
     let (scan_tx, scan_rx) = std::sync::mpsc::channel();
     let cache_writer = shell::writer::LatestWriter::new("r3-cache", |(root, tracks): (String, Arc<Vec<Track>>)| {
@@ -2075,7 +2129,7 @@ fn main() {
     let mut scan_inflight = true;
     let mut scan_pending = false;
     let mut card_removal_observed = false;
-    spawn_scan(root.clone(), scan_tx.clone(), scan_epoch,shell.scan_job.clone(),shell.tracks.clone());
+    spawn_scan(root.clone(), scan_tx.clone(), scan_epoch,shell.scan_job.clone(),shell.tracks.clone(),cache_fingerprint);
     eprintln!(
         "library: {} cached tracks under {} (card mounted: {}), scanning",
         cached_n, root, shell.device.card_ok
@@ -2963,6 +3017,7 @@ fn main() {
                         } else {
                             save_cached(&res.root, &shell.tracks);
                         }
+                        cache_fingerprint = card_fingerprint(&res.root);
                         if std::env::var_os("R3_UXPROBE").is_some() {
                             eprintln!(
                                 "uxlib stage=scan_publish set_tracks_us={} tracks={}",
@@ -2970,9 +3025,22 @@ fn main() {
                                 shell.tracks.len()
                             );
                         }
+                    } else if let Some(fp)=card_fingerprint(&res.root) {
+                        // 曲库没变化时也必须把卡片指纹补进缓存，否则下次开机仍然
+                        // 全卡走查。只在指纹缺失或过期时写一次。
+                        if !cache_fingerprint.is_some_and(|saved| fingerprint_same(saved, fp)) {
+                            if let Some(writer) = &cache_writer {
+                                writer.submit((res.root.clone(), shell.tracks.clone()));
+                            } else {
+                                save_cached(&res.root, &shell.tracks);
+                            }
+                            cache_fingerprint = Some(fp);
+                            eprintln!("library: card fingerprint recorded");
+                        }
                     }
                     // 曲库就绪后恢复上次的播放状态（只需一次；缓存曲库阶段不恢复，
-                    // 以免扫描后下标整体变化把队列指错）。
+                    // 以免扫描后下标整体变化把队列指错）。卡片未变时这一步在开机
+                    // 后一两秒内就会执行，不必等全卡走查。
                     if let Some(track) = qa_track.take() {
                         if let Some(i) = shell.tracks.iter().position(|tr| tr.path == track) {
                             shell.play_track(i);
@@ -3006,7 +3074,7 @@ fn main() {
             scan_inflight = true;
             shell.scanning = true;
             eprintln!("scan restart: epoch={}", scan_epoch);
-            spawn_scan(root.clone(), scan_tx.clone(), scan_epoch,shell.scan_job.clone(),shell.tracks.clone());
+            spawn_scan(root.clone(), scan_tx.clone(), scan_epoch,shell.scan_job.clone(),shell.tracks.clone(),None);
         }
         scan_stage_us = t_scan_stage.elapsed().as_micros() as u64;
 
@@ -3092,7 +3160,7 @@ fn main() {
                             scan_epoch = scan_epoch.wrapping_add(1);
                             scan_inflight = true;
                             eprintln!("card inserted: scanning epoch={}", scan_epoch);
-                            spawn_scan(root.clone(), scan_tx.clone(), scan_epoch,shell.scan_job.clone(),shell.tracks.clone());
+                            spawn_scan(root.clone(), scan_tx.clone(), scan_epoch,shell.scan_job.clone(),shell.tracks.clone(),None);
                         }
                         eprintln!("card inserted: scan requested");
                     }
@@ -3491,6 +3559,22 @@ mod library_cache_tests {
         for stamp in [0, 1_000_001, real()+1, real()-2_000_000, u64::MAX] {
             assert_eq!(super::map_event_time(stamp, 1_000_000, real), None);
         }
+    }
+
+    #[test]
+    fn card_fingerprint_line_is_not_a_track_and_missing_one_means_unknown() {
+        use std::time::Instant;
+        let root = super::MUSIC_ROOT;
+        let text = format!("#r3lib {root}\n#r3card 123456789 1700000000\n{root}/a.mp3\n");
+        assert_eq!(super::parse_cached(root, &text, Instant::now()).len(), 1);
+        assert_eq!(super::cached_fingerprint(&text), Some(123456789));
+        assert!(super::fingerprint_same(123456789, 123456789));
+        assert!(super::fingerprint_same(123456789, 123456789 + 32 * 1024));
+        assert!(!super::fingerprint_same(123456789, 123456789 + 65 * 1024));
+        let old = format!("#r3lib {root}\n{root}/a.mp3\n");
+        assert_eq!(super::parse_cached(root, &old, Instant::now()).len(), 1);
+        assert_eq!(super::cached_fingerprint(&old), None);
+        assert_eq!(super::cached_fingerprint("#r3card broken"), None);
     }
 
     #[test]
