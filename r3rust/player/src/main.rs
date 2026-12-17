@@ -350,7 +350,7 @@ impl InputEvent {
 
 // 高频探针只写定长内存记录。逐帧 eprintln 会在串口/慢速 stderr 上直接
 // 改变被测量的帧率；测试结束后由文件触发器一次性导出 CSV。
-const UX_FIELDS: usize = 85;
+const UX_FIELDS: usize = 89;
 const UX_FRAME_CAP: usize = 4096;
 #[derive(Clone, Copy)]
 struct UxFrame {
@@ -363,7 +363,7 @@ impl Default for UxFrame {
     }
 }
 
-const UX_FRAME_HEADER: &str = "seq,now_ms,since_present_us,prior_to_loop_us,frame_gate_ms,loops_since_present,wake_code,input_events,input_readable_at_wake,input_age_at_read_us,input_to_draw_us,input_to_flip_return_us,select_us,input_stage_us,actions_us,poller_us,draw_us,present_us,total_to_flip_return_us,dirty,animating,playing,route_code,event_time_valid,idle_loops_since_frame,select_errors,script_us,persist_us,trim_us,prev_prefetch_us,scan_us,flip_mono_us,first_event_mono_us,gesture_id,gesture_phase,lib_sync_us,lib_art_poll_us,lib_chrome_us,lib_list_us,draw_cpu_us,flip_cpu_us,rows_written,rows_hit,lib_index_us,capture_us,capture_count,album_art_us,album_text_us,pan_start_us,flip_ok,touch_x,touch_y,read_cap_hits,invalid_times,keyboard,lib_tab,scroll_px,max_scroll_px,view_count,search_generation,search_pending,query_dzq,group_pending,art_pending,lib_pixels_bytes,scoped,chrome_rebuilt,album_request_us,album_lookup_us,album_blit_us,album_measure_us,album_draw_us,glyph_count,glyph_jobs,glyph_completed,glyph_pending,input_still_readable,gesture_moves,play_pos_frames,play_rate,search_compute_us,search_order_hit,search_cache_bytes,home_left_px,back_dx_px";
+const UX_FRAME_HEADER: &str = "seq,now_ms,since_present_us,prior_to_loop_us,frame_gate_ms,loops_since_present,wake_code,input_events,input_readable_at_wake,input_age_at_read_us,input_to_draw_us,input_to_flip_return_us,select_us,input_stage_us,actions_us,poller_us,draw_us,present_us,total_to_flip_return_us,dirty,animating,playing,route_code,event_time_valid,idle_loops_since_frame,select_errors,script_us,persist_us,trim_us,prev_prefetch_us,scan_us,flip_mono_us,first_event_mono_us,gesture_id,gesture_phase,lib_sync_us,lib_art_poll_us,lib_chrome_us,lib_list_us,draw_cpu_us,flip_cpu_us,rows_written,rows_hit,lib_index_us,capture_us,capture_count,album_art_us,album_text_us,pan_start_us,flip_ok,touch_x,touch_y,read_cap_hits,invalid_times,keyboard,lib_tab,scroll_px,max_scroll_px,view_count,search_generation,search_pending,query_dzq,group_pending,art_pending,lib_pixels_bytes,scoped,chrome_rebuilt,album_request_us,album_lookup_us,album_blit_us,album_measure_us,album_draw_us,glyph_count,glyph_jobs,glyph_completed,glyph_pending,input_still_readable,gesture_moves,play_pos_frames,play_rate,search_compute_us,search_order_hit,search_cache_bytes,home_left_px,back_dx_px,page_latch,home_wait_us,select_timeout_us,scan_remaining_us";
 // wake_code: 0=input,1=animation,2=dirty,3=progress,4=idle。
 // route_code 与 Route 声明顺序一致：Home=0,Library=1,NowPlaying=2,
 // Settings=3,Connect=4,Battery=5,Clock=6,Storage=7,About=8。
@@ -2363,6 +2363,10 @@ fn main() {
             next_memprof = Instant::now() + Duration::from_millis(1000);
         }
         let mut animating = display.may_draw() && shell.frame_due(now);
+        // 手指按下或移动时按面板节拍重绘，而不是等下一个触摸事件。锁屏滑动、
+        // 桌面拖拽、列表跟手都靠这一条保持一帧一个扫描周期：事件通常 20ms 一个，
+        // 只按事件画会把间隔量化成 16.2ms / 32.4ms 交替。
+        let touch_live = matches!(gesture_phase, 1 | 2);
         let assets_pending = shell.assets_pending();
         // 电源键按住到 800ms 就立刻弹关机页，不等松手。
         if let Some(t) = power_down {
@@ -2402,7 +2406,7 @@ fn main() {
         } else {0};
         let refresh_timeout_us = display_policy::Wait {
             display: display.may_draw(),
-            refresh: dirty || animating,
+            refresh: dirty || animating || touch_live,
             script: script_live,
             assets: assets_pending || glyph_waiting,
             gate_us: (gate_remaining.as_micros() as u64).max(home_wait),
@@ -3109,6 +3113,7 @@ fn main() {
         let gate_elapsed = last_draw.elapsed();
         let draw_due = display.may_draw() && (dirty
             || animating
+            || touch_live
             || shell.frame_due(t0.elapsed().as_millis() as u64)
             || (shell.progress_visible() && last_progress.elapsed() >= Duration::from_millis(250))
             || (gate_elapsed >= Duration::from_millis(500) && first_flip));
@@ -3354,6 +3359,8 @@ fn main() {
                     lib.map_or(-1, |l| l.search_us), lib.map_or(-1, |l| l.search_order_hit as i64),
                     lib.map_or(-1, |l| l.search_cache_bytes() as i64),
                     shell.home_left() as i64, shell.back_dx() as i64,
+                    page_latch as i64, home_wait as i64, refresh_timeout_us as i64,
+                    scan_clock.next().map_or(-1, |v| v.saturating_sub(monotonic_us()) as i64),
                 ];
                 input_last_age_us = None;
                 input_first_event_us = None;
