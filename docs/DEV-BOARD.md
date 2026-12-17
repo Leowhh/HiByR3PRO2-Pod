@@ -27,7 +27,7 @@
 | 系统事件 | 单一事件流（`events.log` + UI 告警），生产者为挂载、电源、看门狗、校时 | 卡只读原因、挂载失败、文件系统错误可见 |
 | 挂载表 | 统一解析 `/proc/mounts` 与 `/tmp/mass_storage/*`，替代散落的 `sd_0` 硬编码 | 只读原因区分“主动保护”与“内核只读” |
 | 电源状态机 | `Discharging/Charging/Full/ChargeLimited/UsbDacNoCharge`，输入 PMIC 状态、温度与 Type-C 协商结果 | 充电上限（阈值+回差+温度+拔线释放），默认关；供电协商可见（实际电压/限流/是否 PD）并据此设输入限流 |
-| 生命周期 | 看门狗外部心跳、启动健康检查、浅待机与 RTC 唤醒、RTC 回写与 NTP | 看门狗自恢复 + 浅待机 + 定时唤醒 |
+| 生命周期 | 看门狗外部心跳、启动健康检查、浅待机与 RTC 唤醒、RTC 回写与 NTP | 看门狗自恢复 + 浅待机 |
 
 阶段划分（每阶段独立可真机验收、可回退）：**P0（已完成 2026-12-17）** 三模块接口与单测骨架，不动行为，并取证 Type-C 协商节点（`/sys/class/typec/port0`、`port0-partner`、`mp2731-charger` 的 `input_*` 与 `sdp_current_max`）；**P1（已完成 2026-12-17）** 故障可见；**P2（已完成 2026-12-17）** 看门狗（必须在待机之前）；**P3（已完成 2026-12-17）** 唤醒源矩阵与应用级浅待机，内核 suspend 实测不可用已停用；**P4（已完成 2026-12-17）** 充电上限、供电协商可见与校时。
 
@@ -76,6 +76,7 @@ P4 交付（2026-12-17）：充电上限、供电协商可见与校时。
 - 供电协商联动：`pd::input_limit_target_ma()` 只在建立 PD 契约且对端声明电流时给出目标（夹在 0.5–3 A），由 `apply_input_limit()` 写入并读回核对。本机没有 PD 契约，这条路径在真机上恒为不写；只有纯函数与读回逻辑有单测，不假装已验证。
 - 校时：新增 `system::clock`。手动设置时间不再只改播放器本地偏移，而是 `clock_settime` 设系统时钟、再用 `hwclock -u -w` 回写 RTC，记 `clock_set`；启动时用 `/sys/class/rtc/rtc0/since_epoch` 与系统时钟对差，按结果记 `clock_boot`/`clock_boot_drift`/`clock_rtc_invalid`；日期页右下角新增「网络校时」（`ntpdate -u -b -t 3 ntp.aliyun.com`），失败记 `clock_ntp_fail` 且不改时间。
 - 校时真机取证：在日期页把时间加到 12:56:38 并确认，`events.log` 记 `clock_set 2026-12-17 12:56:38 · RTC 已回写`，`date -u`、`hwclock -u -r` 与 `rtc0/since_epoch` 三者一致；整机 `reboot` 后记 `clock_boot rtc 2026-12-17 12:55:31 · sys 2026-12-17 12:55:31 · 相差 +0 s`，断电重启时间没有回退，满足 ≤2 s 口径。无 Wi-Fi 时点「网络校时」按失败处理：`clock_ntp_fail ntpdate 退出 Some(1) name server cannot be used: Temporary failure in name resolution (-3)`，事件只留最后一句；成功路径本机没有网络，未验证。
+- 定时唤醒不做（2026-12-17 决定）：里程碑原列的“定时唤醒”已从落地清单划掉。应用级浅待机不睡 SoC——进程仍在跑、每 5 分钟记一条 `standby_sample`——“唤醒”在本机等价于定时亮屏；RTC 闹钟只在 SoC 真睡眠时有效，而内核 suspend 实测唤不回来并已停用，所以不写 `wakealarm` 假装实现。退出待机仍只由电源键与触摸触发。
 - 验证：宿主 378 通过 / 24 忽略（新增 15 条：限流阈值/回差/温度/拔线/读数缺失与事件文案、协商签名与输入限流目标、UTC 拆分与时间戳、工具错误裁剪、时钟页双按钮与校时动作）。交叉编译产物 sha256 `9db7678b35e946c91e24f078c2223c942eccfbfcaadc6bbb803bfe87e52de714`（7720296 字节）已上机，`clock_boot`、`wake_ready`、`pd_change`、`card_ok` 与曲库恢复正常。
 
 ## 下一次提交前
