@@ -183,7 +183,7 @@ display_policy.rs[DH6M]: F:计算显示事件循环的等待时间并决定休�
 eq.rs[DC6M]: F:发布均衡器开关、增益、预放大和试听配置供播放线程读取 | R:code:r3rust/player/src/audio.rs | A:preamp_db | S:预览也引入本模块，避免 DSP 链接依赖，试听草稿不可被无关设置写盘
 font.rs[CU7L]: F:加载字体回退链并提供字形缓存、异步栅格化与排版绘制 | R:code:r3rust/player/src/canvas.rs | A:Text::load,Text::load_from | S:异步等待与成品字形需保持相同布局，宿主测试依赖可读的 R3_FONT
 gbk.rs[LL6L]: F:提供 CP936/GBK 双字节到 Unicode 标量的 23940 项静态映射表 | R:code:r3rust/player/src/cue.rs | A:GBK_TABLE | S:索引必须按 lead 0x81..0xFE、trail 0x40..0x7E 与 0x80..0xFE 的 190 列计算，即 (lead-0x81)*190+ti；表中 0 表示未定义，不要手改这份生成数据
-main.rs[EU9L]: F:组织原生输入与同步翻页、曲库扫描、播放、卡挂载与系统工作线程，导出逐帧采样 | R:code:r3rust/player/src/shell.rs,code:r3rust/player/src/playback.rs,code:r3rust/player/src/card_scan.rs,code:r3rust/player/src/display_policy.rs,code:r3rust/player/src/phase.rs,code:r3rust/player/src/panel_power.rs,code:r3rust/player/src/system/watchdog.rs,code:r3rust/player/src/system/event.rs | A:main | S:按驱动页偏移选择后台页，翻页返回单调时间用于实测；卡状态按边沿上报，/proc/mounts 只在一处解析；心跳由界面线程发、读 uptime 与写盘在工作线程，启动时残留心跳记 beat_stale
+main.rs[EU9L]: F:组织原生输入与同步翻页、曲库扫描、播放、卡挂载、系统工作线程与浅待机状态机，导出逐帧采样 | R:code:r3rust/player/src/shell.rs,code:r3rust/player/src/playback.rs,code:r3rust/player/src/card_scan.rs,code:r3rust/player/src/display_policy.rs,code:r3rust/player/src/panel_power.rs,code:r3rust/player/src/system/watchdog.rs,code:r3rust/player/src/system/event.rs,code:r3rust/player/src/system/standby.rs | A:main | S:按驱动页偏移选择后台页，翻页返回单调时间用于实测；卡状态按边沿上报，/proc/mounts 只在一处解析；心跳由界面线程发、读 uptime 与写盘在工作线程，启动时残留心跳记 beat_stale；熄屏够久没进待机时按原因变化记 standby_blocked，待机期间电源键灯强制灭、退出即恢复
 media.rs[CD7L]: F:定义媒体身份、源元数据、无线端点、播放指令、跳转与共享快照 | R:code:r3rust/player/src/playback.rs,code:r3rust/player/src/audio.rs | A:PlaybackApi,Command,SharedState,Wireless | S:预览复用数据契约，避免解码和 ALSA 依赖
 metadata.rs[DD6L]: F:读取本地音频标签与技术信息，识别伴随文件并维护缓存 | R:code:r3rust/player/src/bin/tagscan.rs | A:Tags,Tags::comments,Tags::read,companion,hash,Cache | S:专辑和所属歌手使用独立标签字段
 motion.rs[KU6L]: F:计算整数缓动、手势速度和惯性滚动及转场时间 | R:- | A:ease_out,ScrollState,Tween | S:归一化进度为0到1024，未越过触摸阈值不启动拖动
@@ -269,7 +269,7 @@ mod.rs[AU7L]: F:管理半屏系统键盘、拼音候选、按压反馈与输入�
 pinyin.rs[KL6L]: F:实现全拼简拼候选、分词、隔音符和汉字反查，后台维护曲库用户词索引 | R:code:r3rust/player/src/shell/input/dict.rs,code:r3rust/player/src/shell/input/mod.rs | A:candidates,auto_separate,initial_mask,syllable | S:词表必须按全拼升序以支持二分前缀，后台待处理曲库以最新快照替换，保留混合文字和多读音的匹配能力
 
 ===/<repository>/docs/===
-DEV-BOARD.md[SQ6T]: F:跟踪 r145 系统底座的阶段划分、验收口径与提交前检查 | R:code:docs/hardware/frames-r144.md,code:docs/hardware/drivers-r140.md | A:- | S:只有实测满足门槛才标为通过；P0 到 P2 的已知限制必须和已取证部分分开写，模块没有调用方时不能据此声称功能已落地；提示类改动要连拍多帧取证
+DEV-BOARD.md[SQ6T]: F:跟踪 r145 系统底座的阶段划分、验收口径与提交前检查 | R:code:docs/hardware/frames-r144.md,code:docs/hardware/drivers-r140.md,code:r3rust/player/src/system/standby.rs | A:- | S:只有实测满足门槛才标为通过；P0 到 P3 的已知限制必须和已取证部分分开写，模块没有调用方时不能据此声称功能已落地；内核 suspend 的失败要连同试验证据一起记，8 小时掉电没做整夜放电实测前不得写达标
 README.md[SG5T]: F:按开发任务组织运行指南、原型、硬件报告与历史记录 | R:code:docs/DEV-BOARD.md | A:- | S:历史结论按原批次保存
 
 ===/<repository>/r3rust/player/r3eq/===
@@ -406,9 +406,10 @@ tests.rs[TU5S]: F:验证图示均衡手势、参数试听可逆性、预设保�
 
 ===/<repository>/r3rust/player/src/system/===
 event.rs[RO6M]: F:统一记录挂载、电源、看门狗与校时事件的环形缓冲与共享落盘入口 | R:code:r3rust/player/src/system/mod.rs | A:Log::push,Log::recent,Log::line,Sink::report,Sink::fresh | S:同类别同码在 3 秒窗口内合并为一条并累加次数，只有新事件才写 events.log 且时间换算成墙钟；容量 256，溢出丢最旧；fresh 只在新记录时前进，供 UI 判断是否提示
-mod.rs[CG6T]: F:声明系统底座的子模块并屏蔽未接入代码的死代码告警 | R:code:r3rust/player/src/system/event.rs,code:r3rust/player/src/system/mounts.rs,code:r3rust/player/src/system/watchdog.rs,code:r3rust/player/src/system/power.rs,code:r3rust/player/src/system/pd.rs | A:- | S:event 与 mounts 已在 P1 接入，watchdog 已在 P2 接入外部心跳，power 与 pd 仍没有调用方
+mod.rs[CG6T]: F:声明系统底座的子模块并屏蔽未接入代码的死代码告警 | R:code:r3rust/player/src/system/event.rs,code:r3rust/player/src/system/mounts.rs,code:r3rust/player/src/system/watchdog.rs,code:r3rust/player/src/system/standby.rs,code:r3rust/player/src/system/power.rs,code:r3rust/player/src/system/pd.rs | A:- | S:event 与 mounts 已在 P1 接入，watchdog 已在 P2 接入外部心跳，standby 已在 P3 接入唤醒源矩阵与待机，power 与 pd 仍没有调用方
 mounts.rs[RD7M]: F:解析 /proc/mounts 判定卡与 U 盘角色并给出只读原因 | R:code:r3rust/player/src/system/mod.rs | A:parse,Role,Table::ro_reason | S:U 盘必须同时是 sdX 块设备且挂在已知根，/tmp 只放开 mass_storage 子目录；卡槽挂载点永不算 U 盘
 pd.rs[IH6M]: F:只读采集 Type-C 端口与 PMIC 的供电协商结果 | R:code:r3rust/player/src/system/power.rs | A:read,scan,Port::pd,Port::summary | S:布尔节点输出 yes/no 而非 1/0；current_max 为 0 表示没有协商结果；PD 契约需对端声明支持且有 PDO 目录
 power.rs[DH7M]: F:由 PMIC 状态、温度与 USB 角色推导电源状态并维护限充回差 | R:code:r3rust/player/src/system/pd.rs | A:next,Limiter::tick,State | S:节点缺失时保持上一状态不翻转；限充要到阈值下 3 个百分点才释放，温度到 45 度直接限流
+standby.rs[DH7L]: F:读每台设备的 power/wakeup 判定唤醒源矩阵，并按熄屏空闲门禁进入应用级浅待机、采样掉电基线 | R:code:r3rust/player/src/system/mod.rs,code:r3rust/player/src/main.rs | A:Matrix::read,Matrix::missing_required,Gate::reason,read_drain,drain_line,percent_8h | S:内核 suspend 在本机唤不回来（freeze 后屏幕停在最后一帧、电源键与 RTC 闹钟均无效，只能长按重启），因此不写 /sys/power/state；没有 /sys/class/wakeup，节点缺失与 disabled 同样不算唤醒源；axp_battery/current_now 恒为 200mA 且 battery 无 current_now，8 小时掉电不能按电流折算
 watchdog.rs[RO6S]: F:写界面心跳并判断心跳是否已停跳 | R:code:r3rust/player/src/system/mod.rs,code:r3dev/player-supervisor.sh | A:Beat::encode,Beat::decode,stale,write,read,Guard | S:时间只取 /proc/uptime，墙钟校时不影响判定，时钟回退不会误判卡死；先写 .tmp 再改名，守护脚本读不到半截文件；正常退出由 Guard 删文件，残留即上次未正常退出；进程不自救，重启由外部守护负责
 
