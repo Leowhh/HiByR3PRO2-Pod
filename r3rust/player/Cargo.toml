@@ -1,6 +1,6 @@
 ﻿[package]
 name = "r3player"
-version = "1.0.0+143"
+version = "1.0.0+144"
 edition = "2021"
 
 [dependencies]
