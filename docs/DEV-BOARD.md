@@ -79,6 +79,13 @@ P4 交付（2026-12-17）：充电上限、供电协商可见与校时。
 - 定时唤醒不做（2026-12-17 决定）：里程碑原列的“定时唤醒”已从落地清单划掉。应用级浅待机不睡 SoC——进程仍在跑、每 5 分钟记一条 `standby_sample`——“唤醒”在本机等价于定时亮屏；RTC 闹钟只在 SoC 真睡眠时有效，而内核 suspend 实测唤不回来并已停用，所以不写 `wakealarm` 假装实现。退出待机仍只由电源键与触摸触发。
 - 验证：宿主 378 通过 / 24 忽略（新增 15 条：限流阈值/回差/温度/拔线/读数缺失与事件文案、协商签名与输入限流目标、UTC 拆分与时间戳、工具错误裁剪、时钟页双按钮与校时动作）。交叉编译产物 sha256 `9db7678b35e946c91e24f078c2223c942eccfbfcaadc6bbb803bfe87e52de714`（7720296 字节）已上机，`clock_boot`、`wake_ready`、`pd_change`、`card_ok` 与曲库恢复正常。
 
+内核 suspend 复核（2026-12-17）：对照原版固件后，P3 的结论要修正。
+
+- 原版确实用内核 suspend：`vmlinux` 里有 `x1600 suspend prepare/begin/finish`、`suspend_stats`、`Suspending console(s)` 与 regulator 的 `suspend_mem_state`；`hiby_player` 里是 `PM: sleep → early suspend → sd0_msg → bt_suspend → PM: suspend → /sys/power/state → resume → bt_resume` 的完整序列，写入值在 rodata 里紧挨着报错串，就是 `mem`；前置动作见 [bt_suspend](../firmware/HiBy_R3PROII_1.6/rootfs/usr/bin/bt_suspend)（关蓝牙 rfkill、`rmmod aic8800_fdrv` 并留 `/run/aic8800_fdrv_suspended` 标记）。
+- 按它的顺序复刻（先跑 `bt_suspend`，arm 90 秒 RTC 闹钟，再写 `mem`）：`write_at=1797517685 uptime=5559.60` → `returned_at=1797517726 uptime=5600.46 rc=0`。写入后 41 秒 write 正常返回，时间点与所 arm 的闹钟完全对上——**RTC 闹钟能唤醒 mem**，P3 那句“RTC 闹钟无效”只对 `freeze` 成立。`/sys/power/state` 实际是 `freeze standby mem`，内核里另有 `WARNING : unsupport pm suspend state`，P3 写 `freeze` 很可能走的就是这条未支持路径。
+- 但唤醒后外设没回来：adb 由 device 变 offline 并持续 3 分钟（kill/restart adb server 无效），屏幕只有背光、内容全黑，按电源键仅点亮背光；长按电源 10 秒强制重启后一切正常（播放器自起、rfkill 全恢复、`clock_boot` 相差 0 s）。
+- 结论：suspend 不是“唤不回来”，而是“唤醒后显示与 USB 恢复不完整”。原厂靠 `PM: early suspend`（面板与 fb 挂起）和 resume 后的外设重建补齐，本次只复刻了 `bt_suspend`，这部分没做。本版仍用应用级浅待机，代码不写 `/sys/power/state`。
+
 ## 下一次提交前
 1. 在同一份源码上更新版本，跑宿主测试和受影响的页面预览。确认新增的资源、锁文件、测试或本地依赖都能被 Git 收录。
 2. 交叉编译后记录程序指纹。涉及硬件行为的改动按[调试指南](guides/device.md)验证，并核对重启后的 ADB 和播放器进程。
