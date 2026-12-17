@@ -27,7 +27,7 @@ impl Driver for Framebuffer {
 
     fn blank(&mut self, sleep: bool) -> bool {
         let level = if sleep { POWERDOWN } else { FB_BLANK_UNBLANK };
-        unsafe { libc::ioctl(self.0, FBIOBLANK, level) == 0 }
+        unsafe { libc::ioctl(self.0, FBIOBLANK as _, level) == 0 }
     }
 }
 

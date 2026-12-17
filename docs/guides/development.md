@@ -6,7 +6,9 @@
 
 ## 1. 宿主测试
 
-开发环境使用 Linux。需要 Rust 和 Cargo、C 编译器、`ar`、ALSA 开发库。普通测试不需要连接设备。请先创建 `r3rust/out/` 并放入一份中文字体 `preview-font.ttf`，也可修改以下变量指向可读的 TTF 或 OTF。控制中心截图测试会直接加载字体，缺少时会在 `Text::load()` 处失败。以下配置在 Alpine 3.24、Rust 1.96.1 上验证过。首次拉取 Cargo 依赖需要网络，缓存齐全时可给 Cargo 加 `--offline`。
+开发环境使用 Linux。需要 Rust 和 Cargo、C 编译器、`ar`、ALSA 开发库。普通测试不需要连接设备。请先创建 `r3rust/out/` 并放入一份中文字体 `preview-font.ttf`，也可修改以下变量指向可读的 TTF 或 OTF。控制中心截图测试会直接加载字体，缺少时会在 `Text::load()` 处失败。以下配置在 Alpine 3.24、Rust 1.96.1 上验证过，Debian 系装 `libasound2-dev pkg-config` 同样可跑。首次拉取 Cargo 依赖需要网络，缓存齐全时可给 Cargo 加 `--offline`。
+
+字体不必专门制作：Windows 上可直接复制系统黑体（`cp /c/Windows/Fonts/simhei.ttf r3rust/out/preview-font.ttf`），Debian/Ubuntu 装 `fonts-wqy-zenhei` 后指向其 TTF 即可。`r3rust/out/` 不入库，每台机器准备一次。
 
 ```sh
 (
