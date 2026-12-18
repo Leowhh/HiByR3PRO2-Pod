@@ -141,7 +141,7 @@ pub fn ntp() -> Result<i64, String> {
         return Err(format!("ntpdate 退出 {:?} {err}", out.status.code()));
     }
     let now = system_epoch();
-    to_rtc()?;
+    to_rtc().map_err(|e| format!("系统时间已更新，但 RTC 回写失败: {e}"))?;
     Ok(now)
 }
 

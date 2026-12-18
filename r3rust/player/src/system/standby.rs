@@ -421,10 +421,10 @@ pub fn suspend() -> Result<u64, String> {
     Ok(uptime_s().saturating_sub(before))
 }
 
-/// 睡前按原厂顺序关射频。失败不挡睡眠：只是少关一个可能的唤醒源。
-/// Wi-Fi 必须在睡前按原厂方式整体关闭（停 supplicant/udhcpc、down、
-/// rfkill block），不能让 wlan0 带 IFF_UP 跨 mem。
-pub fn suspend_radios() {
+/// 睡前按原厂顺序关射频。返回 false 表示 `wlan0` 仍未 down，调用方必须
+/// 取消本次 mem 睡眠并恢复 Wi-Fi：不能让 wlan0 带 IFF_UP 跨 mem，否则
+/// SDIO 风暴会把整机拖死。
+pub fn suspend_radios() -> bool {
     let wlan_up = wlan_iface_up();
     WLAN_WAS_UP.store(wlan_up, Ordering::Relaxed);
     if wlan_up {
@@ -433,12 +433,40 @@ pub fn suspend_radios() {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
+        for _ in 0..6 {
+            if !wlan_iface_up() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        if wlan_iface_up() {
+            return false;
+        }
     }
     let _ = Command::new("/bin/sh")
         .arg(BT_SUSPEND)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
+    true
+}
+
+/// `suspend_radios()` 因 wlan0 未能 down 而取消睡眠时，只恢复睡前开启的
+/// Wi-Fi（此时还没跑 bt_suspend，不能顺带把蓝牙拉起来）。
+pub fn spawn_wifi_up() {
+    if !WLAN_WAS_UP.swap(false, Ordering::Relaxed) {
+        return;
+    }
+    std::thread::spawn(|| {
+        unsafe {
+            libc::setpriority(libc::PRIO_PROCESS, 0, 15);
+        }
+        let _ = Command::new("/bin/sh")
+            .arg(WIFI_UP)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    });
 }
 
 /// 醒来后的外设恢复：重绑 UDC、恢复睡前开启的 Wi-Fi、恢复蓝牙。

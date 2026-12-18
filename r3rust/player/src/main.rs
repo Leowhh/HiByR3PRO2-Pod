@@ -1660,8 +1660,14 @@ impl Poller {
                         }
                     }
                 }
-                let want = system::charge::decide(
+                let mut want = system::charge::decide(
                     system::charge::Sample { plugged, capacity, temp_c }, &mut limiter, applied);
+                // 解除限流时 LIMIT 恢复失败但 ENABLE 已写回 1，set() 返回 Err 后
+                // 上面的读回会把 applied 校正成 false；若不在这里补一轮清理，
+                // LIMIT 会永久停在旧版遗留的 0（充电被压在 320mA/输入 100mA）。
+                if want.is_none() && applied == Some(false) && system::charge::read() == Some(0) {
+                    want = Some(false);
+                }
                 if let Some(limit) = want {
                     let at = monotonic_us() / 1000;
                     match system::charge::set(limit, release_ua) {
@@ -3109,6 +3115,7 @@ fn main() {
             }
         } else {
             TOUCH_MON_ACTIVE.store(false, Ordering::Relaxed);
+            TOUCH_REQ.store(TOUCH_REQ_NONE, Ordering::Relaxed);
         }
         if let Some(reason) = touch_start {
             let low_before = if gpio_debug { goodix_int_low() } else { None };
@@ -3269,10 +3276,11 @@ fn main() {
             let mut reads = 0u32;
             loop {
                 reads += 1;
-                if ux_input && reads > 256 {
+                if reads > 256 {
                     read_cap_hits += 1;
                     // 本轮已处理足够多输入，让绘制和后台动作有机会运行；
-                    // fd 保持可读，下一轮 select 会立即继续读取。
+                    // fd 保持可读，下一轮 select 会立即继续读取。生产环境
+                    // 不设 R3_UXINPUT 也要限制，防止输入洪峰饿死绘制。
                     break;
                 }
                 let mut ev: InputEvent = unsafe { std::mem::zeroed() };
@@ -3702,8 +3710,16 @@ fn main() {
                         standby_since = None;
                         activity = clock;
                         dirty = true;
+                    } else if !system::standby::suspend_radios() {
+                        // wlan0 仍 IFF_UP 时进入 mem 会触发 SDIO 风暴，
+                        // 取消本次睡眠并把 Wi-Fi 恢复回可用状态。
+                        system::event::report(monotonic_us() / 1000, system::event::Kind::Power,
+                            "standby_blocked", "wlan_down_failed".to_string());
+                        system::standby::spawn_wifi_up();
+                        standby_since = None;
+                        activity = clock;
+                        dirty = true;
                     } else {
-                        system::standby::suspend_radios();
                         match system::standby::suspend() {
                             Ok(slept) => {
                                 // 内核 mem 睡眠期间 CLOCK_MONOTONIC 不累加，醒来后
