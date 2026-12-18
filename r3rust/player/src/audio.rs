@@ -665,8 +665,19 @@ fn parse_wav(f: &mut dyn ReadSeek) -> Result<WavInfo, String> {
             }
             fmt_ok = true;
         } else if id == b"data" {
-            info.data_off = f.stream_position().map_err(|e| e.to_string())?;
-            info.data_len = size;
+            let pos = f.stream_position().map_err(|e| e.to_string())?;
+            info.data_off = pos;
+            let mut len = size;
+            // 流式/RF64 WAV 常把 data 长度写成 0 或 0xFFFFFFFF；对可定位
+            // 文件按真实剩余字节数裁剪，避免瞬间“播完”或播到 EOF 报读错。
+            if let Ok(end) = f.seek(SeekFrom::End(0)) {
+                let avail = end.saturating_sub(pos);
+                if size == 0 || size == 0xffff_ffff || size > avail {
+                    len = avail;
+                }
+                let _ = f.seek(SeekFrom::Start(pos));
+            }
+            info.data_len = len;
             break;
         } else {
             f.seek(SeekFrom::Current(size as i64 + (size & 1) as i64))
@@ -1247,7 +1258,7 @@ fn run(mut f: Box<dyn ReadSeek + Send>, info: WavInfo, st: Arc<Shared>) {
             break;
         }
         if let Some(request) = st.seeks.take() {
-            let frame = request.sec as u64 * info.rate as u64;
+            let frame = request.frame_at(info.rate);
             if frame <= info.data_len / block
                 && f.seek(SeekFrom::Start(info.data_off + frame * block)).is_ok() {
                 remaining = info.data_len - frame * block;
@@ -1617,7 +1628,7 @@ fn run_flac(path: &str, channels: u32, rate: u32, bits: u32, st: Arc<Shared>,rg:
                 break;
             }
             if let Some(request) = st.seeks.take() {
-                let target = request.sec as u64 * rate as u64;
+                let target = request.frame_at(rate);
                 match FlacSource::open(path, target, total, &index) {
                     Some(ns) => {
                         src = ns;
@@ -1637,7 +1648,7 @@ fn run_flac(path: &str, channels: u32, rate: u32, bits: u32, st: Arc<Shared>,rg:
             break;
         }
         if let Some(request) = st.seeks.take() {
-            let target = request.sec as u64 * rate as u64;
+            let target = request.frame_at(rate);
             match FlacSource::open(path, target, total, &index) {
                 Some(ns) => {
                     src = ns;
@@ -1849,18 +1860,37 @@ struct Mp3Index {
 /// 顺序单遍扫描：旧实现每帧都 seek + 重读 8KB，相当于把文件重复读十几遍，
 /// 大文件建索引要好几秒。
 fn build_mp3_index(path: &str) -> Option<Mp3Index> {build_index_until(path,&||false)}
+/// 跳过文件开头连续的多个 ID3v2 标签，返回首帧搜索起点。
+fn mp3_after_id3(f: &mut File, flen: u64) -> Option<u64> {
+    let mut start = 0u64;
+    for _ in 0..8 {
+        if start >= flen {
+            break;
+        }
+        if f.seek(SeekFrom::Start(start)).is_err() {
+            return None;
+        }
+        let mut tag = [0u8; 10];
+        if f.read_exact(&mut tag).is_err() {
+            break;
+        }
+        let Some(len) = id3v2_tag_len(&tag) else {
+            break;
+        };
+        let next = start.checked_add(len)?;
+        if next > flen {
+            break;
+        }
+        start = next;
+    }
+    Some(start)
+}
 fn build_index_until(path:&str,stale:&dyn Fn()->bool)->Option<Mp3Index>{
     let mut f = File::open(path).ok()?;
     let flen = f.metadata().ok()?.len();
-    let mut start = 0u64;
-    let mut tag = [0u8; 10];
-    if f.read(&mut tag).ok()? == 10 && &tag[0..3] == b"ID3" {
-        let sz = ((tag[6] as u64 & 0x7f) << 21)
-            | ((tag[7] as u64 & 0x7f) << 14)
-            | ((tag[8] as u64 & 0x7f) << 7)
-            | (tag[9] as u64 & 0x7f);
-        start = 10 + sz + if tag[5] & 0x10 != 0 { 10 } else { 0 };
-    }
+    // 索引扫描也必须跳过多标签；否则第二个 ID3 的封面字节里恰好出现
+    // 合法帧头时会被当成首帧，采样率/声道/总时长和所有条目都会偏移。
+    let start = mp3_after_id3(&mut f, flen)?;
     let mut pos = start;
     let mut samples = 0u64;
     let mut entries: Vec<(u64, u64)> = Vec::new();
@@ -1935,20 +1965,8 @@ fn start_mp3(path: &str) -> Option<Arc<Shared>> {
     };
     // 有些文件会连续拼接多个 ID3v2 标签（本批 soak 在“堆伤.mp3”上遇到
     // 两个标签，首帧位于 ~8.2KB）。必须逐个跳过，不能只看文件头一次。
-    let mut start = 0u64;
-    for _ in 0..8 {
-        if f.seek(SeekFrom::Start(start)).is_err() {
-            return None;
-        }
-        let mut tag = [0u8; 10];
-        if f.read_exact(&mut tag).is_err() {
-            break;
-        }
-        let Some(tag_len) = id3v2_tag_len(&tag) else {
-            break;
-        };
-        start = start.saturating_add(tag_len);
-    }
+    let flen = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let start = mp3_after_id3(&mut f, flen)?;
     if f.seek(SeekFrom::Start(start)).is_err() {
         return None;
     }
@@ -2021,6 +2039,7 @@ fn run_mp3(path: &str, st: Arc<Shared>) {
     let rate = idx.first.rate;
     let channels = if idx.first.mono { 1u32 } else { 2 };
     st.rate.store(rate, Ordering::Relaxed);
+    st.channels.store(channels, Ordering::Relaxed);
     st.total_frames.store(
         idx.total.min(u32::MAX as u64) as u32,
         Ordering::Relaxed,
@@ -2106,7 +2125,7 @@ fn run_mp3(path: &str, st: Arc<Shared>) {
                 break 'restart;
             }
             if let Some(request) = st.seeks.take() {
-                let want = request.sec as u64 * rate as u64;
+                let want = request.frame_at(rate).min(idx.total);
                 let s = match idx.entries.binary_search_by(|e| e.0.cmp(&want)) {
                     Ok(i) => i,
                     Err(i) => i.saturating_sub(1),
@@ -2186,10 +2205,27 @@ fn run_mp3(path: &str, st: Arc<Shared>) {
             if frame_at >= target {
                 let ch = ch.clamp(1, 2) as usize;
                 let bytes = n * ch * 2;
-                // minimp3 输出交织的 s16，直接攒批写给 ALSA。
-                out.extend_from_slice(unsafe {
+                let raw = unsafe {
                     std::slice::from_raw_parts(samples.as_ptr() as *const u8, bytes)
-                });
+                };
+                // 极少数 MP3 会逐帧切换 stereo/mono；输出设备按首帧声道
+                // 打开，这里把异常帧转换到目标声道数，避免 PCM 长度对不齐
+                // 导致写失败后静默结束或左右声道错位。
+                if ch == channels as usize {
+                    out.extend_from_slice(raw);
+                } else if channels == 1 {
+                    for pair in raw.chunks_exact(4) {
+                        let l = i16::from_le_bytes([pair[0], pair[1]]) as i32;
+                        let r = i16::from_le_bytes([pair[2], pair[3]]) as i32;
+                        let m = ((l + r) / 2) as i16;
+                        out.extend_from_slice(&m.to_le_bytes());
+                    }
+                } else {
+                    for pair in raw.chunks_exact(2) {
+                        out.extend_from_slice(pair);
+                        out.extend_from_slice(pair);
+                    }
+                }
                 pending += 1;
                 // 攒 4 帧（约 92ms 音频）就写给 ALSA：一次攒太多会让解码
                 // 连续占住单核几十毫秒，UI 那边就是一次卡顿。
@@ -2212,6 +2248,14 @@ fn run_mp3(path: &str, st: Arc<Shared>) {
         // 已在上面 `continue 'restart`；此处绝不能再从同一个 at 重新开始，
         // 否则尾部无法解码的残帧会形成“seek→读→EOF”的忙循环。
         break;
+    }
+    // 尾部不足 4 帧或索引尾部含无法解码的条目时，收尾前把已解码 PCM
+    // 刷给设备，避免最后一两帧（约 26–78ms）被硬切掉。
+    if st.finished.load(Ordering::Relaxed) == 0 && !out.is_empty() {
+        if !write_pcm(pcm, &mut out, channels, &st, &mut eqc) {
+            st.finished.store(1, Ordering::Relaxed);
+        }
+        out.clear();
     }
     unsafe {
         r3mp3_free(dec);

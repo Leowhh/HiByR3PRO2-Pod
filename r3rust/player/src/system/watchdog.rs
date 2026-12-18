@@ -6,6 +6,13 @@
 //! `r3dev/player-supervisor.sh` 完成，它不动 ADB，也不重启系统。
 
 use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+
+/// 正常退出时与工作线程的心跳写入串行化：Guard 先关闸再删文件，
+/// 已排队的 Beat 即使在 Guard 之后被工作线程取出也不能把心跳写回来。
+static BEAT_LOCK: Mutex<()> = Mutex::new(());
+static BEAT_CLOSED: AtomicBool = AtomicBool::new(false);
 
 /// 心跳文件。与 ui.conf、events.log 同在 /usr/data/r3dev 下。
 pub const BEAT: &str = "/usr/data/r3dev/heartbeat";
@@ -60,14 +67,25 @@ pub fn uptime_s(text: &str) -> Option<u64> {
     text.split_whitespace().next()?.split('.').next()?.parse().ok()
 }
 
-/// 先写临时文件再改名：守护脚本永远读不到写了一半的心跳。
-pub fn write(path: &str, beat: &Beat) -> std::io::Result<()> {
+fn write_raw(path: &str, beat: &Beat) -> std::io::Result<()> {
     let tmp = format!("{path}.tmp");
     {
         let mut file = std::fs::File::create(&tmp)?;
         file.write_all(encode(beat).as_bytes())?;
     }
     std::fs::rename(&tmp, path)
+}
+
+/// 先写临时文件再改名：守护脚本永远读不到写了一半的心跳。
+pub fn write(path: &str, beat: &Beat) -> std::io::Result<()> {
+    if path != BEAT {
+        return write_raw(path, beat);
+    }
+    let _guard = BEAT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if BEAT_CLOSED.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    write_raw(path, beat)
 }
 
 pub fn read(path: &str) -> Option<Beat> {
@@ -82,12 +100,20 @@ pub struct Guard {
 
 impl Guard {
     pub fn new(path: &str) -> Self {
+        if path == BEAT {
+            let _guard = BEAT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            BEAT_CLOSED.store(false, Ordering::Release);
+        }
         Self { path: path.to_string() }
     }
 }
 
 impl Drop for Guard {
     fn drop(&mut self) {
+        if self.path == BEAT {
+            let _guard = BEAT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            BEAT_CLOSED.store(true, Ordering::Release);
+        }
         let _ = std::fs::remove_file(&self.path);
         let _ = std::fs::remove_file(format!("{}.tmp", self.path));
     }

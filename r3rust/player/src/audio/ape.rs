@@ -22,6 +22,7 @@ pub(super) fn open(path: &str) -> Option<Decoder> {
         || !(8000..=384000).contains(&info.sample_rate)
         || info.total_samples == 0
         || info.total_samples > u32::MAX as u64
+        || !matches!(info.bits_per_sample, 16 | 24)
     {
         return None;
     }
@@ -142,7 +143,7 @@ fn run(mut d: Decoder, st: &Shared) -> Result<(), String> {
             break Ok(());
         }
         if let Some(req) = st.seeks.take() {
-            let target = (req.sec as u64 * rate as u64).min(total);
+            let target = req.frame_at(rate).min(total);
             cursor.jump(target, stride);
             pcm_flush(pcm);
             eqc.reset();

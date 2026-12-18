@@ -436,8 +436,16 @@ impl Worker {
             return;
         }
         if let Some(e) = &self.state.output {
-            let info = run(CLI, &["info", &e.path], 3);
-            if let Some(text) = info.filter(|text| parse_endpoint(&e.path, text).is_some()) {
+            let probe = |attempt: bool| -> Option<String> {
+                if attempt {
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+                run(CLI, &["info", &e.path], 3)
+                    .filter(|text| parse_endpoint(&e.path, text).is_some())
+            };
+            // bluealsa-cli 在单核高负载/大文件建索引时可能一次查询超过 3s 或
+            // 偶发非零退出；一次失败不能判定耳机真的断开，短暂重试一次。
+            if let Some(text) = probe(false).or_else(|| probe(true)) {
                 let level = native_level(&text);
                 if self.state.level != level {
                     self.state.level = level;

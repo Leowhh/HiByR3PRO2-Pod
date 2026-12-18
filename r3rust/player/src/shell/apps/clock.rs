@@ -159,9 +159,8 @@ impl ClockApp {
         // r145 P4：确认的时间直接落到系统时钟并回写 RTC。以前只改播放器
         // 自己的偏移，断电重启就回到旧时间；现在重启后仍应保持。
         h.push_action(Action::SetClock(target));
-        h.prefs.set("clockOffset", 0);
-        h.refresh_clock();
-        h.save_prefs();
+        // clockOffset 只在系统时钟确实写入成功后由主循环清零；
+        // 写失败时保留旧偏移，不能让界面与持久化状态提前失配。
         self.open(h, Page::Date);
     }
     fn mode(&self, h: &mut Shell) {

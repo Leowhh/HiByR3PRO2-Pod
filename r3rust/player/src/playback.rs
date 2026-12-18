@@ -207,7 +207,7 @@ fn worker(rx: mpsc::Receiver<Command>, state: Arc<SharedState>) {
                 }
                 Command::Seek(request) => {
                     if let Some(a) = &cur {
-                        let target = request.sec.saturating_mul(a.rate.load(Ordering::Relaxed).max(1));
+                        let target = request.frame_at(a.rate.load(Ordering::Relaxed).max(1)).min(u32::MAX as u64) as u32;
                         a.request_seek(request.clone());
                         state.pos.store(target, Ordering::Relaxed);
                         hold_pos = Some((target, Instant::now(), request));

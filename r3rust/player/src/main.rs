@@ -1023,7 +1023,11 @@ fn save_cached(root: &str, tracks: &[Track]) {
             s.push_str(&t.start_ms.to_string());
             s.push('\t');
             s.push_str(&t.end_ms.to_string());
-            s.push_str(&format!("\t{}\t{}\t{}\t{}\t{}",t.album,t.album_artist,t.number,t.disc,t.seconds));
+            // CUE 引号内的制表符/换行会破坏 TSV 列对齐，和标题、艺术家一样
+            // 在写入缓存前替换成空格，否则重启后编号/时长/专辑字段错位。
+            let album = t.album.replace(['\t', '\r', '\n'], " ");
+            let album_artist = t.album_artist.replace(['\t', '\r', '\n'], " ");
+            s.push_str(&format!("\t{}\t{}\t{}\t{}\t{}", album, album_artist, t.number, t.disc, t.seconds));
             s.push('\n');
         } else {
             s.push_str(&t.path);
@@ -1643,7 +1647,7 @@ impl Poller {
                 let capacity=read_i64("/sys/class/power_supply/battery/capacity")
                     .map(|v| v.clamp(0, 100) as i32).unwrap_or(-1);
                 let temp_c=read_i64("/sys/class/power_supply/mp2731-charger/temp")
-                    .filter(|v|(-50..=100).contains(v)).map(|v|v as i32*10).unwrap_or(i32::MIN);
+                    .filter(|v|(-50..=150).contains(v)).map(|v|v as i32*10).unwrap_or(i32::MIN);
                 let pd = system::pd::read();
                 let now_pct = charge_pct.load(std::sync::atomic::Ordering::Relaxed);
                 if now_pct != pct {
@@ -1662,11 +1666,16 @@ impl Poller {
                 }
                 let mut want = system::charge::decide(
                     system::charge::Sample { plugged, capacity, temp_c }, &mut limiter, applied);
-                // 解除限流时 LIMIT 恢复失败但 ENABLE 已写回 1，set() 返回 Err 后
-                // 上面的读回会把 applied 校正成 false；若不在这里补一轮清理，
-                // LIMIT 会永久停在旧版遗留的 0（充电被压在 320mA/输入 100mA）。
-                if want.is_none() && applied == Some(false) && system::charge::read() == Some(0) {
-                    want = Some(false);
+                // 限流档与真实 ENABLE 已一致时 decide 返回 None；但如果
+                // charge_control_limit 因旧版遗留或恢复失败留在错误值（尤其 0
+                // 会把输入压到 100mA），必须按当前目标补一轮恢复，直到读回
+                // 等于基线值。停充状态下同样要修，避免插线时系统被低输入拖垮。
+                if want.is_none() {
+                    if let Some(limit) = applied {
+                        if matches!(system::charge::read(), Some(v) if v != release_ua) {
+                            want = Some(limit);
+                        }
+                    }
                 }
                 if let Some(limit) = want {
                     let at = monotonic_us() / 1000;
@@ -1933,7 +1942,12 @@ fn spawn_sys_worker(net: Arc<Mutex<NetState>>,state:Arc<media::SharedState>) -> 
                                 "clock_ntp",
                                 format!("{} · RTC 已回写", system::clock::stamp(epoch)));
                         }
-                        Err(e) => {
+                        Err(system::clock::NtpError::RtcFailed { epoch, msg }) => {
+                            system::event::report(at, system::event::Kind::Clock,
+                                "clock_ntp_rtc_fail",
+                                format!("{} · {msg}", system::clock::stamp(epoch)));
+                        }
+                        Err(system::clock::NtpError::Failed(e)) => {
                             system::event::report(at, system::event::Kind::Clock,
                                 "clock_ntp_fail", e);
                         }
@@ -2666,14 +2680,16 @@ fn main() {
     }
     // 缓存曲库就是上次扫描的结果：先恢复上次播放状态，不等卡片挂载和走查。
     // 如果之后扫描发现曲库变了，publish_scan 会按路径重映射当前曲与队列。
-    if let Some(txt) = saved_state.take() {
-        let t_restore = Instant::now();
-        shell.apply_saved(&txt);
-        audio::set_volume(shell.wired_volume());
-        eprintln!(
-            "library: restored saved state from cache in {}us",
-            t_restore.elapsed().as_micros()
-        );
+    if !shell.tracks.is_empty() {
+        if let Some(txt) = saved_state.take() {
+            let t_restore = Instant::now();
+            shell.apply_saved(&txt);
+            audio::set_volume(shell.wired_volume());
+            eprintln!(
+                "library: restored saved state from cache in {}us",
+                t_restore.elapsed().as_micros()
+            );
+        }
     }
     shell.scanning = true;
     let (scan_tx, scan_rx) = std::sync::mpsc::channel();
@@ -3654,8 +3670,14 @@ fn main() {
                     idle_ms: clock.saturating_sub(activity),
                 };
                 let verdict = system::standby::gate(&info);
+                // 省电关机与睡眠定时都基于不退的单调时钟，mem 睡眠期间
+                // CLOCK_MONOTONIC 停走且没有 RTC 唤醒源；有定时挂起时
+                // 必须留在应用级休眠，否则到期提示/关机永远不会触发。
+                let timer_pending = off > 0 || shell.prefs.sleeping();
                 if !on {
                     // 设置里关掉后不再进待机，也不留被挡记录。
+                    standby_block = None;
+                } else if timer_pending {
                     standby_block = None;
                 } else if verdict.ready() {
                     standby_since = Some(clock);
@@ -3861,8 +3883,14 @@ fn main() {
                     match system::clock::set_epoch(epoch) {
                         Ok(()) => {
                             correction=0;
+                            if shell.prefs.get("clockOffset") != 0 {
+                                shell.prefs.set("clockOffset", 0);
+                                shell.save_prefs();
+                            }
                             system::event::resync(monotonic_us()/1000, realtime_us()/1000);
                             poller.t_clock=Instant::now();
+                            shell.refresh_clock();
+                            dirty=true;
                             let _=sys_tx.send(SysJob::Clock);
                         }
                         Err(e) => {
@@ -4059,34 +4087,40 @@ fn main() {
         if let Some(sink) = system::event::sink() {
             let fresh = sink.fresh();
             if fresh != shown_events {
+                let events = sink.events_since(shown_events);
                 shown_events = fresh;
-                if let Some(ev) = sink.latest(None) {
-                    if matches!(ev.code, "clock_set" | "clock_ntp" | "clock_ntp_fail") {
-                        // 校时/NTP 可能改了系统时钟：清掉旧偏移并立即刷新界面时钟。
-                        if shell.prefs.get("clockOffset") != 0 {
-                            shell.prefs.set("clockOffset", 0);
-                            shell.save_prefs();
-                        }
-                        poller.t_clock = Instant::now();
-                        shell.refresh_clock();
-                        dirty = true;
+                // 校时/NTP 成功才说明系统时间变了：清掉旧偏移并刷新界面时钟。
+                // ntpdate 失败（clock_ntp_fail）时间没变，不能清掉用户的手动偏移。
+                if events.iter().any(|ev| matches!(
+                    ev.code,
+                    "clock_set" | "clock_ntp" | "clock_ntp_rtc_fail"
+                )) {
+                    if shell.prefs.get("clockOffset") != 0 {
+                        shell.prefs.set("clockOffset", 0);
+                        shell.save_prefs();
                     }
-                    // 正常挂载、周期诊断与待机进出不打扰用户；故障/限充/校时给提示。
-                    let quiet = matches!(
-                        ev.code,
-                        "card_ok"
-                            | "card_absent"
-                            | "wake_ready"
-                            | "pd_change"
-                            | "clock_boot"
-                            | "standby_enter"
-                            | "standby_exit"
-                            | "standby_blocked"
-                    );
-                    if !quiet {
-                        shell.show_toast(ev.detail);
-                        dirty = true;
-                    }
+                    correction = 0;
+                    poller.t_clock = Instant::now();
+                    shell.refresh_clock();
+                    dirty = true;
+                }
+                // 一次轮询可能跨过多条新记录。以前只取 latest，启动阶段
+                // 故障后面紧跟安静事件就会被吞掉；现在只跳过安静项，仍把
+                // 最新的一条非安静事件提示给用户。
+                let quiet = |code: &str| matches!(
+                    code,
+                    "card_ok"
+                        | "card_absent"
+                        | "wake_ready"
+                        | "pd_change"
+                        | "clock_boot"
+                        | "standby_enter"
+                        | "standby_exit"
+                        | "standby_blocked"
+                );
+                if let Some(ev) = events.iter().find(|ev| !quiet(ev.code)) {
+                    shell.show_toast(ev.detail.clone());
+                    dirty = true;
                 }
             }
         }

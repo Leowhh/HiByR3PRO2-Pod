@@ -38,6 +38,33 @@ fn syncsafe(b: &[u8]) -> usize {
         | (b[3] as usize & 0x7f)
 }
 
+fn flac_picture_data(b: &[u8]) -> Option<(usize, &[u8])> {
+    if b.len() < 8 {
+        return None;
+    }
+    let ptype = be32(b, 0);
+    let mime_len = be32(b, 4);
+    // 所有长度都来自文件字节；32 位设备上 unchecked 加法会回绕，曾导致
+    // 越过边界 panic 或把音频字节当封面。逐步 checked 并返回 None。
+    let p = 8usize.checked_add(mime_len)?;
+    let p = p.checked_add(4)?;
+    if p > b.len() {
+        return None;
+    }
+    let desc_len = be32(b, p - 4);
+    let p0 = p.checked_add(desc_len)?;
+    let data_start = p0.checked_add(20)?;
+    if data_start > b.len() {
+        return None;
+    }
+    let data_len = be32(b, p0 + 16);
+    let data_end = data_start.checked_add(data_len)?;
+    if data_end > b.len() {
+        return None;
+    }
+    Some((ptype, &b[data_start..data_end]))
+}
+
 /// Pull the first front-cover picture from a FLAC file's metadata blocks.
 fn flac_picture(path: &str) -> Option<Vec<u8>> {
     let mut f = File::open(path).ok()?;
@@ -56,28 +83,13 @@ fn flac_picture(path: &str) -> Option<Vec<u8>> {
         if ty == 6 && len > 32 && len <= MAX_PIC_BYTES {
             let mut b = vec![0u8; len];
             f.read_exact(&mut b).ok()?;
-            let ptype = be32(&b, 0);
-            let mime_len = be32(&b, 4);
-            let mut p = 8 + mime_len;
-            if p + 4 > b.len() {
-                continue;
-            }
-            let desc_len = be32(&b, p);
-            p += 4 + desc_len;
-            if p + 20 > b.len() {
-                continue;
-            }
-            let data_len = be32(&b, p + 16);
-            p += 20;
-            if p + data_len > b.len() {
-                continue;
-            }
-            let data = b[p..p + data_len].to_vec();
-            if ptype == 3 {
-                return Some(data); // front cover wins
-            }
-            if first.is_none() {
-                first = Some(data);
+            if let Some((ptype, data)) = flac_picture_data(&b) {
+                if ptype == 3 {
+                    return Some(data.to_vec()); // front cover wins
+                }
+                if first.is_none() {
+                    first = Some(data.to_vec());
+                }
             }
         } else {
             f.seek(SeekFrom::Current(len as i64)).ok()?;
@@ -115,7 +127,11 @@ fn id3_picture(path: &str) -> Option<Vec<u8>> {
         } else {
             be32(&b, p + 4)
         };
-        let frame_end = (p + 10 + size).min(b.len());
+        // 畸形帧长不能回绕，也不能让 p 不前进造成死循环。
+        let Some(frame_end_raw) = p.checked_add(10).and_then(|n| n.checked_add(size)) else {
+            break;
+        };
+        let frame_end = frame_end_raw.min(b.len());
         if id == b"APIC" {
             let body = &b[p + 10..frame_end];
             if body.len() > 4 {
@@ -152,7 +168,10 @@ fn id3_picture(path: &str) -> Option<Vec<u8>> {
                 }
             }
         }
-        p += 10 + size;
+        if frame_end_raw > b.len() {
+            break;
+        }
+        p = frame_end_raw;
     }
     front
 }
@@ -209,9 +228,28 @@ fn decode_jpeg_ex(data: &[u8], target: usize, dc_thumbnail: bool) -> Option<(Img
     // DCT 降采样：它在 1/8、1/4、1/2、1 里选第一个不小于请求尺寸的档位，
     // 所以请求值就填 target 本身——若多留一倍余量，1280 的图会因 1/2 档
     // 只有 640 < 672 而跳回全尺寸，多出近 10MB 分量平面和输出缓冲。
-    if w.max(h) > 2 * target {
-        let s = target.max(16) as u16;
-        let _ = d.scale(s, s);
+    let (ow, oh) = if w.max(h) > 2 * target {
+        let s = target.clamp(16, u16::MAX as usize) as u16;
+        match d.scale(s, s) {
+            Ok((sw, sh)) => (sw as usize, sh as usize),
+            Err(_) => (w, h),
+        }
+    } else {
+        (w, h)
+    };
+    // 在真正分配解码缓冲之前按输出尺寸拦截超大图；只在 decode 之后
+    // 检查 pixels.len() 时，几十 MB 已经分配出去，可能先触发 OOM。
+    let bytes_per_pixel = match i.pixel_format {
+        jpeg_decoder::PixelFormat::L8 | jpeg_decoder::PixelFormat::L16 => 1,
+        jpeg_decoder::PixelFormat::CMYK32 => 4,
+        _ => 3,
+    };
+    if ow
+        .checked_mul(oh)
+        .and_then(|n| n.checked_mul(bytes_per_pixel))
+        .is_none_or(|n| n > MAX_DECODE_BYTES)
+    {
+        return None;
     }
     // 未显式 scale 时 dct_scale=8；必须再次确认是 1/8 档。
     // 尚未解析 SOS，此时关闭请求即可继续普通完整解码，无需重建解码器。
@@ -430,6 +468,24 @@ mod tests {
     // QA harness 通过 `#[path]` 直接包含本文件；正式 `r3player` 是单一
     // bin target，避免同名 lib/bin 的原生库链接元数据互相影响。
     use super::*;
+
+    #[test]
+    fn malformed_picture_lengths_do_not_wrap_or_loop() {
+        let mut b = vec![0u8; 32];
+        b[0..4].copy_from_slice(&3u32.to_be_bytes());
+        // mime_len = 0xFFFFFFF8：在 32 位 usize 上 8 + mime_len 会回绕成 0。
+        b[4..8].copy_from_slice(&0xffff_fff8u32.to_be_bytes());
+        assert!(flac_picture_data(&b).is_none());
+        let mut id3 = b"ID3\x03\x00\x00\x00\x00\x00\x08".to_vec();
+        id3.extend_from_slice(b"TIT2");
+        id3.extend_from_slice(&0xffff_fff6u32.to_be_bytes());
+        id3.extend_from_slice(&[0, 0]);
+        let path = std::env::temp_dir().join(format!("r3-cover-id3-{}.bin", std::process::id()));
+        std::fs::write(&path, &id3).unwrap();
+        let name = path.to_string_lossy().into_owned();
+        assert!(id3_picture(&name).is_none());
+        let _ = std::fs::remove_file(&path);
+    }
     use std::path::PathBuf;
 
     fn assert_same_image(actual: Img, expected: Img, sample: &str, target: usize) {

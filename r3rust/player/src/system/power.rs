@@ -114,7 +114,9 @@ impl Limiter {
         }
         let hot = temp_c != i32::MIN && temp_c >= TEMP_CUT;
         let reached = capacity >= 0 && capacity >= self.pct as i32;
-        let released = capacity >= 0 && capacity <= self.pct.saturating_sub(HYSTERESIS) as i32;
+        // 读数缺失按允许充电处理：已经限流时也不能因为电量节点暂时不可读
+        // 就把充电永久关在停充状态。高温分支仍优先保持限流。
+        let released = capacity < 0 || capacity <= self.pct.saturating_sub(HYSTERESIS) as i32;
         if reached || hot {
             self.armed = true;
         } else if released {
@@ -259,6 +261,18 @@ mod tests {
         // 未知温度不触发限流。
         let mut lim = Limiter::new(90);
         assert!(!lim.tick(50, i32::MIN));
+    }
+
+    #[test]
+    fn missing_capacity_releases_an_armed_limiter_but_hot_still_limits() {
+        let mut lim = Limiter::new(80);
+        assert!(lim.tick(90, i32::MIN));
+        // 已触发限充后电量读数丢失：按可以充电处理，不能永久断充。
+        assert!(!lim.tick(-1, i32::MIN));
+        // 温度仍高时缺失电量不能解除保护。
+        lim.release();
+        assert!(lim.tick(-1, TEMP_CUT));
+        assert!(lim.tick(50, TEMP_CUT));
     }
 
     #[test]

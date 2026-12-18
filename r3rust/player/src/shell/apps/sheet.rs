@@ -130,7 +130,10 @@ impl Shell {
         let held = now.saturating_sub(self.t_down) >= 460;
         match i {
             5 => self.jump(Route::Settings, if held { 20 } else { 0 }, now),
-            6 => self.prefs.wheel = !self.prefs.wheel,
+            6 => {
+                self.prefs.wheel = !self.prefs.wheel;
+                self.save_prefs();
+            }
             7 => {
                 self.sheet_p = 0;
                 self.sheet_anim = None;
@@ -150,7 +153,8 @@ impl Shell {
                     self.quick_fire(7, x, y, now)
                 } else if dy.abs() > dx.abs() {
                     if dy < 0 {
-                        self.prefs.wheel = false
+                        self.prefs.wheel = false;
+                        self.save_prefs();
                     } else {
                         self.toggle_play()
                     }

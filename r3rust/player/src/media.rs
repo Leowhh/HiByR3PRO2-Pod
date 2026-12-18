@@ -136,6 +136,8 @@ impl MediaSource for FileSource {
 /// 解除后一次的进度保护。只有播放服务把位置写进 SharedState 后 UI 才能采信。
 pub struct SeekRequest {
     pub sec: u32,
+    /// 毫秒目标：CUE 分轨起点常带小数秒，按整秒截断会把上一轨尾音放出来。
+    pub ms: u32,
     frame: AtomicU32,
     result: AtomicU8,
     published: AtomicBool,
@@ -143,10 +145,22 @@ pub struct SeekRequest {
 
 impl SeekRequest {
     pub fn new(sec: u32) -> Arc<Self> {
+        Self::new_ms(sec.saturating_mul(1000))
+    }
+
+    pub fn new_ms(ms: u32) -> Arc<Self> {
         Arc::new(Self {
-            sec, frame: AtomicU32::new(0), result: AtomicU8::new(0),
+            sec: ms / 1000,
+            ms,
+            frame: AtomicU32::new(0),
+            result: AtomicU8::new(0),
             published: AtomicBool::new(false),
         })
+    }
+
+    /// 目标位置对应的解码帧号（各格式统一按采样率换算）。
+    pub fn frame_at(&self, rate: u32) -> u64 {
+        self.ms as u64 * rate as u64 / 1000
     }
 
     pub fn acknowledge(&self, frame: u32, success: bool) {

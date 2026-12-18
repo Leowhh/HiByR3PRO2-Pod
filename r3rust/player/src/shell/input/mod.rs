@@ -238,7 +238,8 @@ impl Session {
         }
     }
 
-    /// 所有按键的位置。`dy` 用于面板滑入动画；命中测试传 0，按最终位置算。
+    /// 所有按键的位置。`dy` 用于绘制滑入动画；命中测试先把触摸换算成
+    /// 面板逻辑坐标再传 0，与当前画面上的按键位置保持一致。
     fn key_rects(&self, dy: i32) -> Vec<(Rect, Key)> {
         let mut out = Vec::with_capacity(40);
         if self.mode==M_NINE{
@@ -522,24 +523,26 @@ impl InputService {
 
     /// 手指按下：记下按在哪个键上，抬起时同一个键才算数。
     pub fn down(&mut self, x: i32, y: i32, now: u64) {
+        let dy = panel_dy(self.p);
+        let py = y - dy;
         let Some(s) = self.s.as_mut() else { return };
-        self.outside_down = y < PANEL_Y;
+        self.outside_down = py < PANEL_Y;
         self.cand_slide=None;
         self.cand_moved=false;
         self.cand_offset=0;
-        self.cand_anchor = if !s.cands.is_empty() && CAND_ROW.contains(x, y) {
-            Some((x, y))
+        self.cand_anchor = if !s.cands.is_empty() && CAND_ROW.contains(x, py) {
+            Some((x, py))
         } else {
             None
         };
-        s.press = if s.cancel_rect().contains(x, y) {
+        s.press = if s.cancel_rect().contains(x, py) {
             // 取消在标题行，不属于底部 key_rects；漏掉这里会导致按钮可见
             // 却永远无法点击（点面板外暗区仍然可以取消）。
             Some((Key::Cancel, s.cancel_rect()))
         } else {
             s.key_rects(0)
                 .into_iter()
-                .find(|(r, _)| r.contains(x, y))
+                .find(|(r, _)| r.contains(x, py))
                 .map(|(r, k)| (k, r))
         };
         self.key_start = (self.key_feedback && s.press.is_some_and(|(key,_)| key != Key::Cancel))
@@ -548,30 +551,33 @@ impl InputService {
     }
 
     pub(crate) fn mv(&mut self, x: i32, y: i32) {
+        // 滑入动画期间绘制带 dy 偏移，命中测试统一换算到面板逻辑坐标。
+        let py = y - panel_dy(self.p);
         // A drag off a key cancels it for the whole contact. Re-entering the
         // key must not type, commit a candidate, or dismiss the keyboard.
         if let Some(s) = self.s.as_mut() {
-            if s.press.is_some_and(|(_, r)| !r.contains(x,y)) {
+            if s.press.is_some_and(|(_, r)| !r.contains(x, py)) {
                 s.press = None;
                 self.key_start = None;
             }
         }
         if let (Some((ax,ay)),Some(s))=(self.cand_anchor,self.s.as_ref()) {
             let dx=x-ax;
-            if self.cand_moved || dx.abs()>(y-ay).abs().max(6) {
+            if self.cand_moved || dx.abs()>(py-ay).abs().max(6) {
                 self.cand_moved=true;
                 self.cand_offset=if dx<0 && s.cand_page+1<s.pages() || dx>0 && s.cand_page>0 {
                     dx.clamp(-CAND_ROW.w+2*CAND_NAV,CAND_ROW.w-2*CAND_NAV)
                 } else {0};
             }
         }
-        self.outside_down &= y < PANEL_Y;
+        self.outside_down &= py < PANEL_Y;
     }
 
     /// 手指抬起。返回 `Some` 表示这次输入结束了。
     #[cfg(test)]
     pub fn up(&mut self,x:i32,y:i32)->Option<Outcome>{self.release(x,y,0)}
     pub fn release(&mut self, x:i32, y:i32, now:u64)->Option<Outcome> {
+        let py = y - panel_dy(self.p);
         let dragged=std::mem::take(&mut self.cand_moved);
         let offset=self.cand_offset;
         self.cand_offset=0;
@@ -597,7 +603,7 @@ impl InputService {
         }
         if let Some((ax, ay)) = anchor {
             let s = self.s.as_mut()?;
-            if !s.cands.is_empty() && CAND_ROW.contains(x, y) {
+            if !s.cands.is_empty() && CAND_ROW.contains(x, py) {
                 let pages = s.pages();
                 if x < CAND_ROW.x + CAND_NAV {
                     if s.nav_rect(false).contains(ax, ay) && s.cand_page > 0 {
@@ -623,10 +629,10 @@ impl InputService {
             }
         }
         match pressed {
-            Some((k, r)) if r.contains(x, y) => self.fire(k),
+            Some((k, r)) if r.contains(x, py) => self.fire(k),
             Some(_) => None,
             // 点在面板上方（压暗的 APP 内容）视为取消。
-            None if outside && y < PANEL_Y => Some(Outcome::Cancel),
+            None if outside && py < PANEL_Y => Some(Outcome::Cancel),
             None => None,
         }
     }
@@ -903,6 +909,11 @@ impl InputService {
     }
 }
 
+/// 面板滑入时绘制顶部的垂直偏移；命中测试用同一偏移换算逻辑坐标。
+fn panel_dy(p: i32) -> i32 {
+    (1024 - p.clamp(0, 1024)) * (H - PANEL_Y) / 1024
+}
+
 /// Only the four antialiased corners can expose dimmed background under the
 /// opaque sheet. Keep those rows, including the rounded lower corners.
 fn draw_panel(c: &mut Canvas, top: i32, alpha: u32, color: u16, skip: bool) {
@@ -1049,6 +1060,7 @@ fn candidate_drag_reversal_never_commits_text() {
 fn library_keypad_keeps_one_and_submits_digits(){
     let mut input=InputService::new();
     input.open(Route::Library,InputRequest::new("搜索音乐库","").accept("搜索"),1);
+    input.tick(201);
     for (x,y) in [(50,440),(280,440),(280,584),(50,584)]{
         input.down(x,y,400);assert!(input.up(x,y).is_none());
     }

@@ -547,7 +547,14 @@ impl Shell {
                     }
                     self.push_action(Action::HomeLayout(grid));
                 }
+                let restored_bright = p
+                    .data
+                    .get("brightness")
+                    .copied()
+                    .filter(|v| (5..=100).contains(v))
+                    .unwrap_or(self.brightness.clamp(5, 100));
                 self.prefs = p;
+                self.prefs.set("brightness", restored_bright);
                 self.collection = c;
                 self.restore_favorites(&s);
                 self.save_prefs();
@@ -555,6 +562,7 @@ impl Shell {
                 self.save_offsets();
                 self.push_action(Action::Favorites(s));
                 self.set_vol(self.vol.min(self.cap()));
+                self.set_bright(restored_bright);
                 self.with_app(Route::Library, |a, h| a.shortcut(h, 17, 0));
                 self.push_action(Action::Theme(self.th.dark));
                 self.show_toast("已恢复本机备份".into());

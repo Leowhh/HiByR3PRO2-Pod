@@ -371,9 +371,13 @@ impl Layer {
             if id == 10 {
                 self.progress = Some((i, a.rect(i)));
             }
+            let hits = f.pending_hits();
             a.item_layer(h, &mut cv, f, i, a.rect(i), Some(&mut self.hands));
             if matches!(id, 10 | 13) {
-                self.media[(i % 6) / 2] = Some(value_key(h, id));
+                // 如果这次绘制用到了异步占位字形，不能把媒体 stamp 记为已刷新；
+                // 否则后续增量重绘会跳过这张卡片，缺字状态直到切歌才恢复。
+                let complete = f.pending_hits() == hits;
+                self.media[(i % 6) / 2] = complete.then(|| value_key(h, id));
             }
             if matches!(id, 12 | 14 | 17..=20) {
                 let pen = if id == 12 {
@@ -510,7 +514,7 @@ impl Layer {
 }
 impl Deck {
     pub(super) fn ready(&self) -> bool {
-        self.key.is_some()
+        self.key.is_some() && !self.retry_text && !self.retry_fields
     }
     pub(super) fn bytes(&self) -> usize {
         self.paper.capacity() * 2

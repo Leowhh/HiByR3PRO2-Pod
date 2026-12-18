@@ -29,9 +29,20 @@ impl Shell {
         let t_snap = std::time::Instant::now();
         let mut buf = self.take_home_buffer(false);
         let now = self.now;
+        let hits = font.pending_hits();
         {
             let mut cv = Canvas::new(&mut buf, W as usize, W, H);
             self.with_app(Route::Home, |app, host| app.draw(host, &mut cv, font, now));
+        }
+        // 字形还没补齐的桌面不能固化进转场快照；保留 None 让空闲预热
+        // 在字形到达后重画，否则快照上的占位缺字会一直保留到切页。
+        if font.pending_hits() != hits {
+            self.home_spares[0] = Some(buf);
+            if let Some(old_dim) = self.home_dim_snap.take() {
+                self.home_spares[1] = Some(old_dim);
+            }
+            self.home_snap = None;
+            return;
         }
         let mut dim = self.take_home_buffer(true);
         dim.copy_from_slice(&buf);
@@ -128,7 +139,13 @@ impl Shell {
         }
         let t_snap = std::time::Instant::now();
         let mut buf = vec![0u16; (W * H) as usize];
+        let hits = font.pending_hits();
         self.draw_snapshot_into(route, font, &mut buf);
+        // 含占位缺字的快照若压入缓存就再也不会重建；跳过本次缓存，
+        // 首次真正进入时在字形补齐后按需重绘。
+        if font.pending_hits() != hits {
+            return;
+        }
         self.snap_cache.push((route, buf));
         if std::env::var_os("R3_PROF").is_some() {
             eprintln!("snap {:?} cached in {}us", route, t_snap.elapsed().as_micros());

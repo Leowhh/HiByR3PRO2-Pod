@@ -202,6 +202,18 @@ impl Sink {
         self.log.lock().unwrap_or_else(|e| e.into_inner()).latest(kind).cloned()
     }
 
+    /// 返回 `seen` 之后新增的记录，从新到旧。UI 不能只看 `latest`：
+    /// 两次轮询之间先产生故障、后产生安静事件时，故障提示会被吞掉。
+    pub fn events_since(&self, seen: u32) -> Vec<Event> {
+        let fresh = self.fresh();
+        let delta = fresh.wrapping_sub(seen) as usize;
+        if delta == 0 {
+            return Vec::new();
+        }
+        let log = self.log.lock().unwrap_or_else(|e| e.into_inner());
+        log.recent(None).take(delta).cloned().collect()
+    }
+
     pub fn len(&self) -> usize {
         self.log.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
@@ -291,6 +303,18 @@ mod tests {
         log.push(1_300, Kind::Mount, "mount_fail", "/dev/mmcblk0p1 vfat");
         let two = log.latest(None).unwrap();
         assert_eq!(Log::line(two), "1300 mount mount_fail x2 /dev/mmcblk0p1 vfat");
+    }
+
+    #[test]
+    fn events_since_keeps_fault_before_a_later_quiet_event() {
+        let sink = Sink::memory();
+        sink.report(1_000, Kind::Mount, "card_ro_kernel", "只读");
+        sink.report(2_000, Kind::Clock, "clock_boot", "");
+        let events = sink.events_since(0);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].code, "clock_boot");
+        assert_eq!(events[1].code, "card_ro_kernel");
+        assert!(sink.events_since(2).is_empty());
     }
 
     #[test]

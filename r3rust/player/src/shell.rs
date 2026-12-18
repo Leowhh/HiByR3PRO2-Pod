@@ -1458,7 +1458,16 @@ impl Shell {
         };
         if let Some(i)=updated {
             if let Some(meta)=self.playback.media.as_mut(){
-                Arc::make_mut(meta).id=MediaId::Track(i);
+                let m=Arc::make_mut(meta);
+                m.id=MediaId::Track(i);
+                // 同路径文件重扫后标签/CUE 起止或扩展名可能已变化，
+                // 不能只改 id，否则正在播放页与断点快照一直显示旧元数据。
+                if let Some(tr)=tracks.get(i){
+                    m.title=tr.title.clone();
+                    m.artist=tr.artist.clone();
+                    m.ext=tr.ext.clone();
+                    m.art_key=tr.path.clone();
+                }
             }
         }else if current.is_some(){
             self.pending_seek=None;
@@ -2120,11 +2129,15 @@ impl Shell {
             self.playback.ended = false;
         }
         // 恢复断点：曲目刚加载时 total 还是 0，等元数据到位再 seek。
+        // MP3 要单遍建索引，大文件/慢卡可能超过 3 秒；只有加载明确失败、
+        // 已结束或超长兜底才放弃，不能把合法的 CUE 起点/断点 seek 丢掉。
         if let Some((sec, t0)) = self.pending_seek {
             if state.total.load(Ordering::Relaxed) > 0 {
                 self.pending_seek = None;
                 self.seek_sec(sec);
-            } else if t0.elapsed().as_millis() > 3_000 {
+            } else if state.is_ended() || !state.error().is_empty()
+                || t0.elapsed().as_millis() > 30_000
+            {
                 self.pending_seek = None;
             }
         }
@@ -2372,19 +2385,25 @@ impl Shell {
                 self.resume_sec = sec.saturating_add(self.cue_offset_sec());
                 return;
             }
-            let request = SeekRequest::new(sec.saturating_add(self.cue_offset_sec()));
+            let request = SeekRequest::new_ms(
+                sec.saturating_mul(1000).saturating_add(self.cue_offset_ms())
+            );
             self.seek_hold = Some((self.playback.pos, std::time::Instant::now(), request.clone()));
             self.submit(Command::Seek(request));
         }
     }
 
-    /// 当前曲目的 CUE 起点（秒）；普通整轨为 0。
-    fn cue_offset_sec(&self) -> u32 {
+    /// 当前曲目的 CUE 起点（毫秒）；普通整轨为 0。
+    fn cue_offset_ms(&self) -> u32 {
         self.playback
             .track_index()
             .and_then(|i| self.tracks.get(i))
-            .map(|t| t.start_ms / 1000)
+            .map(|t| t.start_ms)
             .unwrap_or(0)
+    }
+    /// 当前曲目的 CUE 起点（秒）；普通整轨为 0。用于按秒持久化的断点。
+    fn cue_offset_sec(&self) -> u32 {
+        self.cue_offset_ms() / 1000
     }
 
     /// 本地曲库的上一首/下一首（流媒体 APP 自己管理播放列表）。
@@ -2554,6 +2573,12 @@ impl Shell {
         self.prefs.ab=None;self.prefs.audition=None;
         self.submit(Command::Stop);
         self.playback = Snapshot::default();
+        // 曲目被删除/拔卡后，旧的恢复态与断点秒数已失效；否则下次点
+        // 播放会把已删除曲目的 resume_sec 套到当前选中的曲目上。
+        self.restored = false;
+        self.resume_sec = 0;
+        self.pending_seek = None;
+        self.seek_hold = None;
     }
 
     pub(crate) fn set_vol(&mut self, v: i32) {
@@ -2596,7 +2621,9 @@ impl Shell {
             Drag::Detail{..} => self.detail=None,
             Drag::Unlock { .. } => self.lock = 1024,
             Drag::SheetOpen { .. } => self.sheet_p = 0,
-            Drag::SheetClose { .. } => { self.sheet_p=1024; self.sheet_bottom=false; },
+            // 取消关闭手势只是恢复打开状态，必须保留面板原本的顶部/底部锚点；
+            // 否则之后的下滑/上滑方向和惯性符号会反过来。
+            Drag::SheetClose { .. } => self.sheet_p=1024,
             Drag::Modal { .. } => { self.modal_p=1024; self.route=Route::NowPlaying; },
             Drag::HomeSwipe { .. } | Drag::Back { .. } => {
                 if let Some(s) = &mut self.surface {

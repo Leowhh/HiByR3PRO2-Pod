@@ -130,18 +130,40 @@ pub fn to_rtc() -> Result<(), String> {
     }
 }
 
+/// 网络校时结果。RTC 回写失败与校时本身失败必须区分：前者系统时间
+/// 已经改变，界面需要清掉旧偏移并刷新时钟；后者时间没有变化。
+pub enum NtpError {
+    Failed(String),
+    RtcFailed { epoch: i64, msg: String },
+}
+
+impl std::fmt::Display for NtpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Failed(msg) => f.write_str(msg),
+            Self::RtcFailed { msg, .. } => f.write_str(msg),
+        }
+    }
+}
+
 /// 网络校时。成功后把新时间写进 RTC；失败只返回原因，不动时间。
-pub fn ntp() -> Result<i64, String> {
+pub fn ntp() -> Result<i64, NtpError> {
     let out = Command::new(NTPDATE)
         .args(["-u", "-b", "-t", "3", NTP_SERVER])
         .output()
-        .map_err(|e| format!("{NTPDATE}: {e}"))?;
+        .map_err(|e| NtpError::Failed(format!("{NTPDATE}: {e}")))?;
     if !out.status.success() {
         let err = last_line(&String::from_utf8_lossy(&out.stderr));
-        return Err(format!("ntpdate 退出 {:?} {err}", out.status.code()));
+        return Err(NtpError::Failed(format!(
+            "ntpdate 退出 {:?} {err}",
+            out.status.code()
+        )));
     }
     let now = system_epoch();
-    to_rtc().map_err(|e| format!("系统时间已更新，但 RTC 回写失败: {e}"))?;
+    to_rtc().map_err(|e| NtpError::RtcFailed {
+        epoch: now,
+        msg: format!("系统时间已更新，但 RTC 回写失败: {e}"),
+    })?;
     Ok(now)
 }
 

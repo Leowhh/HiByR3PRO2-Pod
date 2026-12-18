@@ -109,6 +109,9 @@ fn cue_seek_publication_is_relative_and_legacy_hold_has_a_deadline() {
         sh.seek_sec(10);
         let request = sh.seek_hold.as_ref().unwrap().2.clone();
         assert_eq!(request.sec, 531);
+        // CUE 起点的小数秒必须保留，不能在整秒处向下截断而播到上一轨尾音。
+        assert_eq!(request.ms, 531_546);
+        assert_eq!(request.frame_at(96_000), 531_546 * 96);
         sh.poll_playback();
         assert_eq!(sh.playback.pos, 10_000);
         state.set_progress(531_600, 2_000_000, 1000);
