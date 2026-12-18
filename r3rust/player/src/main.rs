@@ -328,6 +328,35 @@ fn realtime_us() -> u64 {
     ts.tv_sec.max(0) as u64 * 1_000_000 + ts.tv_nsec.max(0) as u64 / 1_000
 }
 
+/// 亮/暗屏与输入链路的诊断日志。放在持久化的 `/usr/data/r3dev` 下，
+/// 重启后仍可回看“触摸到底有没有到达播放器/被哪一层拦掉”。只在状态
+/// 转换和每次触点按下时各写一行；超过 128KB 在下次启动时清空。
+const UI_DIAG_PATH: &str = "/usr/data/r3dev/ui-diag.log";
+
+fn ui_diag(line: &str) {
+    use std::io::Write;
+    use std::sync::{Mutex, OnceLock};
+    static FILE: OnceLock<Mutex<Option<std::fs::File>>> = OnceLock::new();
+    let file = FILE.get_or_init(|| {
+        if std::fs::metadata(UI_DIAG_PATH).is_ok_and(|m| m.len() > 128 * 1024) {
+            let _ = std::fs::write(UI_DIAG_PATH, b"");
+        }
+        Mutex::new(
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(UI_DIAG_PATH)
+                .ok(),
+        )
+    });
+    if let Ok(mut guard) = file.lock() {
+        if let Some(f) = guard.as_mut() {
+            let text = format!("{} {}\n", realtime_us() / 1000, line);
+            let _ = f.write_all(text.as_bytes());
+        }
+    }
+}
+
 /// evdev 时间戳在不同内核/驱动上可能来自 monotonic 或 realtime。只接受
 /// 与其中一个当前时钟相近的样本；realtime 先换算到 monotonic，随后输入
 /// 延迟、手势速度和 CSV 都使用同一时钟域。
@@ -472,11 +501,17 @@ impl Fb {
     }
 
     fn wake_display(&mut self, display: &mut display_policy::Display, brightness: i32) {
-        if self.panel.resume(self.fd) {
+        let ok = self.panel.resume(self.fd);
+        if ok {
             self.sync_front();
             display.wake();
             set_backlight_percent(brightness);
         }
+        ui_diag(&format!(
+            "wake ok={ok} lit={} panel={}",
+            display.lit,
+            self.panel.mode_name()
+        ));
     }
 
     fn frame(&self, buf: usize) -> *mut u16 {
@@ -2581,6 +2616,8 @@ fn main() {
     let frame_gate_ms = if ux_frame { 0 } else { 12 };
     eprintln!("ux frame gate={frame_gate_ms}ms");
     let mut last_progress = Instant::now() - Duration::from_secs(1);
+    let mut panel_guard_next = Instant::now();
+    let mut flip_fail_next = Instant::now();
     let mut lamp_sent=0u8;
     let mut lamp_retry=Instant::now();
     let mut zone=shell.prefs.get("zone4");
@@ -2634,6 +2671,7 @@ fn main() {
     // dispatch, persistence or a worker at realtime priority.
     let nice_rc = unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, -12) };
     eprintln!("{BUILD}: normal scheduler, UI nice -12 rc={nice_rc}");
+    ui_diag(&format!("start nice={nice_rc}"));
     let mut scan_clock = phase::Phase::default();
     let mut last_present = Instant::now();
     let mut loops_since_present: u64 = 0;
@@ -2851,6 +2889,15 @@ fn main() {
                 // Suppress raw coordinates while powered down. Keep the old
                 // double tap path only if the driver could not be armed.
                 if panel && fb.panel.suspended() {
+                    if ev.type_ == EV_ABS && ev.code == ABS_MT_TRACKING_ID && ev.value >= 0 {
+                        ui_diag(&format!(
+                            "touch_blocked lit={} panel={} lock={} route={:?}",
+                            display.lit,
+                            fb.panel.mode_name(),
+                            shell.lock,
+                            shell.route
+                        ));
+                    }
                     if ev.type_ == EV_SYN && ev.code == 3 { fb.panel.cancel_key(); }
                     continue;
                 }
@@ -2968,7 +3015,16 @@ fn main() {
                         let enabled = !display.lit && panel && power_down.is_none()
                             && shell.prefs.get("wakeDouble") == 1;
                         match display.route_touch(&action, n2, enabled, shell.saver_since.is_some()) {
-                            TouchRoute::Ignore => return,
+                            TouchRoute::Ignore => {
+                                if let Touch::Down(x, y) = action {
+                                    ui_diag(&format!(
+                                        "touch_ignored {x},{y} lit={} panel={} lock={} route={:?} saver={}",
+                                        display.lit, fb.panel.mode_name(), shell.lock,
+                                        shell.route, shell.saver_since.is_some()
+                                    ));
+                                }
+                                return;
+                            }
                             TouchRoute::Wake => {
                                 set_backlight_percent(hw_bright);
                                 standby_wake = Some(system::standby::Wake::Touch);
@@ -2989,7 +3045,13 @@ fn main() {
                                 gesture_id = gesture_id.wrapping_add(1).max(1);
                                 gesture_phase = 1;
                                 gesture_moves = 0;
-                                if !shell.contact_down(x,y,n2) {
+                                let handled = shell.contact_down(x,y,n2);
+                                ui_diag(&format!(
+                                    "down {x},{y} handled={handled} lit={} panel={} lock={} route={:?} {}",
+                                    display.lit, fb.panel.mode_name(), shell.lock, shell.route,
+                                    shell.diag_flags()
+                                ));
+                                if !handled {
                                     // DOWN caught a stationary frame or cancelled
                                     // the active page slide. Drop only the stale
                                     // pre-select animation hint. Never clear dirty.
@@ -3010,6 +3072,10 @@ fn main() {
                                 touch_pos = (x,y);
                                 gesture_phase = 3;
                                 shell.up(x, y, n2);
+                                ui_diag(&format!(
+                                    "up {x},{y} lock={} route={:?} {}",
+                                    shell.lock, shell.route, shell.diag_flags()
+                                ));
                             }
                             Touch::Cancel => {
                                 gesture_phase = 5;
@@ -3081,6 +3147,14 @@ fn main() {
         }
 
         let clock=t0.elapsed().as_millis()as u64;
+        // 设计上亮屏与面板 Running 同步；若任何遗漏路径让两者失配，
+        // 触摸会被面板电源闸门全部吞掉。这里兜底恢复并留下诊断记录。
+        if display.lit && fb.panel.suspended() && Instant::now() >= panel_guard_next {
+            panel_guard_next = Instant::now() + Duration::from_secs(2);
+            ui_diag(&format!("guard_lit_suspended panel={}", fb.panel.mode_name()));
+            fb.wake_display(&mut display, hw_bright);
+            dirty = true;
+        }
         if input_batch_events>0{activity=clock;idle_since=clock;sleeping=false}
         if shell.playback.playing||shell.device.plugged{idle_since=clock;}
         let limit=[0,15,30,60,180,300][shell.prefs.get("screen").clamp(0,5)as usize]*1000;
@@ -3764,14 +3838,26 @@ fn main() {
             let pan_start = monotonic_us();
             let ok = fb.flip(back);
             if !ok {seek_pages.clear();}
+            if !ok && Instant::now() >= flip_fail_next {
+                flip_fail_next = Instant::now() + Duration::from_secs(2);
+                ui_diag(&format!(
+                    "flip_fail front={} lit={} panel={}",
+                    fb.front, display.lit, fb.panel.mode_name()
+                ));
+            }
             // At most one dark-screen lock frame. A failed flip must not busy-loop.
             display.submitted();
             // Commit the private lock frame BEFORE blanking. The Goodix
             // driver is a framebuffer notifier. Only blank a live panel.
             if ok && !display.lit {
                 if let Some(i) = fds.iter().position(|&fd| Some(fd) == panel_fd) {
-                    fb.panel.sleep(fb.fd, shell.prefs.get("wakeDouble") == 1);
+                    let gesture = shell.prefs.get("wakeDouble") == 1;
+                    fb.panel.sleep(fb.fd, gesture);
                     if fb.panel.suspended() { touches[i].interrupt(); }
+                    ui_diag(&format!(
+                        "sleep gesture={gesture} panel={}",
+                        fb.panel.mode_name()
+                    ));
                 }
             }
             let flip_mono_us = monotonic_us();

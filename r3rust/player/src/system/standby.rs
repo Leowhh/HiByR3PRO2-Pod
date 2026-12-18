@@ -17,8 +17,26 @@
 
 use std::fs;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::watchdog;
+
+/// 睡前 `wlan0` 是否处于 IFF_UP。醒来只恢复睡前确实开启的无线网卡：
+/// Broadcom SDIO Wi-Fi（cywdhd）在芯片未开启时被 `ifconfig wlan0 up`
+/// 拉起，会在后续 mem 唤醒时进入 SDIO 超时打印风暴（md_ingenic,mmc
+/// 128 行寄存器转储 + dhd_dpc 98% CPU），把整机拖死。
+static WLAN_WAS_UP: AtomicBool = AtomicBool::new(false);
+
+fn iface_up_from_flags(text: &str) -> bool {
+    u32::from_str_radix(text.trim().trim_start_matches("0x"), 16)
+        .is_ok_and(|flags| flags & 0x1 != 0)
+}
+
+fn wlan_iface_up() -> bool {
+    fs::read_to_string("/sys/class/net/wlan0/flags")
+        .ok()
+        .is_some_and(|s| iface_up_from_flags(&s))
+}
 
 /// `power/wakeup` 只有 enabled / disabled 两种文本；其他取值一律当未知。
 pub fn parse_enabled(text: &str) -> Option<bool> {
@@ -364,6 +382,12 @@ pub const MARKER: &str = "/usr/data/r3dev/suspended";
 /// 原厂射频休眠脚本：睡前关蓝牙，醒来由 bt_resume 恢复。
 pub const BT_SUSPEND: &str = "/usr/bin/bt_suspend";
 pub const BT_RESUME: &str = "/usr/bin/bt_resume";
+/// 原厂 Wi-Fi 开关脚本。Broadcom SDIO Wi-Fi（cywdhd）无法安全跨 mem：
+/// 开着 wlan0 直接睡，唤醒后 SDIO 通信报错并刷 128 行寄存器转储，
+/// dhd_dpc 卡在 98% CPU，把播放器饿死到被守护反复杀掉。睡前必须按
+/// 原厂顺序 rfkill block + down 关闭，醒后再用 wifi_up.sh 重新拉起。
+pub const WIFI_DOWN: &str = "/usr/bin/wifi_down.sh";
+pub const WIFI_UP: &str = "/usr/bin/wifi_up.sh";
 /// USB gadget 的 UDC 节点；醒来解绑再绑定，host 才会重新枚举。
 pub const UDC: &str = "/sys/kernel/config/usb_gadget/adb_demo/UDC";
 pub const UDC_NAME: &str = "13500000.otg_new";
@@ -398,7 +422,18 @@ pub fn suspend() -> Result<u64, String> {
 }
 
 /// 睡前按原厂顺序关射频。失败不挡睡眠：只是少关一个可能的唤醒源。
+/// Wi-Fi 必须在睡前按原厂方式整体关闭（停 supplicant/udhcpc、down、
+/// rfkill block），不能让 wlan0 带 IFF_UP 跨 mem。
 pub fn suspend_radios() {
+    let wlan_up = wlan_iface_up();
+    WLAN_WAS_UP.store(wlan_up, Ordering::Relaxed);
+    if wlan_up {
+        let _ = Command::new("/bin/sh")
+            .arg(WIFI_DOWN)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
     let _ = Command::new("/bin/sh")
         .arg(BT_SUSPEND)
         .stdout(Stdio::null())
@@ -406,7 +441,7 @@ pub fn suspend_radios() {
         .status();
 }
 
-/// 醒来后的外设恢复：重绑 UDC、复位 SDIO 上的 Wi-Fi、恢复蓝牙。
+/// 醒来后的外设恢复：重绑 UDC、恢复睡前开启的 Wi-Fi、恢复蓝牙。
 /// 全部是慢操作（合计数秒），放在后台线程，不能挡界面线程。
 pub fn spawn_recovery() {
     std::thread::spawn(|| {
@@ -416,11 +451,15 @@ pub fn spawn_recovery() {
         unsafe {
             libc::setpriority(libc::PRIO_PROCESS, 0, 15);
         }
+        // 只有睡前确实开着 Wi-Fi 才重新拉起；Wi-Fi 关闭时什么都不碰。
+        let wifi = if WLAN_WAS_UP.swap(false, Ordering::Relaxed) {
+            format!("[ -x {WIFI_UP} ] && /bin/sh {WIFI_UP} >/dev/null 2>&1; ")
+        } else {
+            String::new()
+        };
         let script = format!(
             "echo '' > {UDC}; sleep 2; echo {UDC_NAME} > {UDC}; \
-             /sbin/ifconfig wlan0 down >/dev/null 2>&1; sleep 1; \
-             /sbin/ifconfig wlan0 up >/dev/null 2>&1; \
-             [ -x {BT_RESUME} ] && /bin/sh {BT_RESUME} >/dev/null 2>&1"
+             {wifi}[ -x {BT_RESUME} ] && /bin/sh {BT_RESUME} >/dev/null 2>&1"
         );
         let _ = Command::new("/bin/sh")
             .arg("-c")
@@ -442,6 +481,16 @@ mod tests {
         assert_eq!(parse_enabled(""), None);
         assert_eq!(parse_enabled("yes"), None);
         assert_eq!(parse_enabled("1"), None);
+    }
+
+    #[test]
+    fn wlan_flags_only_treat_iff_up_as_enabled() {
+        // 0x1003 = IFF_UP|BROADCAST|MULTICAST；0x1002 是 ifconfig down 后的值。
+        assert!(iface_up_from_flags("0x1003\n"));
+        assert!(iface_up_from_flags("3"));
+        assert!(!iface_up_from_flags("0x1002\n"));
+        assert!(!iface_up_from_flags(""));
+        assert!(!iface_up_from_flags("garbage"));
     }
 
     #[test]

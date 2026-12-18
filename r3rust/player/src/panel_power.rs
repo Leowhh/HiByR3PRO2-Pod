@@ -49,6 +49,15 @@ pub struct Panel {
 impl Panel {
     pub fn suspended(&self) -> bool { self.mode != Mode::Running }
 
+    pub fn mode_name(&self) -> &'static str {
+        match self.mode {
+            Mode::Running => "running",
+            Mode::Off => "off",
+            Mode::Doze => "doze",
+            Mode::Recovery => "recovery",
+        }
+    }
+
     pub fn sleep(&mut self, fd: c_int, gesture: bool) {
         self.suspend(&mut Framebuffer(fd), gesture);
         if self.mode == Mode::Running {

@@ -2510,6 +2510,33 @@ impl Shell {
         self.drag = Drag::None;
     }
 
+    /// 触摸诊断日志用的紧凑状态：出现卡死时能看出是否被残留的转场层、
+    /// 输入浮层或抽屉拦住。
+    pub fn diag_flags(&self) -> String {
+        let drag = match self.drag {
+            Drag::None => "none",
+            Drag::Pending => "pending",
+            Drag::App => "app",
+            Drag::HomeSwipe { .. } => "home",
+            Drag::Back { .. } => "back",
+            Drag::Detail { .. } => "detail",
+            Drag::SheetOpen { .. } => "sheet_open",
+            Drag::SheetClose { .. } => "sheet_close",
+            Drag::Modal { .. } => "modal",
+            Drag::Unlock { .. } => "unlock",
+            Drag::Chip { .. } => "chip",
+            Drag::Slide { .. } => "slide",
+        };
+        format!(
+            "surf={} detail={} modal={} sheet={} input={} drag={drag}",
+            self.surface.is_some() as u8,
+            self.detail.is_some() as u8,
+            self.modal_p,
+            self.sheet_p,
+            self.input.active() as u8
+        )
+    }
+
     fn cancel_app_touch(&mut self) {
         self.with_app(self.route, |app, _host| app.touch_cancel());
     }
