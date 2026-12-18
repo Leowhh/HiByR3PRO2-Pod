@@ -115,6 +115,12 @@ P5 交付（2026-12-18）：应用级浅待机改为硬件级深度待机（内�
 - 诊断落盘（为“唤醒后曲库列表卡住”未定论问题准备的现场取证）：播放器新增持久日志 `/usr/data/r3dev/ui-diag.log`（墙钟毫秒 + 行；启动时 >128 KB 清空；tmpfs `/tmp/r142-run.log` 重启即丢，不足以跨重启取证）。记录键：`start nice=…`、`wake ok=… lit=… panel=…`、`sleep gesture=… panel=…`、`touch_blocked`（面板 suspended 时被吞的触摸）、`touch_ignored`（路由 Ignore）、`down x,y handled=… lit=… panel=… lock=… route=… surf/detail/modal/sheet/input/drag=…`、`up …`、`guard_lit_suspended`、`flip_fail`。并加不变量守卫：主循环若发现 `display.lit && panel.suspended()` 每 2 s 自愈一次（重新 `wake_display`）并记 `guard_lit_suspended`。未改触摸/待机语义，仅观测与自愈。
 - 曲库列表触摸冻结（未定论，待复现）：11:03 现场为 10:59:34 唤醒、10:59:47 Goodix System resume、10:59:58 心跳 `state=Settings`、11:03:16 `state=Library`，主线程 `S -12` 在 `poll_schedule_timeout`、CPU 83% idle、load 1.42（无 dhd 风暴），11:03:45/11:04:48/11:05:09 `/proc/interrupts` Goodix-TS 冻结 2904，11:06:39 起计数恢复且 `ev1.bin` 抓到真实触点并导航到设置页；当时 `dmesg` 无 Goodix 报错、无 suspend/resume 记录，驱动反汇编的 I2C 读错路径漏 `gtp_irq_enable` 只是理论可达、当时无对应日志。尚无法区分“Goodix 驱动/硬件停中断”“面板门限”“用户暂停触摸”。现靠 `ui-diag.log` 在下次真实复发时按 `down/up/touch_blocked/touch_ignored` 分层判定。
 
+桌面与列表文字修复（2026-12-18，r145）：
+
+- **桌面启动器文字全部消失（已修复）**：现象是解锁后的桌面只剩图标（听书/时钟/设置/音乐/文件管理）和圆点，图标下的中文标题一个都没有；曲库等其余页面文字正常。根因在 r144 引入的桌面缓存“廉价补字路径”：首次建层时异步字形还没就绪，`Deck::frame` 记下 `retry_text=true`；后续重试分支只调用 `refresh_cards`（重画 10/13 媒体卡）和 `Field::paint`（重画 12/14/17–20 的数值带），既没有重画桌面图标标题，也没有在补完后清掉 `retry_text`，于是标题带在缓存位图里永久留白。修复：① `Layer::refresh_labels` 把图标标题带从壁纸恢复后重画标题（含阴影），并纳入重试分支；② 把日期行、“今日聆听”、“睡眠定时/我喜欢/电池”等静态标签并入 `HomeApp::paint_value`，同时扩大 `Field` 捕获带覆盖这些文字，避免干净快照里缺字后在数值刷新时再次被擦掉；③ `Text` 增加 `pending_hits` 计数，`Field`/媒体卡/整层与补字分支都用调用前后差值判断缺字，不再受同帧其他区域缺字影响，补完即清 `retry_text/retry_fields`。真机验证：部署后解锁桌面五个图标下方标题全部显示，时钟页/曲库正常。
+- **列表文字一块一块出现、快滑要等（已优化）**：① 新增 `Text::keep_pending_jobs()`，每帧绘制后只保留当前帧仍访问到的占位字形任务，快速滑动时已离开视口的旧行进任务直接从 deferred 队列丢弃，不再把新露出行的字拖到上百个旧字形之后；② `pump_async` 每帧最多发布字形 8→32，结果队列 24→48，减少字形按小批逐帧冒出的颗粒感；③ 字形线程 nice 15→5（仍低于音频 nice 0，高于后台写盘/扫描 15），滑动/惯性期间也能及时补字。真机验证：曲库内快速上滑到新的韩文/日文列表，松手后连拍帧中 7 行新字形均已显示完整。
+- 验证：宿主 379 通过 / 24 忽略，另跑两条桌面补字忽略用例（`incomplete_rasterization_is_retried_without_a_new_generation`、`changing_digits_retry_without_rebuilding_static_cards`）通过；交叉编译产物 sha256 `83f82e7aee3fdc55a61aecc33a1b353e1e5cc6fcb39af1b3c1e0b30a490ad4d1`（7724408 字节）已上机，进程 pid 5268 稳定、无 panic、触摸与滚动正常。
+
 ## 下一次提交前
 1. 在同一份源码上更新版本，跑宿主测试和受影响的页面预览。确认新增的资源、锁文件、测试或本地依赖都能被 Git 收录。
 2. 交叉编译后记录程序指纹。涉及硬件行为的改动按[调试指南](guides/device.md)验证，并核对重启后的 ADB 和播放器进程。

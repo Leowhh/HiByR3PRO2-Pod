@@ -192,25 +192,25 @@ impl Field {
                 x: pen - 5,
                 y: cy - 60,
                 w: tile.x + tile.w - pen + 1,
-                h: 80,
+                h: 112,
             },
             14 => Rect {
                 x: tile.x,
                 y: cy - 51,
                 w: tile.w,
-                h: 71,
+                h: 100,
             },
             17 => Rect {
                 x: tile.x + 22,
-                y: cy - 44,
+                y: cy - 50,
                 w: tile.w - 48,
-                h: 96,
+                h: 102,
             },
             18..=20 => Rect {
                 x: tile.x,
                 y: cy - 72,
                 w: tile.w,
-                h: 102,
+                h: 130,
             },
             _ => return None,
         };
@@ -246,8 +246,9 @@ impl Field {
         }
         let mut c = Canvas::new(image, W, W as i32, H as i32);
         c.set_clip(x, y, w, height);
+        let hits = f.pending_hits();
         HomeApp::paint_value(h, f, &mut c, self.id, self.tile, self.pen);
-        self.stamp = (!f.used_placeholder()).then_some(stamp);
+        self.stamp = (f.pending_hits() == hits).then_some(stamp);
     }
 }
 
@@ -426,8 +427,37 @@ impl Layer {
             }
             let mut c = Canvas::new(&mut self.image, W, W as i32, H as i32);
             c.set_clip(r.x, r.y, r.w, r.h);
+            let hits = f.pending_hits();
             a.item_layer(h, &mut c, f, i, r, Some(&mut self.hands));
-            self.media[row] = (!f.used_placeholder()).then_some(stamp);
+            self.media[row] = (f.pending_hits() == hits).then_some(stamp);
+        }
+    }
+    // 便宜的补字路径：卡片与数值由 refresh_cards/Field 重画，桌面图标的标题
+    // 直接画在壁纸上，必须同样从背景恢复文字带再重画，否则首次建层时缺字会
+    // 一直留在缓存里，桌面启动器只剩图标没有名字。
+    fn refresh_labels(&mut self, a: &HomeApp, page: usize, f: &mut Text, bg: &[u16]) {
+        let start = page * 6;
+        for i in start..start + 6 {
+            let id = a.grid.0[i];
+            if id == 0 || wide(id) || matches!(id, 14 | 18..=20) || (i % 2 == 1 && wide(id)) {
+                continue;
+            }
+            let r = a.rect(i);
+            let cx = r.x + r.w / 2;
+            let x0 = (cx - 100).clamp(0, W as i32);
+            let x1 = (cx + 100).clamp(0, W as i32);
+            let y0 = (r.y + 126).max(0);
+            let y1 = (r.y + 170).min(H as i32);
+            for y in y0..y1 {
+                let s = y as usize * W + x0 as usize;
+                let e = y as usize * W + x1 as usize;
+                self.image[s..e].copy_from_slice(&bg[s..e]);
+            }
+            let mut c = Canvas::new(&mut self.image, W, W as i32, H as i32);
+            c.set_clip(x0, y0, x1 - x0, y1 - y0);
+            let py = r.y + 157;
+            f.draw_center(&mut c, cx - 95, cx + 95, py + 2, title(id), 30., 0, 170);
+            f.draw_center(&mut c, cx - 95, cx + 95, py, title(id), 30., WHITE, 255);
         }
     }
     fn composite(
@@ -587,13 +617,17 @@ impl Deck {
                 } else {
                     return false;
                 };
+                let hits = f.pending_hits();
                 for (page, layer) in self.layers.iter_mut().enumerate() {
                     layer.refresh_cards(a, page, h, f, bg);
+                    layer.refresh_labels(a, page, f, bg);
                     for field in &mut layer.fields {
                         field.paint(&mut layer.image, h, f);
                     }
                 }
-                self.retry_fields = f.used_placeholder();
+                let pending = f.pending_hits() != hits;
+                self.retry_text = pending;
+                self.retry_fields = pending;
                 self.key = Some(key);
             } else if self.key.is_none() || self.refresh_at.is_none() {
                 // 整层重建要 40-80ms。R3_PROF 下打出触发原因，避免在解锁路径上
@@ -628,6 +662,7 @@ impl Deck {
                     );
                     &self.paper
                 };
+                let hits = f.pending_hits();
                 for page in [a.page, 1 - a.page] {
                     if page==1 && a.page==0 && a.grid.0[6..]==[0;6] {
                         self.layers[page]=Default::default();
@@ -642,12 +677,13 @@ impl Deck {
                 let (layout, key) = Self::signatures(a, h);
                 self.layout = Some(layout);
                 self.key = Some(key);
-                self.retry_fields = false;
+                let pending = f.pending_hits() != hits;
+                self.retry_text = pending;
+                self.retry_fields = pending;
                 #[cfg(test)]
                 {
                     self.builds += 1;
                 }
-                self.retry_text = f.used_placeholder();
                 self.refresh_at = None;
             }
         }

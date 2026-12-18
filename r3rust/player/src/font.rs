@@ -79,6 +79,8 @@ pub struct Text {
     deferred_jobs: std::collections::VecDeque<GlyphJob>,
     deferred_keys: std::collections::HashSet<GlyphKey>,
     retry_sync: bool,
+    /// 累计访问到占位字形的次数，调用方用前后差值判断本次绘制是否缺字。
+    pending_hits: u32,
 }
 
 pub type GlyphKey = (char, u32);
@@ -205,11 +207,13 @@ impl Text {
                 let (async_tx, async_rx) = if glyph_async {
                     let (job_tx, job_rx) = std::sync::mpsc::sync_channel::<GlyphJob>(24);
                     // When the UI cannot drain results, only the worker may
-                    // wait. At most 24 queued, one running and 24 ready jobs.
-                    let (done_tx, done_rx) = std::sync::mpsc::sync_channel(24);
+                    // wait. At most 24 queued, one running and 48 ready jobs.
+                    let (done_tx, done_rx) = std::sync::mpsc::sync_channel(48);
                     std::thread::spawn(move || {
                         unsafe {
-                            let _ = libc::setpriority(libc::PRIO_PROCESS, 0, 15);
+                            // 音频线程 nice 0、界面 nice -12；字形线程降到 5：
+                            // 比后台写盘/扫描线程（15）更快补字，又不会压过音频。
+                            let _ = libc::setpriority(libc::PRIO_PROCESS, 0, 5);
                         }
                         while let Ok(job) = job_rx.recv() {
                             let g = rasterize(&job.font, job.ch, job.px);
@@ -241,6 +245,7 @@ impl Text {
                     deferred_jobs: std::collections::VecDeque::new(),
                     deferred_keys: std::collections::HashSet::new(),
                     retry_sync: false,
+                    pending_hits: 0,
                 };
                 // 首次缺字时 mmap+解析 4MB CFF/TTF 会让 UI 停顿几十毫秒。
                 // 启动阶段一次性准备；失败仍保留原有按需重试到 Failed 的语义。
@@ -273,6 +278,30 @@ impl Text {
 
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// 访问到占位字形的累计次数，调用方用前后差值判断本次绘制是否缺字。
+    pub fn pending_hits(&self) -> u32 {
+        self.pending_hits
+    }
+
+    /// 清掉已经离开视口的排队字形任务：每帧绘制后 `pending_keys` 就是当前
+    /// 画面真正缺的字。快速滑动时旧行留下的任务若继续排在队里，会把新露出
+    /// 行的字拖到几十上百个字形之后才出图。
+    pub fn keep_pending_jobs(&mut self) {
+        if self.deferred_jobs.is_empty() {
+            return;
+        }
+        let keys = &self.pending_keys;
+        let spec = &self.speculative;
+        let deferred_keys = &mut self.deferred_keys;
+        self.deferred_jobs.retain(|job| {
+            let keep = keys.contains(&job.key) || spec.contains(&job.key);
+            if !keep {
+                deferred_keys.remove(&job.key);
+            }
+            keep
+        });
     }
 
     /// 文本涉及的每个字形都已完成栅格化。只查询、不补字形，供位图缓存
@@ -365,9 +394,9 @@ impl Text {
         let mut disconnected = false;
         let mut batch = Vec::new();
         if let Some(rx) = self.async_rx.as_ref() {
-            // 大量冷字符同时完成时，位图插入本身也可能耗时；每帧最多发布
-            // 8 个，剩余结果留在有界语义的 MPSC 队列中下帧继续取。
-            for _ in 0..8 {
+            // 冷字符成批完成时一次多收一些，避免字形按每秒几十个的节奏
+            // 一块一块冒出来；结果队列有界，剩余的下次调用继续取。
+            for _ in 0..32 {
                 match rx.try_recv() {
                     Ok(item) => batch.push(item),
                     Err(std::sync::mpsc::TryRecvError::Empty) => break,
@@ -576,6 +605,7 @@ impl Text {
         crate::shell::telemetry::Cache::Glyphs.lookup(present && !pending);
         if pending {
             self.pending_touched = true;
+            self.pending_hits = self.pending_hits.saturating_add(1);
             self.pending_keys.insert(key);
         }
         if pending && async_on {
@@ -597,6 +627,7 @@ impl Text {
             }
         } else if async_on || !allow {
             self.pending_touched = true;
+            self.pending_hits = self.pending_hits.saturating_add(1);
             self.pending_keys.insert(key);
             let i = self.pick(ch);
             let font = self.at(i).clone();

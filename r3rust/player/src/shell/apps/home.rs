@@ -315,12 +315,16 @@ impl HomeApp {
             12 => {
                 let time=h.clock_label();
                 f.draw(c,pen,cy+7,&time,if time.len()>5{46.}else{64.},WHITE,255);
+                f.draw(c,pen,cy+43,&h.device.date_line,21.,WHITE,230);
             }
             14 => {
                 let time=h.clock_label();
                 f.draw_center(c,x,x+w,cy+5,&time,if time.len()>5{34.}else{48.},WHITE,255);
+                let date=h.device.date_line.split("星期").next().unwrap_or("").replace(' ',"");
+                f.draw_center(c,x,x+w,cy+41,&date,22.,WHITE,224);
             }
             17 => {
+                f.draw(c,x+66,cy-23,"今日聆听",22.,WHITE,225);
                 bold(f,c,x+30,cy+37,&format!("{} 分钟",h.prefs.listening[6]/60000),34.,WHITE);
                 for (j,height) in listening_bars(&h.prefs.listening).into_iter().enumerate(){
                     c.rrect_alpha(x+w-200+j as i32*25,cy+42-height,18,height,8,WHITE,if j==6{255}else{146});
@@ -340,6 +344,7 @@ impl HomeApp {
                 }else{symbol(c,ic,cx,cy-43,color);}
                 let fs=if f.width(&value,33.)>w-16{26.}else{33.};
                 f.draw_center(c,x,x+w,cy+19,&value,fs,WHITE,255);
+                f.draw_center(c,x,x+w,cy+51,title(id),21.,WHITE,225);
             }
             _ => {}
         }
@@ -403,10 +408,8 @@ impl HomeApp {
                 let stamp=if let Some(out)=hands.as_mut(){out.push((i,dx+size/2,cy,size));""}else{h.device.time.as_str()};
                 super::icons::timed_tile(c,3,dx+size/2,cy,size,stamp,h.prefs.get("glass"),h.wall().rem_euclid(60) as i32);
                 if hands.is_none(){Self::paint_value(h,f,c,id,r,dx+size+25);}
-                f.draw(c,dx+size+25,cy+43,&h.device.date_line,21.,WHITE,230);
             }else if id==17 {
                 symbol(c,"wavePro",x+43,cy-31,WHITE);
-                f.draw(c,x+66,cy-23,"今日聆听",22.,WHITE,225);
                 if hands.is_none(){Self::paint_value(h,f,c,id,Rect{x,w,..r},0);}
             } else if id == 13 {
                 let next=Self::next_song(h);
@@ -502,12 +505,6 @@ impl HomeApp {
             c.rrect_alpha(x,y,w,ht,35,WHITE,28);
             c.rrect_outline(x,y,w,ht,35,WHITE,150);
             if hands.is_none(){Self::paint_value(h,f,c,id,Rect{x,w,..r},0);}
-            if id==14{
-                let date=h.device.date_line.split("星期").next().unwrap_or("").replace(' ',"");
-                f.draw_center(c,x,x+w,cy+41,&date,22.,WHITE,224);
-            }else{
-                f.draw_center(c,x,x+w,cy+51,title(id),21.,WHITE,225);
-            }
         } else {
             let sz = if edit { 100 } else { 120 };
             let stamp=match (id,hands.as_mut()){

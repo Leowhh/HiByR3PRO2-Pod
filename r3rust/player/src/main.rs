@@ -3774,6 +3774,8 @@ fn main() {
                         let mut cv = Canvas::new(target, draw_stride, W, H);
                         shell.draw_frame(&mut cv, t, now, use_damage.then_some((back,&mut seek_pages)));
                     }
+                    // 只保留当前帧仍可见的排队字形，快速滑动留下的旧行任务直接丢弃。
+                    t.keep_pending_jobs();
                     glyphs_pending = t.take_pending_touched();
                     // Freeze what the user is looking at: the next launch or
                     // close transition reuses this exact page as its image.
