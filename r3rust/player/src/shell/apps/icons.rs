@@ -148,7 +148,9 @@ pub fn timed_tile(c:&mut Canvas,id:u8,cx:i32,cy:i32,size:i32,time:&str,material:
         _ => asset!("now"),
     };
     let clock=matches!(id,3|12|14);
-    if clock && (1..120).contains(&size) {
+    if size == 120 {
+        c.blend_tile_120(data, cx - 60, cy - 60);
+    } else if clock && (1..120).contains(&size) {
         scaled_dial(c, data,cx,cy,size);
     }else{
     for y in 0..size {

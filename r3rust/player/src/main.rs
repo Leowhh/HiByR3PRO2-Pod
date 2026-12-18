@@ -4282,7 +4282,7 @@ fn main() {
         if !draw_due {
             if rc == 0 && input_batch_events == 0 && !script_live {
                 if display.lit {
-                    if let Some(font) = text.as_mut() { shell.prepare_idle(font); }
+                    if let Some(font) = text.as_mut() { shell.prepare_idle(font, t0.elapsed().as_millis() as u64); }
                 }
             }
             ux_idle_loops = ux_idle_loops.saturating_add(1);

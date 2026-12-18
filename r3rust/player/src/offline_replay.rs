@@ -55,7 +55,10 @@ fn labelled_scenes_reach_expected_views() {
                 if let Some(r) = sh.take_prefetch() { sh.prefetch(r, &mut font, now); }
                 if !sh.needs_frame(now) && !sh.assets_pending() { break; }
                 if !sh.needs_frame(now) { std::thread::sleep(Duration::from_millis(1)); }
-                assert!(Instant::now() < limit, "stalled {line}");
+                assert!(Instant::now() < limit,
+                    "stalled {line} route={:?} {} frame={} assets={} lib={:?}",
+                    sh.route, sh.diag_flags(), sh.needs_frame(now), sh.assets_pending(),
+                    sh.drawn_library().map(|l| l.frame_state()));
             }
             let expected = match action {
                 "unlock" | "home" => Route::Home,

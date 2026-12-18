@@ -711,6 +711,43 @@ fn active_return_is_not_a_lost_touch_after_a_long_pause() {
 }
 
 #[test]
+fn settings_scroll_repaints_with_a_cold_home_cache() {
+    let mut h = fixture();
+    h.lock = 0;
+    h.preview_route(Route::Settings);
+    h.mem_available_kb = Some(8 * 1024);
+    let mut font = Text::load().unwrap();
+    let mut frame = vec![0; (W * H) as usize];
+    h.draw(&mut Canvas::new(&mut frame, W as usize, W, H), &mut font, 100);
+    h.capture_last_frame(&frame);
+    assert!(h.last_frame_for(Route::Settings).is_some() && !h.home_deck_ready());
+    h.down(210, 540, 130);
+    h.mv(210, 320, 200);
+    h.draw(&mut Canvas::new(&mut frame, W as usize, W, H), &mut font, 200);
+    let body = (W * 135) as usize..(W * 650) as usize;
+    assert!(frame[body.clone()] != h.last_frame_for(Route::Settings).unwrap()[body],
+        "a swipe replayed the archived settings page");
+}
+
+#[test]
+fn library_redraws_after_pressure_trim_and_recapture() {
+    let mut h = fixture();
+    h.lock = 0;
+    h.preview_route(Route::Library);
+    h.mem_available_kb = Some(8 * 1024);
+    h.maybe_trim_memory(2000);
+    let mut font = Text::load().unwrap();
+    let mut frame = vec![0; (W * H) as usize];
+    h.draw(&mut Canvas::new(&mut frame, W as usize, W, H), &mut font, 2010);
+    h.capture_last_frame(&frame);
+    assert!(h.last_frame_for(Route::Library).is_some() && !h.home_deck_ready());
+    h.down(149, 171, 2100);
+    h.up(149, 171, 2160);
+    h.draw(&mut Canvas::new(&mut frame, W as usize, W, H), &mut font, 2176);
+    assert_eq!(h.drawn_library().map(|lib| lib.frame_state()[0]), Some(1));
+}
+
+#[test]
 fn sheet_does_not_replay_the_cached_status_and_home_indicator() {
     let mut h=fixture();
     h.lock=0;
@@ -832,4 +869,96 @@ fn wireless_per_peer_volume_and_safe_wired_return(){
     h.set_vol(50);assert_eq!(h.vol,10);
     h.change_output(None);
     assert!(h.output_blocked());assert_eq!(h.vol,14);
+}
+
+#[test]
+#[ignore = "requires R3_FONT and R3_UX_GLYPH_ASYNC=0"]
+fn snapshot_idle_retries_are_bounded_and_recover_without_input() {
+    let mut h = fixture();
+    h.lock = 0;
+    h.preview_route(Route::Settings);
+    h.mem_available_kb = Some(18 * 1024);
+    let mut font = Text::load().unwrap();
+    font.set_glyph_budget(0);
+    h.prepare_idle(&mut font, 10);
+    assert!(h.home_snap.is_some() && h.home_retry.is_some());
+    let hits = font.pending_hits();
+    assert!(hits > 0);
+    for t in 11..160 {
+        h.prepare_idle(&mut font, t);
+    }
+    assert_eq!(font.pending_hits(), hits);
+    font.set_glyph_budget(u32::MAX);
+    h.prepare_idle(&mut font, 160);
+    h.prepare_idle(&mut font, 310);
+    assert!(h.home_retry.is_none() && h.home_deck_ready());
+
+    // Use Settings here because Library changes the glyph budget internally.
+    // A permanent stall gets one fallback, never a full redraw on every tick.
+    font.set_glyph_budget(0);
+    h.now = 400;
+    h.cache_snapshot(Route::Settings, &mut font);
+    assert!(h.snap_retry.iter().any(|(r, _)| *r == Route::Settings));
+    h.now = 550;
+    h.cache_snapshot(Route::Settings, &mut font);
+    let stalled = font.pending_hits();
+    for t in (560..3000).step_by(10) {
+        h.now = t;
+        h.cache_snapshot(Route::Settings, &mut font);
+    }
+    assert_eq!(font.pending_hits(), stalled);
+    font.set_glyph_budget(u32::MAX);
+    h.set_dark(!h.th.dark);
+    for t in [3010, 3160] {
+        h.now = t;
+        h.cache_snapshot(Route::Settings, &mut font);
+    }
+    assert!(h.snap_cache.iter().any(|(r, _)| *r == Route::Settings));
+    assert!(h.snap_retry.is_empty());
+}
+
+#[test]
+fn snapshot_launch_always_has_a_backdrop_after_invalidation() {
+    let mut h = fixture();
+    h.lock = 0;
+    h.mem_available_kb = Some(18 * 1024);
+    let mut font = Text::load().unwrap();
+    h.preview_launch(Route::Settings, 350);
+    h.render_home_snapshot(&mut font);
+    h.invalidate_home();
+    let mut frame = vec![0; (W * H) as usize];
+    h.draw(&mut Canvas::new(&mut frame, W as usize, W, H), &mut font, 16);
+    assert!(h.home_snap.is_some() && h.home_dim_snap.is_some());
+}
+
+#[test]
+fn snapshot_library_and_home_settle_with_the_font_worker() {
+    let mut h = fixture();
+    h.lock = 0;
+    h.preview_route(Route::Home);
+    h.mem_available_kb = Some(18 * 1024);
+    let mut font = Text::load().unwrap();
+    let mut frame = vec![0; (W * H) as usize];
+    let mut dirty = true;
+    for now in (0..8000).step_by(16) {
+        let completed = font.pump_async();
+        if dirty || completed > 0 || font.take_sync_retry() || h.frame_due(now) {
+            h.draw(&mut Canvas::new(&mut frame, W as usize, W, H), &mut font, now);
+            font.keep_pending_jobs();
+            dirty = font.take_pending_touched() && !font.async_waiting();
+        } else {
+            h.prepare_idle(&mut font, now);
+        }
+        if h.home_deck_ready() && h.home_snap.is_some() && h.home_retry.is_none()
+            && h.snap_cache.iter().any(|(r, _)| *r == Route::Library)
+        {
+            assert!(h.snap_retry.is_empty());
+            return;
+        }
+        if font.async_waiting() {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+    panic!("snapshots did not settle: deck={}, home_pending={}, retry_count={}, jobs={}",
+        h.home_deck_ready(), h.home_retry.is_some(), h.snap_retry.len(), font.async_waiting());
 }

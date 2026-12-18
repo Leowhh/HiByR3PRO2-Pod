@@ -173,7 +173,7 @@ r3_mp3.c[LU6T]: F:minimp3 的 C 包装层，向 Rust 暴露只含整数参数的
 ===/<repository>/r3rust/player/src/===
 audio.rs[KH8L]: F:按源位宽解码并统一调度 PCM 输出、均衡处理、暂停跳转与缓冲让行，支持流式 WAV 长度修正、MP3 多标签/声道适配/尾部收尾，APE 仅 16/24-bit | R:code:r3rust/player/src/audio/ape.rs,code:r3rust/player/src/audio/wireless.rs,code:r3rust/player/src/eq.rs,code:r3rust/player/src/rate.rs | A:Shared,EqChain,AudioError | S:跳转按 SeekRequest.frame_at 支持毫秒目标；MP3 索引跳多 ID3、同步首帧声道、异常声道转换、收尾 flush；WAV data 长度 0/0xFFFFFFFF 按文件尾修正；APE 仅 16/24-bit；跳转等待解码确认，UI 进度不能替代确认，低水位时不为显示等待
 bluetooth.rs[IH7L]: F:在串行工作线程执行蓝牙扫描配对、重连及媒体端点核查，状态经 ui_sync 有界通道上报 | R:code:r3rust/player/src/audio/wireless.rs | A:start,Job,Status | S:仅有 BlueZ ACL 连接不足以判断音频路由可用；状态通道容量 32，界面只 try_recv 不阻塞；info 单次失败/超时先 250ms 重试一次再判定断开
-canvas.rs[CU7L]: F:在 RGB565 画布上进行整数绘制、裁剪、缩放及覆盖率混合 | R:- | A:Canvas | S:裁剪不能改变采样起点，必须保留行跨度与尾部像素
+canvas.rs[CU7L]: F:在 RGB565 画布上进行整数绘制、裁剪、缩放、覆盖率混合及原尺寸桌面图块合成 | R:- | A:Canvas,Canvas::blend_tile_120 | S:原尺寸图块前 28800 字节为小端 RGB565，后接逐像素透明度。裁剪必须保留源采样位置和目标行跨度，不写行尾填充
 card_scan.rs[ID6M]: F:在可取消的扫描工作线程枚举存储卡并合并目录变化 | R:code:r3rust/player/src/main.rs | A:collect | S:局部扫描需遍历祖先以继承 database.ignore 和 unignore 语义
 cover.rs[DU6L]: F:提取内嵌封面并检查图片块边界、解码为方形 RGB565 纹理和配色，解码前限制输出内存 | R:code:r3rust/player/r3jpeg/src/decoder.rs,code:r3rust/player/src/current_cover.rs | A:load,Cover | S:DC 缩略图路径要求确认实际缩放档为八分之一；FLAC/ID3 图片长度用 checked 防 32 位回绕 panic/死循环；JPEG 解码前按缩放输出尺寸拦截超过 MAX_DECODE_BYTES
 cue.rs[DB6M]: F:解析 CUE 专辑与表演者信息、整轨路径和虚拟分轨 | R:code:r3rust/player/src/main.rs | A:parse,CueTrack | S:以 INDEX 01 分轨，预间隙归上一轨，末轨到文件终点
@@ -183,17 +183,17 @@ display_policy.rs[DH6M]: F:计算显示事件循环的等待时间并决定休�
 eq.rs[DC6M]: F:发布均衡器开关、增益、预放大和试听配置供播放线程读取 | R:code:r3rust/player/src/audio.rs | A:preamp_db | S:预览也引入本模块，避免 DSP 链接依赖，试听草稿不可被无关设置写盘
 font.rs[CU7L]: F:加载字体回退链并提供字形缓存、异步栅格化、可见任务清理与排版绘制，界面侧通道永不阻塞 | R:code:r3rust/player/src/canvas.rs,code:r3rust/player/src/shell/apps/pager.rs,code:r3rust/player/src/ui_sync.rs | A:Text::load,Text::load_from,pending_hits,keep_pending_jobs,take_pending_keys_into,clear_pending_keys | S:异步与成品字形布局须一致；pending_hits 判断本次绘制缺字；keep_pending_jobs 每帧丢弃离屏任务；字形线程 nice 5；宿主测试依赖可读 R3_FONT；pending_keys 预分配 1024 且 clear/into 保留容量；队列满置 retry_sync 供后续帧重试；回退字库 mmap 后台预热
 gbk.rs[LL6L]: F:提供 CP936/GBK 双字节到 Unicode 标量的 23940 项静态映射表 | R:code:r3rust/player/src/cue.rs | A:GBK_TABLE | S:索引必须按 lead 0x81..0xFE、trail 0x40..0x7E 与 0x80..0xFE 的 190 列计算，即 (lead-0x81)*190+ti；表中 0 表示未定义，不要手改这份生成数据
-main.rs[EU9L]: F:组织原生输入与同步翻页、曲库扫描、播放、卡挂载、系统工作线程、电池采样、字库等待、深度待机状态机与 Goodix 触摸中断冻结自恢复，导出逐帧采样、滑动运动与 stall 诊断及界面诊断日志 | R:code:r3rust/player/src/shell.rs,code:r3rust/player/src/playback.rs,code:r3rust/player/src/card_scan.rs,code:r3rust/player/src/panel_power.rs,code:r3rust/player/src/system/watchdog.rs,code:r3rust/player/src/system/standby.rs,code:r3rust/player/src/system/charge.rs,code:r3rust/player/src/system/clock.rs | A:main | S:按驱动页偏移选择后台页；卡状态按边沿上报，/proc/mounts 只在一处解析；心跳由界面线程发、读 uptime 与写盘在工作线程；电池线程每2秒按 step_charging_enabled 限充并读回，LIMIT 与基线不符即按当前目标恢复，写盘失败不更新 applied，温度接受至150℃，USB DAC 枚举时解除限流并跳过上限判断；校时/NTP成功或mem唤醒 resync 墙钟，仅改时成功清 clockOffset；事件用 events_since 遍历新记录，安静项不吞故障；无缓存启动保留 saved_state 供扫描后恢复；缓存专辑字段清制表符；待机等500ms，有省电关机/睡眠定时不睡 mem，面板未下电补FBIOBLANK(4)失败不睡，醒后重置 activity/last_beat 延迟1s删标记，写mem失败或射频未关成功取消睡眠并恢复射频；evdev 每轮最多读256次；ui-diag为nice15后台落盘并16KB缓冲；lit且suspended时重 wake_display；每帧丢弃不可见字形，卡状态与轮询经 ui_sync 交换；touch-mon读 Goodix IRQ/PA16与I2C ID，异常或节点丢失时解绑重绑重开event1，非亮屏清请求
+main.rs[EU9L]: F:驱动原生输入、帧调度与翻页，协调媒体播放、扫描、系统采样、待机恢复、触摸监控与诊断取证，空闲时调度快照预热 | R:code:r3rust/player/src/shell.rs,code:r3rust/player/src/font.rs,code:r3rust/player/src/playback.rs,code:r3rust/player/src/card_scan.rs,code:r3rust/player/src/panel_power.rs,code:r3rust/player/src/system/watchdog.rs,code:r3rust/player/src/system/standby.rs,code:r3rust/player/src/system/charge.rs | A:main | S:亮屏无待绘帧且输入等待超时、无脚本与输入时才调用 prepare_idle，传入和前台同源的单调毫秒数。先泵入异步字形再判断绘制，绘后清理离屏任务，静止且没有缺字才抓取静帧。触摸监控由后台发请求，主线程重绑。待机前关闭射频，唤醒后重置心跳并延后清理标记，充电使能看 step_charging_enabled
 media.rs[CD7L]: F:定义媒体身份、源元数据、无线端点、播放指令、毫秒跳转与共享快照 | R:code:r3rust/player/src/playback.rs,code:r3rust/player/src/audio.rs | A:PlaybackApi,Command,SharedState,Wireless | S:SeekRequest 新增毫秒目标与 new_ms/frame_at(rate) 供 CUE 精确跳转；预览复用数据契约，避免解码和 ALSA 依赖
 metadata.rs[DD6L]: F:读取本地音频标签与技术信息，识别伴随文件并维护缓存 | R:code:r3rust/player/src/bin/tagscan.rs | A:Tags,Tags::comments,Tags::read,companion,hash,Cache | S:专辑和所属歌手使用独立标签字段
 motion.rs[KU6L]: F:计算整数缓动、手势速度和惯性滚动及转场时间 | R:- | A:ease_out,ScrollState,Tween | S:归一化进度为0到1024，未越过触摸阈值不启动拖动
-offline_replay.rs[TU5T]: F:以合成时间回放曲库和输入场景并检查实际渲染与路由 | R:code:r3rust/player/stress113.sh | A:labelled_scenes_reach_expected_views | S:需5015首固定夹具，手工合成旧专辑标签，不可测真实显示延迟
+offline_replay.rs[TU5T]: F:用合成时间回放六类场景并核对交互结果，超时报告动作、路由、帧需求、资源等待和曲库状态 | R:code:r3rust/player/stress113.sh,code:r3rust/player/src/shell.rs | A:labelled_scenes_reach_expected_views | S:使用5015首固定夹具并合成224张旧专辑，要求同步字形，不能测量真机输入或翻页延迟
 panel_power.rs[IH7M]: F:协调 Goodix 手势开关与帧缓冲休眠唤醒，提供面板模式名供诊断 | R:code:r3rust/player/src/main.rs | A:mode_name | S:写入使用 on 而非数字1，回读为数字，休眠至恢复期间须保持选择不变；mode_name 只读当前模式供 ui-diag 分层日志
 peripherals.rs[IH5T]: F:后台读写板载指示灯预设并采集 USB 总线状态 | R:code:r3rust/player/src/shell/board.rs,code:r3rust/player/src/system/mounts.rs | A:lamp_read,lamp,bus | S:只接受关闭或板级预设模式，失败发布故障标记；U 盘是否挂载复用 system::mounts 的判定，不再自带挂载点前缀表
 phase.rs[KP6T]: F:从同步显示返回估算扫描相位及下次调度时点 | R:code:r3rust/player/src/main.rs | A:Phase::presented,Phase::reset,Phase::next | S:16234微秒周期仅适用校准模式，预测值不用作帧率证据
 playback.rs[AB7M]: F:串行处理媒体命令、切源、暂停、进度更新和跳转确认 | R:code:r3rust/player/src/media.rs,code:r3rust/player/src/audio.rs | A:PlaybackService | S:播放代次须最后发布，避免旧曲结束标记引发误切歌；跳转目标帧用 SeekRequest.frame_at 换算，保留 CUE 小数秒
 rate.rs[KB6M]: F:实现流式 WSOLA 保调变速与暂停包络 | R:code:r3rust/player/src/audio.rs | A:Rate::process,Rate::finish,Rate::reset,Envelope | S:双声道共用拼接点，原速旁路
-shell.rs[AU8L]: F:管理应用路由、转场、全局覆盖层、播放状态与元数据、设备状态字段与恢复，按字形代次限制快照重建并导出诊断快照 | R:code:r3rust/player/src/shell/app.rs,code:r3rust/player/src/shell/apps/mod.rs,code:r3rust/player/src/shell/preferences.rs,code:r3rust/player/src/media.rs | A:Shell::new,Shell::draw,Shell::needs_frame,Shell::start_memory_watch,Shell::refresh_mem_available,Shell::diag_flags_display | S:临时文件不覆盖断点，CUE 按毫秒定位并刷新曲目元数据；卡只读原因只展示，判定在 system::mounts；charge_limited/usb_dac/pd_line 只承载采样结论；diag_flags 只读关键状态；内存余量由 nice15 后台线程缓存；stop_playback 清恢复态与 seek，取消关闭保留底部锚点；快照占位保留，仅按字形代次与间隔重建，禁止逐帧重画
+shell.rs[AU8L]: F:管理应用路由、转场、覆盖层和前台绘制，处理播放恢复、快照预热与压力回收，提供界面诊断 | R:code:r3rust/player/src/shell/app.rs,code:r3rust/player/src/shell/apps/mod.rs,code:r3rust/player/src/shell/chrome.rs,code:r3rust/player/src/shell/preferences.rs,code:r3rust/player/src/media.rs | A:Shell::new,Shell::draw_frame,Shell::needs_frame,Shell::prepare_idle,Shell::maybe_trim_memory,Shell::poll_assets | S:普通应用只在锁屏、控制中心或播放抽屉遮挡时回放底图，桌面图层未就绪不能阻止前台绘制。转场缺底图须立即生成，已有快照只在空闲补字。回收保留桌面亮底图，内存恢复到12MiB可补暗底图。空闲也更新单调时钟，覆盖期间不调度隐藏表盘。主题、封面与曲库变化要同步清理相应失败记录
 studio.rs[DB6M]: F:为音频编辑、预览和 DSP 共享频段模型、调校参数与增益计算 | R:code:r3rust/player/src/eq.rs,code:r3rust/player/src/shell/apps/settings/lab/mod.rs | A:Band,MAX,FREQ | S:频率用赫兹，增益为十分之一分贝，Q 为百分之一，最多30段
 text_codec.rs[KL5T]: F:为本地文本解析提供 UTF16 字节序识别、UTF8 和 GBK 解码 | R:code:r3rust/player/src/gbk.rs | A:decode | S:-
 theme.rs[CU5M]: F:提供 Shell 深浅主题色、设计参数及矢量图标基础绘制 | R:code:r3rust/player/src/canvas.rs | A:Theme,icon,tint | S:-
@@ -202,7 +202,7 @@ ui_sync.rs[CR8M]: F:提供界面线程与后台线程间的非阻塞有界通道
 
 ===/<repository>/r3rust/player/src/bin/===
 apecheck.rs[XB4T]: F:对命令行指定的 APE 文件执行解码检查与计时 | R:code:r3rust/player/ape-decoder/src/decoder.rs | A:main | S:没有可检查文件或存在失败时返回失败
-render.rs[XU5L]: F:在宿主用模拟曲库或指定素材生成原生页面 PPM 预览 | R:code:r3rust/player/src/shell.rs,code:r3rust/player/src/font.rs,code:r3rust/player/src/system/mounts.rs | A:main | S:R3_SCENES 按空白分隔，需指定宿主可用字体与输出路径；只编入挂载表与事件流，电源与 Type-C 读取留给设备二进制；中文文字要 R3_UX_GLYPH_ASYNC=0 才会出现在 PPM
+render.rs[XU5L]: F:在宿主上使用模拟或指定素材输出原生界面预览，复用播放器的字形、非阻塞通道及电源状态模型 | R:code:r3rust/player/src/shell.rs,code:r3rust/player/src/font.rs,code:r3rust/player/src/ui_sync.rs,code:r3rust/player/src/system/charge.rs,code:r3rust/player/src/system/power.rs | A:main | S:R3_SCENES 用空白分隔，R3_OUT 指定输出目录，静态预览关闭异步字形，不运行硬件采样与充电控制线程
 tagscan.rs[XD4T]: F:低优先级读取现有曲库并预热独立标签缓存 | R:code:r3rust/player/src/metadata.rs | A:main | S:跳过伴随文件和重复路径，输出路径由首个参数提供
 
 ===/<repository>/r3rust/player/src/shell/===
@@ -210,10 +210,10 @@ app.rs[CU6M]: F:定义 Shell 应用的绘制、导航、手势取消和共享资
 artwork.rs[KU5T]: F:为构建期和运行时共用的占位封面生成整数像素及样式 | R:code:r3rust/player/build.rs,code:r3rust/player/src/shell/chrome.rs | A:render_style | S:预制尺寸仅作优化，非方形和未覆盖样式回退标量绘制
 board.rs[DH6M]: F:解释板级 USB 角色与预设 LED 模式并维护充电状态展示 | R:code:r3rust/player/src/peripherals.rs | A:UsbRole::detect,PATTERNS,LED_PATH | S:灯效使用原厂模式编号，不能直接写控制器寄存器
 card_guard.rs[RR7S]: F:按本机卡标识决定只读保护并检查目录枚举异常 | R:code:r3rust/player/src/card_scan.rs | A:read_only | S:恢复记录中的路径绝不可用作扫描黑名单，CID 只影响挂载模式
-chrome.rs[CU6L]: F:提供系统栏、设备状态、共享控件、占位封面资源展开与状态栏零堆分配格式化 | R:code:r3rust/player/src/shell.rs,code:r3rust/player/src/shell/artwork.rs | A:- | S:播放标记以是否已加载媒体为先决条件，生成索引来自构建输出；状态栏时钟/电量/音量格式化到栈缓冲不每帧分配，LO 用静态串；桌面快照含占位也保留，重建受字形代次与 150ms 门限约束，页面快照跳过时记录代次避免逐帧重画
+chrome.rs[CU6L]: F:绘制系统栏、共享控件与转场，生成桌面明暗底图和应用快照，按字形状态安排重试 | R:code:r3rust/player/src/shell.rs,code:r3rust/player/src/shell/artwork.rs,code:r3rust/player/src/font.rs | A:Shell::render_home_snapshot,Shell::draw_status_bar | S:桌面可暂存含占位符的底图，图层节流时即便没有新增缺字也要检查就绪状态。应用快照缺字不得入缓存。重试至少间隔150毫秒，代次未变且队列已空时只额外尝试一次
 energy.rs[DD6S]: F:按本地小时累积亮屏与播放组合的四类活动时间 | R:code:r3rust/player/src/shell/apps/settings/usage.rs | A:Activity::tick | S:墙钟只选时间桶，耗时使用单调时钟，不估算功率也不填补手工改时造成的空档
 preferences.rs[PD7L]: F:管理系统偏好、快捷控制、歌单、歌词偏移、定时和统计持久化 | R:code:r3rust/player/src/shell.rs,code:r3rust/player/src/shell/energy.rs | A:QUICK,Preferences,encode_offsets | S:逐曲歌词偏移单独存为 lyrics1，避免 r126 因未知行拒绝整个 lists1；standby 与 led 等开关类偏好缺省为 1，未写盘时按开启处理；恢复备份同步亮度并写回偏好；电量统计视图/日期/小时以 +day/+hour/+share 行持久化
-resume_tests.rs[TB6L]: F:回归断点恢复、分轨、输出切换、控制中心绘制和转场行为 | R:code:r3rust/player/src/shell.rs,code:r3rust/player/src/font.rs | A:- | S:控制中心缓存绘制用例未忽略，默认宿主测试也需可用字体；CUE 跳转断言保留毫秒目标
+resume_tests.rs[TB6L]: F:回归播放断点、分轨、输出与手势，覆盖低内存前台绘制、快照失效、空闲重试和异步字形完成 | R:code:r3rust/player/src/shell.rs,code:r3rust/player/src/shell/chrome.rs,code:r3rust/player/src/font.rs | A:- | S:须提供字体。冻结检查先抓静帧再核对内容区像素或实际绘制的标签页。固定预算用例关闭异步并在设置页执行，曲库会重设预算，异步验证须同时模拟绘制和空闲循环
 seek_pages.rs[KP6S]: F:跟踪两块物理显示页上的固定内容和进度局部重绘条件 | R:code:r3rust/player/src/shell.rs | A:- | S:截图与预览绘制不能填充真实页缓存，持有强引用避免地址重用导致误命中
 selection.rs[DD5S]: F:校验选中的卡内相对路径并支持可取消的扫描或照片任务 | R:code:r3rust/player/src/shell/apps/settings/picker.rs | A:- | S:路径相对 TF 卡，扫描和解码不在输入线程执行
 telemetry.rs[RO5S]: F:按需记录任务耗时、队列与缓存计数，支持并发采集及导出 | R:code:r3rust/player/src/shell.rs | A:enable,export,start,finish,count | S:事件容量 16384，满时统计丢弃，缓存查找单独累计，禁止在 UI 线程等待或逐次打印
@@ -224,11 +224,11 @@ zones.rs[DL5T]: F:提供城市名和时区转换偏移的生成表 | R:code:r3ru
 ===/<repository>/r3rust/player/src/shell/apps/===
 clock.rs[AU5L]: F:实现时钟表盘、时区选择、睡眠定时、日期时间编辑与网络校时入口 | R:code:r3rust/player/src/shell/apps/dial.rs,code:r3rust/player/src/shell/timepiece.rs | A:ClockApp::new | S:确认时间会直接改系统时钟并回写 RTC，clockOffset 只在写入成功后由主循环归零；日期页底部整条按钮为网络校时，旧的恢复系统时间已移除；时区列表滚动上限 3178
 dial.rs[KU5S]: F:为桌面和时钟共用表盘几何与抗锯齿绘制 | R:code:r3rust/player/src/canvas.rs | A:- | S:半度为角单位，从十二点顺时针计，偶数宽度中心落在像素间
-home.rs[AU7L]: F:管理六格分页桌面、快捷方式、组件位置、编辑拖动与缓存补字绘制 | R:code:r3rust/player/src/shell/apps/pager.rs,code:r3rust/player/src/shell/apps/icons.rs,code:r3rust/player/src/font.rs | A:HomeApp::new,paint_value | S:编辑时保存工作副本，完成才写布局；静态标签与数值统一在 paint_value 绘制，Field 捕获带须覆盖日期与组件标题以便补字重试
-icons.rs[KU5M]: F:按材质绘制预制桌面图块、图形、动态表盘和壁纸 | R:code:r3rust/player/assets/blur.565,code:r3rust/player/assets/lake.565 | A:sky,star,symbol,tile | S:壁纸按小端像素解包并分别懒加载
+home.rs[AU7L]: F:组织六格桌面翻页、图标和组件编辑、手势反馈、缺字补画及低内存绘制 | R:code:r3rust/player/src/shell/apps/pager.rs,code:r3rust/player/src/shell/apps/icons.rs,code:r3rust/player/src/font.rs | A:HomeApp::new,paint_value | S:桌面静止时按补字和表盘较早期限唤醒。低于9MiB回收图层，不足12MiB时未就绪图层改为实时绘制。完整亮底图只可复用静止应用格，按压、表盘和组件仍需实时绘制。普通应用格点击保留未按压底图用于转场
+icons.rs[KU5M]: F:按材质绘制预制桌面图块、图形、动态表盘和壁纸 | R:code:r3rust/player/src/canvas.rs,code:r3rust/player/assets/blur.565,code:r3rust/player/assets/lake.565 | A:sky,star,symbol,tile,timed_tile | S:原尺寸120像素使用按行混合，小尺寸时钟仍按表盘专用路径缩放，壁纸按小端像素解包并分别懒加载
 lock.rs[DU5S]: F:绘制锁屏播放状态并处理屏保与传输操作 | R:code:r3rust/player/src/shell.rs | A:Shell::start_saver | S:传输控制不触发解锁
 mod.rs[FU4T]: F:声明内置时钟、桌面、文件管理、音乐、设置及工具应用模块 | R:code:r3rust/player/src/shell.rs | A:clock,home,shelf,library,player,settings | S:-
-pager.rs[KP7L]: F:按屏幕时序插值真实触点并合成桌面左右滑动图块，缓存桌面位图与补字重试 | R:code:r3rust/player/src/shell/apps/home.rs,code:r3rust/player/src/shell/apps/icons.rs | A:Deck | S:壁纸固定，平移已绘制行后再画实时表针；缺字形只重画媒体卡、数值带、图标标题与静态标签，不能让 retry_text 退回整层重建；补字标记按 pending_hits 差值判定，补完即清 retry_text/retry_fields；大卡片遇占位字形不写 media stamp，Deck::ready 要求无重试标志；缺字重画按字形代次变化立即重试，否则限流 120ms
+pager.rs[KP7L]: F:插值桌面触点并合成固定壁纸与平移图层，按内容签名和字形进度更新卡片与文字，验证回收后画面 | R:code:r3rust/player/src/shell/apps/home.rs,code:r3rust/player/src/shell/apps/icons.rs,code:r3rust/player/src/font.rs | A:Deck,Deck::retry_deadline | S:同内容同字形代次补字限流120毫秒，取传入的绘制时间，不能吞掉内容变化。缺字时局部更新，含占位符不写媒体戳且不能报告就绪。回收后的按压与时钟像素以实时绘制为对照
 player.rs[AU7L]: F:管理全屏播放器、传输手势、进度、收藏、队列和异步歌词信息 | R:code:r3rust/player/src/shell/apps/player_cover.rs,code:r3rust/player/src/shell/apps/player_panels.rs,code:r3rust/player/src/shell/apps/player_sheet.rs,code:r3rust/player/src/shell/apps/player_words.rs | A:PlayerApp | S:打开与下滑关闭的转场由宿主管理，歌词与信息读取绑定当前曲目
 player_cover.rs[DU5L]: F:处理播放页封面条带、工具模式与封面区域交互 | R:code:r3rust/player/src/shell/apps/player.rs | A:- | S:封面中心距357设备像素
 player_panels.rs[DU6L]: F:实现播放器内面板动作与队列编辑拖动 | R:code:r3rust/player/src/shell/apps/player.rs | A:- | S:拖动过程中不重启解码，松手后才提交位置
@@ -270,7 +270,7 @@ mod.rs[AU7L]: F:管理半屏系统键盘、拼音候选、按压反馈与输入�
 pinyin.rs[KL6L]: F:实现全拼简拼候选、分词、隔音符和汉字反查，后台维护曲库用户词索引 | R:code:r3rust/player/src/shell/input/dict.rs,code:r3rust/player/src/shell/input/mod.rs | A:candidates,auto_separate,initial_mask,syllable | S:词表必须按全拼升序以支持二分前缀，后台待处理曲库以最新快照替换，保留混合文字和多读音的匹配能力
 
 ===/<repository>/docs/===
-DEV-BOARD.md[SQ6S]: F:跟踪 r145 系统底座的阶段划分、验收口径与提交前检查，记录 P0–P5 交付、限制、待机唤醒、桌面文字、滑动卡屏、触摸冻结自恢复与五轮复核修复 | R:code:docs/hardware/frames-r144.md,code:r3rust/player/src/system/standby.rs,code:r3rust/player/src/system/charge.rs,code:r3rust/player/src/system/event.rs,code:r3rust/player/src/ui_sync.rs,code:r3rust/player/src/font.rs,code:r3rust/player/src/shell/apps/library/mod.rs | A:- | S:只有实测达标才标通过，取证与限制分开；充电走 step_charging_enabled，旧 LIMIT=0 清理且与基线不符即恢复，PD 写限流停用；校时/唤醒 resync；浅待机前清 jzfb；wlan0 未 down 或有定时挂起不睡 mem；触摸探针+重绑自恢复；时钟仅网络校时，统计视图持久化，USB DAC 不充电；快照仅按字形代次重建
+DEV-BOARD.md[SQ6S]: F:跟踪系统底座、触控唤醒和界面性能，记录 r145 前台冻结复现、快照修复、真机回归及超限帧 | R:code:r3rust/player/src/shell.rs,code:r3rust/player/src/shell/apps/pager.rs,code:r3rust/player/src/shell/resume_tests.rs,code:docs/hardware/frames-r144.md | A:- | S:第二版冻结回归在暂停状态完成，1570 个手势内间隔仍有 5 个超过 55 fps 预算，不得视为播放中或长时性能验收
 README.md[SG5T]: F:按开发任务组织运行指南、原型、硬件报告与历史记录 | R:code:docs/DEV-BOARD.md | A:- | S:历史结论按原批次保存
 
 ===/<repository>/r3rust/player/r3eq/===
@@ -285,7 +285,7 @@ explore.rs[AU5L]: F:组织音乐子页面、动作及各层滚动状态，经 ar
 focus.rs[KU6S]: F:按滚动方向和行程收起或恢复音乐库页面控件 | R:code:r3rust/player/src/shell/apps/library/draw.rs | A:- | S:滚动坐标始终以展开页头为基准，动效改变裁剪以免行跳动
 gesture.rs[DU6L]: F:处理音乐库标签、历史、分组详情、歌曲与迷你条的命中和动作 | R:code:r3rust/player/src/shell/apps/library/mod.rs,code:r3rust/player/src/shell/apps/library/detail.rs | A:LibHit | S:搜索与详情叠加时清除动作需恢复先前范围
 group.rs[DB7L]: F:按专辑、歌手与目录构造曲库分组，提供拼音过滤与视图排序 | R:code:r3rust/player/src/shell/apps/library/mod.rs | A:SongViewId::same_view,song_id_matches,Scope,Group | S:缓存命中不比较请求代次，发布后台结果必须核对包括代次在内的完整身份
-mod.rs[AU7L]: F:协调曲库标签、详情、异步视图、列表惯性、资源预热与界面零分配缓存 | R:code:r3rust/player/src/shell/apps/library/group.rs,code:r3rust/player/src/shell/apps/library/gesture.rs,code:r3rust/player/src/shell/apps/library/draw.rs,code:r3rust/player/src/ui_sync.rs,code:r3rust/player/src/font.rs | A:LibraryApp | S:初始目录投影可能跨帧，后台分组就绪后再解析目标；row_text 固定环槽且保留标签容量；歌曲行位图/字符串与封面 key/path 池循环复用；封面用 Vec+gen 淘汰旧 epoch 不 clone 键；6 种行占位封面首次绘制预生成；界面热路径不分配
+mod.rs[AU7L]: F:协调音乐库分页、详情、后台搜索与封面请求，管理滚动绘制和行文本缓存 | R:code:r3rust/player/src/shell/apps/library/group.rs,code:r3rust/player/src/shell/apps/library/gesture.rs,code:r3rust/player/src/shell/apps/library/draw.rs,code:r3rust/player/src/ui_sync.rs,code:r3rust/player/src/font.rs | A:LibraryApp | S:512个行槽分别为标题、副标题预留128和96字节，可扩容。列表绘制覆盖调用方字形预算，滚动时1500微秒、静止时6000微秒，结束恢复无限预算。后台搜索发布须验证请求身份
 playlists.rs[AU5L]: F:管理歌单根页、智能歌单、自建列表与名称输入处理 | R:code:r3rust/player/src/shell/preferences.rs | A:- | S:-
 sleeve.rs[KU5T]: F:按横向距离绘制唱片架的透视封面与边缘明暗 | R:code:r3rust/player/src/canvas.rs | A:draw | S:纹理横坐标用透视校正，源像素不足跳过
 tags.rs[RD5S]: F:按需读取有限标签数据生成曲库分类并支持后台取消，通过 ui_sync 通道异步回传结果 | R:code:r3rust/player/src/metadata.rs | A:- | S:不在界面线程遍历卡或解码封面；分类结果经容量 8 的 ui_sync 通道回传，界面只 try_recv

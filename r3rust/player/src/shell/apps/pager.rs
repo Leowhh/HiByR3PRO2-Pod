@@ -515,6 +515,10 @@ impl Layer {
     }
 }
 impl Deck {
+    pub(super) fn retry_deadline(&self) -> Option<u64> {
+        self.retry_gen.map(|_| self.retry_at)
+    }
+
     pub(super) fn ready(&self) -> bool {
         self.key.is_some() && !self.retry_text && !self.retry_fields
     }
@@ -603,22 +607,16 @@ impl Deck {
         c: &mut Canvas,
         f: &mut Text,
         offset: i32,
+        now: u64,
     ) -> bool {
         let busy = a.press.is_some() || a.slide.is_some() || a.overlay.is_some();
         let paper = h.prefs.get("paper");
-        let fgen = f.generation();
-        // 缺字待补时不要每帧重画卡片与文字；字形代次变化（后台字形到达）
-        // 立即重试，否则最多每 120ms 重试一次。
-        let retry_wait = (self.retry_text || self.retry_fields)
-            && self.retry_at != 0
-            && h.now < self.retry_at
-            && self.retry_gen == Some(fgen);
-        if !retry_wait && (self.key.is_none() || !busy) {
+        if self.key.is_none() || !busy {
             let (layout, key) = Self::signatures(a, h);
-            if self.key == Some(key) && !self.retry_text && !self.retry_fields {
+            // 只节流同一份内容的补字。布局、壁纸、卡片数值变化不能被吞掉。
+            let retry_wait = self.retry_gen == Some(f.generation()) && now < self.retry_at;
+            if self.key == Some(key) && (self.ready() || retry_wait) {
                 self.refresh_at = None;
-                self.retry_gen = None;
-                self.retry_at = 0;
             } else if self.refresh_at.is_none()
                 && self.key.is_some()
                 && self.layout == Some(layout)
@@ -644,7 +642,7 @@ impl Deck {
                 self.retry_text = pending;
                 self.retry_fields = pending;
                 self.retry_gen = pending.then(|| f.generation());
-                self.retry_at = if pending { h.now.saturating_add(120) } else { 0 };
+                self.retry_at = if pending { now.saturating_add(120) } else { 0 };
                 self.key = Some(key);
             } else if self.key.is_none() || self.refresh_at.is_none() {
                 // 整层重建要 40-80ms。R3_PROF 下打出触发原因，避免在解锁路径上
@@ -698,7 +696,7 @@ impl Deck {
                 self.retry_text = pending;
                 self.retry_fields = pending;
                 self.retry_gen = pending.then(|| f.generation());
-                self.retry_at = if pending { h.now.saturating_add(120) } else { 0 };
+                self.retry_at = if pending { now.saturating_add(120) } else { 0 };
                 #[cfg(test)]
                 {
                     self.builds += 1;
@@ -751,6 +749,36 @@ impl Deck {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "requires R3_FONT and R3_UX_GLYPH_ASYNC=0"]
+    fn trimmed_home_preserves_pressed_icons_and_live_clock() {
+        let (mut a, mut h) = (HomeApp::new(), Shell::new());
+        h.lock = 0;
+        h.route = Route::Home;
+        h.mem_available_kb = Some(18 * 1024);
+        a.grid = Grid([2, 5, 3, 4, 1, 6, 12, 12, 13, 13, 17, 17]);
+        let mut font = Text::load().unwrap();
+        let mut bright = vec![0; W * H];
+        h.device.time = "12:00".into();
+        a.grid_frame(&mut h, &mut Canvas::new(&mut bright, W, 480, 720), &mut font, 0);
+        assert!(a.deck.ready());
+        h.mem_available_kb = Some(8 * 1024);
+        h.device.time = "03:30".into();
+        a.touch_down(&mut h, 348, 342, 100);
+        let mut expected = vec![0; W * H];
+        let mut actual = vec![0; W * H];
+        let wall = h.wall();
+        a.live_grid(&mut h, &mut Canvas::new(&mut expected, W, 480, 720), &mut font, 120);
+        assert!(expected != bright);
+        h.home_snap = Some(bright);
+        a.grid_frame(&mut h, &mut Canvas::new(&mut actual, W, 480, 720), &mut font, 120);
+        let diff = actual.iter().zip(&expected).filter(|(a,b)| a != b).count();
+        if wall == h.wall() { assert_eq!(diff, 0); } else { assert!(diff < 360); }
+        assert_eq!(a.deck.bytes(), 0);
+        a.touch_up(&mut h, 348, 342, 165);
+        assert!(h.home_snap.is_some() && h.surface.is_some());
+    }
+
     #[test]
     #[ignore = "requires R3_FONT and deterministic glyph rasterization"]
     fn two_desks_keep_stationary_pixels_and_do_not_rebuild_during_motion() {
@@ -830,7 +858,7 @@ mod tests {
         let mut frame = vec![0; W * H];
         let mut c = Canvas::new(&mut frame, W, W as i32, H as i32);
         h.draw(&mut c, &mut f, 10);
-        h.prepare_idle(&mut f);
+        h.prepare_idle(&mut f, 10);
         assert!(h.home_snap.is_some() && h.home_dim_snap.is_some());
         let bright = h.home_snap.as_ref().unwrap().as_ptr();
         let dim = h.home_dim_snap.as_ref().unwrap().as_ptr();
@@ -840,7 +868,7 @@ mod tests {
         for now in [250, 266, 348, 465] {
             h.draw(&mut c, &mut f, now);
             assert!(h.in_motion());
-            h.prepare_idle(&mut f);
+            h.prepare_idle(&mut f, now);
             assert!(h.home_snap.is_none() && h.home_dim_snap.is_none());
         }
         assert_eq!(h.home_spares[0].as_ref().unwrap().as_ptr(), bright);
@@ -848,7 +876,7 @@ mod tests {
         h.draw(&mut c, &mut f, 490);
         assert!(!h.in_motion());
         assert!(h.home_snap.is_none() && h.home_dim_snap.is_none());
-        h.prepare_idle(&mut f);
+        h.prepare_idle(&mut f, 490);
         assert!(h.home_snap.is_some() && h.home_dim_snap.is_some());
         assert_eq!(h.home_snap.as_ref().unwrap().as_ptr(), bright);
         assert_eq!(h.home_dim_snap.as_ref().unwrap().as_ptr(), dim);
@@ -1507,10 +1535,17 @@ mod tests {
         // No background job and no external generation change. Rendering
         // the same incomplete screen must retry the visible labels.
         f.set_glyph_budget(u32::MAX);
-        a.grid_frame(&mut h, &mut c, &mut f, 200);
+        let hits = f.pending_hits();
+        for t in [16, 50, 119] {
+            a.grid_frame(&mut h, &mut c, &mut f, t);
+            assert_eq!(f.pending_hits(), hits);
+            assert_eq!(f.generation(), initial);
+            assert_eq!(a.wake_after_ms(t), Some(120 - t));
+        }
+        a.grid_frame(&mut h, &mut c, &mut f, 120);
         assert!(f.generation() > initial);
         f.take_pending_touched();
-        a.grid_frame(&mut h, &mut c, &mut f, 320);
+        a.grid_frame(&mut h, &mut c, &mut f, 240);
         assert!(!a.deck.retry_text);
         assert_eq!(a.deck.key, Some(Deck::state(&a, &h, &f)));
     }

@@ -27,19 +27,19 @@ mod motion;
 mod shell;
 #[path = "../theme.rs"]
 mod theme;
-// 预览只需要挂载表与事件流：shell 的只读标记引用了它们。电源与 Type-C
-// 读取要连真机节点，留给设备二进制。
+#[path = "../ui_sync.rs"]
+mod ui_sync;
+// 共用设备端的状态类型和文案，预览不启动采样或硬件控制线程。
 #[allow(dead_code)]
-#[path = "../system/mounts.rs"]
-pub mod system_mounts;
-#[allow(dead_code)]
-#[path = "../system/event.rs"]
-pub mod system_event;
-#[allow(unused_imports)]
+#[path = "../system"]
 mod system {
-    pub use super::system_event as event;
-    pub use super::system_mounts as mounts;
+    pub mod charge;
+    pub mod event;
+    pub mod mounts;
+    pub mod power;
 }
+
+fn ui_diag(line: &str) { eprintln!("{line}"); }
 
 use canvas::Canvas;
 use font::Text;

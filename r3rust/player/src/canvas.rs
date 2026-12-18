@@ -202,6 +202,27 @@ impl<'a> Canvas<'a> {
         self.rect(0, 0, self.w, self.h, c);
     }
 
+    // Native launcher assets are little-endian RGB565 followed by an alpha
+    // plane. Clip once per tile. The low-memory path has no cached layers.
+    pub(crate) fn blend_tile_120(&mut self, data: &[u8; 43200], x: i32, y: i32) {
+        let left = x.max(self.clip.0);
+        let right = (x + 120).min(self.clip.2);
+        if left >= right { return; }
+        let width = (right - left) as usize;
+        let (colors, mask) = data.split_at(28800);
+        for dy in y.max(self.clip.1)..(y + 120).min(self.clip.3) {
+            let src = ((dy - y) * 120 + left - x) as usize;
+            let dest = dy as usize * self.stride + left as usize;
+            let row = &mut self.buf[dest..dest + width];
+            let pixels = colors[2 * src..2 * (src + width)].chunks_exact(2);
+            for ((dst, pixel), &alpha) in row.iter_mut().zip(pixels).zip(&mask[src..src + width]) {
+                if alpha == 0 { continue; }
+                let fg = u16::from_le_bytes([pixel[0], pixel[1]]);
+                *dst = if alpha == 255 { fg } else { blend565(*dst, fg, alpha as u32) };
+            }
+        }
+    }
+
     /// 把一张 `mw`×`mh` 的 8 位覆盖率图（字形）在 (dx,dy) 处混色。
     ///
     /// 逐像素调 `blend` 也行，但字形是每帧成千上万个像素，这里把裁剪做成
@@ -1392,5 +1413,30 @@ fn exact_ring_spans_include_one_pixel_boundary() {
             b.ring_spans(radius+3,radius+2,radius,thick,0x64ef);
             assert!(old == new, "r={radius} thick={thick}");
         }
+    }
+}
+
+#[test]
+fn native_tile_matches_scalar_blending_with_clips_and_padding() {
+    let mut data = [0u8; 43200];
+    for (i, byte) in data.iter_mut().enumerate() {
+        *byte = ((i * 119 + i / 13) & 255) as u8;
+    }
+    for (x, y) in [(9, 21), (-52, -15), (123, 86), (205, 180)] {
+        let mut expected = vec![0xabcd; 197 * 176];
+        let mut actual = expected.clone();
+        let mut a = Canvas::new(&mut expected, 197, 185, 176);
+        let mut b = Canvas::new(&mut actual, 197, 185, 176);
+        a.set_clip(6, 7, 170, 156);
+        b.set_clip(6, 7, 170, 156);
+        b.blend_tile_120(&data, x, y);
+        for i in 0..14400 {
+            let alpha = data[28800 + i];
+            if alpha != 0 {
+                a.blend(x + (i % 120) as i32, y + (i / 120) as i32,
+                    u16::from_le_bytes([data[2*i], data[2*i+1]]), alpha as u32);
+            }
+        }
+        assert!(actual == expected, "tile at {x},{y}");
     }
 }

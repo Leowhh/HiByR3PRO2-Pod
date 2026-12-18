@@ -160,7 +160,8 @@ impl RowText {
         RowText {
             track: usize::MAX,
             width: 0,
-            labels: (warmed_string(160), warmed_string(96)),
+            // 仅缓存一行省略后的文字。512 个槽共预留 112 KiB，长文本仍可扩容。
+            labels: (warmed_string(128), warmed_string(96)),
         }
     }
 }

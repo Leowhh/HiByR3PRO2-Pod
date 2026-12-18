@@ -753,18 +753,14 @@ pub struct Shell {
     pub(crate) diag_capture_count: u32,
     /// R3_PROF 下打印慢帧的二级拆分；默认关闭，不影响正常绘制。
     pub(crate) diag_prof: bool,
-    /// 上次预热桌面缓存的时刻（ms），限制失败重试的频率。
-    home_warm_at: u64,
-    /// 上次绘制桌面快照时的字形代次；只有字形发生变化才重画含占位的快照。
-    home_retry_gen: Option<u64>,
-    /// 当前桌面快照里是否含占位字形，待字形代次变化后重建。
-    home_snap_pending: bool,
+    /// 仅含占位字形的快照需要补画，正常快照不轮询。
+    home_retry: Option<SnapshotRetry>,
     last_input: u64,
     snap: Option<Vec<u16>>,
     snap_route: Option<Route>,
     snap_cache: Vec<(Route, Vec<u16>)>,
     /// 因含占位字形而跳过的 APP 快照及其字形代次。
-    snap_retry: Vec<(Route, u64)>,
+    snap_retry: Vec<(Route, SnapshotRetry)>,
     /// 压力回收节流：避免后台预热与封面解码反复创建/释放同一份快照。
     last_mem_trim: Option<std::time::Instant>,
     /// /proc/meminfo 最多每秒读取一次，避免空闲主循环反复打开文件。
@@ -964,9 +960,7 @@ impl Shell {
             diag_capture_us: 0,
             diag_capture_count: 0,
             diag_prof: std::env::var_os("R3_PROF").is_some(),
-            home_warm_at: 0,
-            home_retry_gen: None,
-            home_snap_pending: false,
+            home_retry: None,
             last_input: 0,
             snap: None,
             snap_route: None,
@@ -1144,6 +1138,7 @@ impl Shell {
         telemetry::count("evict", "pressure_trim", self.tracks_revision,
                          self.snap_cache.len() + self.last_frames.len(), released);
         self.snap_cache.clear();
+        self.snap_retry.clear();
         self.home_spares = [None, None];
         self.home_dim_snap = None;
         // last_frames/snap 只用于再次进入 APP 的冻结画面，丢掉后可走实时绘制。
@@ -1200,6 +1195,7 @@ impl Shell {
         self.sheet_p = 0;
         self.sheet_anim = None;
         self.surface = None;
+        self.home_retry = None;
         self.home_snap = None;
         self.home_dim_snap = None;
         self.drag = Drag::None;
@@ -1286,6 +1282,7 @@ impl Shell {
         self.home_page = Shell::app_page(route);
         self.page_off = -self.home_page * W;
         self.snap_route = None;
+        self.home_retry = None;
         self.home_snap = None;
         self.home_dim_snap = None;
         self.surface = Some(Surface {
@@ -1302,6 +1299,7 @@ impl Shell {
         self.home_page = Shell::app_page(route);
         self.page_off = -self.home_page * W;
         self.snap_route = None;
+        self.home_retry = None;
         self.home_snap = None;
         self.home_dim_snap = None;
         self.surface = Some(Surface {
@@ -1402,12 +1400,14 @@ impl Shell {
         self.snap = None;
         self.snap_route = None;
         self.last_frames.retain(|(r, _)| *r != Route::Library && *r != Route::NowPlaying);
+        self.snap_retry.retain(|(r, _)| *r != Route::Library && *r != Route::NowPlaying);
         self.snap_cache
             .retain(|(r, _)| *r != Route::Library && *r != Route::NowPlaying);
     }
 
     /// 桌面布局变了：转场复用的桌面快照已经过期。
     pub(crate) fn invalidate_home(&mut self) {
+        self.home_retry = None;
         // A second invalidation at the end of a slide must not drop spares
         // already parked on release. Never consult these as a screenshot.
         let keep = self.mem_available_kb.is_some_and(|kb| kb>=9*1024);
@@ -1506,6 +1506,7 @@ impl Shell {
         self.snap = None;
         self.snap_route = None;
         self.last_frames.retain(|(r, _)| *r != Route::Library && *r != Route::NowPlaying);
+        self.snap_retry.retain(|(r, _)| *r != Route::Library && *r != Route::NowPlaying);
         self.snap_cache
             .retain(|(r, _)| *r != Route::Library && *r != Route::NowPlaying);
     }
@@ -1773,7 +1774,8 @@ impl Shell {
 
     /// 某个 APP 是否还欠帧（自己的滚动惯性、补间）。
     fn hidden_clock(&self,route:Route)->bool{
-        matches!(route, Route::Clock|Route::Home) && (self.route!=route || self.saver_since.is_some() || self.detail.is_some() || self.surface.is_some())
+        matches!(route, Route::Clock|Route::Home) && (self.route!=route || self.saver_since.is_some()
+            || self.detail.is_some() || self.surface.is_some() || self.sheet_p > 0 || self.modal_p > 0)
     }
     pub(crate) fn home_left(&self)->i32{
         self.apps.iter().flatten().find_map(|app|app.home_left()).unwrap_or(-999)
@@ -1861,16 +1863,19 @@ impl Shell {
             || self.page_anim.is_some() || self.app_animating(self.route, self.now)
     }
 
-    pub fn prepare_idle(&mut self, text: &mut Text) {
+    pub fn prepare_idle(&mut self, text: &mut Text, now: u64) {
+        // 没有触摸或前台绘制时，重试期限也必须按单调时钟推进。
+        self.now = now;
         // Snapshot and dimming cost two full frames. A swipe invalidates
         // the old desktop on release and at rest. Do this work only after
         // idle, never on a moving frame or on its final presentation.
         // draw_surface still has an on-demand fallback for a fast launch.
         // 停在锁屏时也要预热：桌面第一次绘制要 40ms 以上，放到解锁跟手动画里
         // 会直接吞掉三个扫描周期。锁屏期间画的是不可见缓存，不影响用户画面。
-        // 桌面缓存没建好（开机内存紧张）时按 1.5s 重试，让解锁后第一帧不再
-        // 现场重画整页。
-        let warm_due = self.home_snapshot_retry_due(text);
+        let warm_due = self.home_snap.is_none()
+            || self.home_retry.is_some_and(|retry| retry.due(text, now))
+            // 压力回收保留亮底图。内存恢复后再补暗底图和桌面图层。
+            || (self.home_dim_snap.is_none() && self.mem_available_kb.is_some_and(|kb| kb >= 12 * 1024));
         if warm_due && self.lock_anim.is_none() && !self.in_motion()
             && self.sheet_p == 0 && self.modal_p == 0 && !self.input.active()
             && self.power.is_none() && self.saver_since.is_none()
@@ -3460,7 +3465,7 @@ impl Shell {
             self.detail=Some(d);
         } else if let Some(s) = self.surface {
             // 转场底下的桌面是静止的：每次转场只渲染一次。
-            if self.home_snapshot_retry_due(font) {
+            if self.home_snap.is_none() {
                 self.render_home_snapshot(font);
             }
             if let Some(hs) = self.home_dim_snap.as_ref().or(self.home_snap.as_ref()) {
@@ -3498,11 +3503,10 @@ impl Shell {
                 } else {
                     self.last_frame_for(under)
                 };
-                // 锁屏底下的桌面是静止的；桌面缓存没建好时（开机内存紧张）也
-                // 先用快照。现场绘制要 40-70ms，塞进解锁跟手动画会一次吞掉两到
-                // 四个扫描周期。缓存由空闲重试补建，建好后自动改回实时绘制。
-                let frozen_desk = self.lock > 0 || !self.home_deck_ready();
-                if let Some(buf) = base.filter(|_| covered || frozen_desk) {
+                // 只有被锁屏、抽屉或控制中心遮住的底层才能复用静帧。
+                // 桌面图层被回收或正在补字时，前台应用仍须响应输入并实时绘制。
+                // 桌面本身也要回到 draw，才能重建图层或走低内存实时绘制。
+                if let Some(buf) = base.filter(|_| covered || self.lock > 0) {
                     c.blit_rows(buf,W as usize,0,visible);
                     if under!=Route::Home {Self::clear_frozen_chrome(c,buf,0,0);}
                 } else {
@@ -3599,11 +3603,13 @@ impl Shell {
     pub fn set_dark(&mut self, dark: bool) {
         self.th = if dark { Theme::dark() } else { Theme::light() };
         self.th.accent=self.accent();
+        self.home_retry = None;
         self.home_snap = None;
         self.home_dim_snap = None;
         self.snap = None;
         self.snap_route = None;
         self.snap_cache.clear();
+        self.snap_retry.clear();
         self.last_frames.clear();
         // 让各 APP 丢掉按旧配色渲染的缓存。
         self.each_app(|app, _host| app.on_theme_changed());

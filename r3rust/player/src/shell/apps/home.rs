@@ -132,7 +132,7 @@ pub struct HomeApp {
     scroll: i32,
     picker:crate::motion::ScrollState,
     next_jiggle: u64,
-    next_second: Option<u64>,
+    next_redraw: Option<u64>,
     press: Option<Press>,
     finger: (i32, i32),
     lift: Option<usize>,
@@ -171,7 +171,7 @@ impl HomeApp {
             adding: 0,
             scroll:0,picker:Default::default(),
             next_jiggle: 0,
-            next_second: None,
+            next_redraw: None,
             press: None,
             finger: (0, 0),
             lift: None,
@@ -654,7 +654,6 @@ impl HomeApp {
     fn open(&mut self, h: &mut Shell, id: u8, rect: Rect, now: u64) {
         let r = route(id);
         self.view = View::Desk;
-        h.invalidate_home();
         if r == Route::NowPlaying && (id==19 || h.playback.is_loaded()) {
             h.open_player(now);
             if matches!(id,13|19) {
@@ -838,8 +837,17 @@ impl HomeApp {
             // tracking_page() must see the real deck, not its empty stand-in.
             let offset=self.display_offset(now);
             let mut deck=std::mem::take(&mut self.deck);
-            let ok=deck.frame(self,h,c,f,offset);
-            if ok{deck.painted_left=Some(offset-self.page as i32*480);}
+            let ok=deck.frame(self,h,c,f,offset,now);
+            if ok {
+                deck.painted_left=Some(offset-self.page as i32*480);
+                if h.route == Route::Home && self.press.is_none() && self.slide.is_none()
+                    && self.overlay.is_none()
+                {
+                    if let Some(at) = deck.retry_deadline() {
+                        self.next_redraw = Some(self.next_redraw.map_or(at, |t| t.min(at)));
+                    }
+                }
+            }
             self.deck=deck;
             if ok{self.dots(c,false);return}
         }
@@ -930,12 +938,22 @@ impl HomeApp {
                     -1
                 }
             }
-            if !edit
-                && self
-                    .press
-                    .as_ref()
-                    .is_some_and(|p| !p.moved && self.slot(p.x, p.y) == Some(i))
+            let pressed = !edit && self.press.as_ref()
+                .is_some_and(|p| !p.moved && self.slot(p.x, p.y) == Some(i));
+            // Pressure trimming keeps the bright backdrop. Reuse only the
+            // stationary app cells. Clocks, widgets and press feedback stay live.
+            if !pressed && !edit && offset == 0 && self.slide.is_none()
+                && self.overlay.is_none() && self.lift.is_none() && self.settle.is_none()
+                && matches!(self.grid.0[i], 1 | 2 | 4..=9 | 16) && h.home_retry.is_none()
             {
+                if let Some(bg) = h.home_snap.as_ref().filter(|b| b.len() == 480 * 720) {
+                    let x = (i % 2) * 240;
+                    let y = 55 + (i % 6 / 2) * 204;
+                    c.blit_at(&bg[y * 480 + x..], 480, x as i32, y as i32, 240, 204, 255);
+                    continue;
+                }
+            }
+            if pressed {
                 r.y += 3;
             }
             self.item(h, c, f, i, r)
@@ -1037,12 +1055,12 @@ impl App for HomeApp {
     fn draw(&mut self, h: &mut Shell, c: &mut Canvas, f: &mut Text, now: u64) {
         // Only the visible live dial needs a second tick. Do not wake the
         // display for clocks on other pages or when an overlay covers them.
-        self.next_second=None;
+        self.next_redraw=None;
         if self.view==View::Desk && self.overlay.is_none() && h.route==Route::Home
             && self.grid.0[self.first()..self.first()+6].iter().any(|id| matches!(*id,3|12)) {
             let sub=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default().subsec_millis() as u64;
-            self.next_second=Some(now+1000-sub);
+            self.next_redraw=Some(now+1000-sub);
         }
         if let Some((list,side,pos))=self.list_position(now) {
             let saved=self.view;
@@ -1130,7 +1148,13 @@ impl App for HomeApp {
         let from=self.lift.map(|i| self.floating(i));
         let old_page = self.page;
         let Some(p) = self.press.take() else { return };
-        h.invalidate_home();
+        // Launching from a grid of apps does not change the layout. Keep the
+        // clean, unpressed backdrop for the first frame of the transition.
+        if self.view != View::Desk || p.moved || p.held || overlay.is_some()
+            || self.grid.0[self.first()..self.first()+6].iter().any(|id| matches!(id, 10 | 12..=14 | 17..=20))
+        {
+            h.invalidate_home();
+        }
         if self.view==View::Picker(0)&&p.y>=249&&!p.horizontal &&
             self.picker.up(&mut self.scroll,h.gvy,GROUPS[0].len()as i32*82-448,now){return;}
         let (dx, dy) = (x - p.x, y - p.y);
@@ -1268,7 +1292,7 @@ impl App for HomeApp {
                 !p.horizontal && !p.held && !p.feedback).map(|p|p.at.saturating_add(55).saturating_sub(now));
             let refresh=self.deck.refresh_at.map(|t|t.saturating_sub(now));
             return press.into_iter().chain(feedback).chain(refresh)
-                .chain(self.next_second.map(|t|t.saturating_sub(now))).min();
+                .chain(self.next_redraw.map(|t|t.saturating_sub(now))).min();
         }
         press
     }
