@@ -44,7 +44,7 @@ use std::os::raw::{c_int, c_void};
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::process::Stdio;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -418,6 +418,147 @@ fn goodix_irqs() -> u32 {
                 .and_then(|v| v.parse().ok())
         })
         .unwrap_or(0)
+}
+
+const GOODIX_DRV: &str = "/sys/bus/i2c/drivers/Goodix-TS";
+const GOODIX_DEV: &str = "1-0014";
+const TOUCH_LOW_CONFIRM: Duration = Duration::from_millis(350);
+const TOUCH_PROBE_PERIOD: Duration = Duration::from_secs(15);
+
+#[repr(C)]
+struct I2cMsg {
+    addr: u16,
+    flags: u16,
+    len: u16,
+    buf: *mut u8,
+}
+
+#[repr(C)]
+struct I2cRdwrIoctlData {
+    msgs: *mut I2cMsg,
+    nmsgs: u32,
+}
+
+/// 只读 Goodix 产品 ID (0x8140..0x8143)；实测返回 ASCII "967\0"。
+/// 仅当亮屏空闲且无触摸中断一段时间后调用，不参与热路径。
+fn goodix_product_id() -> Option<[u8; 4]> {
+    const I2C_RDWR: libc::c_ulong = 0x0707;
+    let fd = unsafe {
+        libc::open(b"/dev/i2c-1\0".as_ptr() as _, libc::O_RDWR)
+    };
+    if fd < 0 { return None; }
+    let mut addr = [0x81u8, 0x40];
+    let mut out = [0u8; 4];
+    let mut msgs = [
+        I2cMsg { addr: 0x14, flags: 0, len: 2, buf: addr.as_mut_ptr() },
+        I2cMsg { addr: 0x14, flags: 1, len: 4, buf: out.as_mut_ptr() },
+    ];
+    let mut data = I2cRdwrIoctlData { msgs: msgs.as_mut_ptr(), nmsgs: 2 };
+    let r = unsafe { libc::ioctl(fd, I2C_RDWR as _, &mut data) };
+    unsafe { libc::close(fd); }
+    if r < 0 { return None; }
+    Some(out)
+}
+
+/// Goodix TS 挂在 i2c-1，驱动把中断脚 PA16 配成 IRQ。驱动异常时会把中断
+/// 屏蔽但保留 INT 低电平，仅靠 /proc/interrupts 只能看到“计数不动”。
+fn ensure_gpio_debugfs() -> bool {
+    let gpio = "/sys/kernel/debug/gpio";
+    if Path::new(gpio).exists() { return true; }
+    let _ = std::fs::create_dir_all("/sys/kernel/debug");
+    unsafe {
+        libc::mount(
+            b"none\0".as_ptr() as _,
+            b"/sys/kernel/debug\0".as_ptr() as _,
+            b"debugfs\0".as_ptr() as _,
+            0,
+            ptr::null(),
+        );
+    }
+    Path::new(gpio).exists()
+}
+
+/// Some(true)=INT 持续拉低未被驱动取走；Some(false)=空闲高电平；None=不可读。
+fn goodix_int_low() -> Option<bool> {
+    let s = std::fs::read_to_string("/sys/kernel/debug/gpio").ok()?;
+    let l = s.lines().find(|l| l.contains("GTP INT"))?;
+    let mut it = l.split_whitespace();
+    while let Some(w) = it.next() {
+        if w == "in" { return Some(it.next() == Some("lo")); }
+    }
+    None
+}
+
+fn open_input_path(name: &str) -> c_int {
+    match CString::new(name) {
+        Ok(c) => unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_NONBLOCK) },
+        Err(_) => -1,
+    }
+}
+
+struct TouchReset {
+    step: u8,
+    at: Instant,
+    retries: u32,
+}
+
+const TOUCH_REQ_NONE: u8 = 0;
+const TOUCH_REQ_LOW: u8 = 1;
+const TOUCH_REQ_DEAD: u8 = 2;
+static TOUCH_MON_ACTIVE: AtomicBool = AtomicBool::new(false);
+static TOUCH_REQ: AtomicU8 = AtomicU8::new(TOUCH_REQ_NONE);
+
+/// 在后台低优先级线程读 /proc/interrupts、debugfs GPIO 与 I2C 产品 ID，
+/// 避免界面热路径反复分配和做系统调用。只在亮屏、面板运行且触摸节点有效时
+/// 工作；发现 INT 低电平卡住或控制器不应答就通知界面线程复位。
+fn spawn_touch_monitor(gpio_debug: bool) {
+    let _ = std::thread::Builder::new().name("touch-mon".into()).spawn(move || {
+        unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 15); }
+        let mut baseline = true;
+        let mut last_count = 0u32;
+        let mut last_irq = Instant::now();
+        let mut alive_next = Instant::now();
+        loop {
+            if !TOUCH_MON_ACTIVE.load(Ordering::Relaxed) {
+                baseline = true;
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+            if baseline {
+                last_count = goodix_irqs();
+                last_irq = Instant::now();
+                alive_next = last_irq + TOUCH_PROBE_PERIOD;
+                baseline = false;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+            if !TOUCH_MON_ACTIVE.load(Ordering::Relaxed) {
+                baseline = true;
+                continue;
+            }
+            let count = goodix_irqs();
+            if count != last_count {
+                last_count = count;
+                last_irq = Instant::now();
+                alive_next = last_irq + TOUCH_PROBE_PERIOD;
+                continue;
+            }
+            let idle = last_irq.elapsed();
+            if gpio_debug && idle >= TOUCH_LOW_CONFIRM && goodix_int_low() == Some(true) {
+                TOUCH_REQ.store(TOUCH_REQ_LOW, Ordering::Relaxed);
+                baseline = true;
+                continue;
+            }
+            if idle >= TOUCH_PROBE_PERIOD && Instant::now() >= alive_next {
+                alive_next = Instant::now() + TOUCH_PROBE_PERIOD;
+                let alive = goodix_product_id()
+                    .is_some_and(|id| id != [0; 4] && id != [0xff; 4]);
+                if !alive {
+                    TOUCH_REQ.store(TOUCH_REQ_DEAD, Ordering::Relaxed);
+                    baseline = true;
+                }
+            }
+        }
+    });
 }
 
 /// evdev 时间戳在不同内核/驱动上可能来自 monotonic 或 realtime。只接受
@@ -2663,7 +2804,9 @@ fn main() {
     let mut remote_fd=None;
     let ev_names = ["/dev/input/event1", "/dev/input/event0", "/dev/input/event2", "/dev/input/event3"];
     let mut fds: Vec<c_int> = Vec::new();
+    let mut input_paths: Vec<&'static str> = Vec::new();
     let mut panel_fd = None;
+    let mut panel_slot: Option<usize> = None;
     for name in ev_names {
         let remote=name=="/dev/input/event3";
         if remote && read_trim("/sys/class/input/event3/device/name").as_deref()!=Some("earpods_adc"){continue}
@@ -2674,9 +2817,11 @@ fn main() {
                 let input = name.trim_start_matches("/dev/input/");
                 if read_trim(&format!("/sys/class/input/{input}/device/name")).as_deref() == Some("goodix-ts") {
                     panel_fd = Some(fd);
+                    panel_slot = Some(fds.len());
                 }
                 if remote { remote_fd=Some(fd); shell.device.wired_keys=true; }
                 fds.push(fd);
+                input_paths.push(name);
             }
         }
     }
@@ -2690,6 +2835,10 @@ fn main() {
         && std::env::var_os("R3_UX_INPUT").is_none_or(|v| v != "0");
     eprintln!("ux input absolute+event_time={ux_input}");
     let mut touches: Vec<_> = fds.iter().map(|_| touch::Stream::default()).collect();
+    let gpio_debug = ensure_gpio_debugfs();
+    spawn_touch_monitor(gpio_debug);
+    let mut touch_reset: Option<TouchReset> = None;
+    let mut touch_retry_at = Instant::now();
     let mut touch_pos = (0, 0);
     let mut gesture_moves: i64 = 0;
     let mut display = display_policy::Display::new();
@@ -2890,10 +3039,113 @@ fn main() {
             }
         }
         script_stage_us = t_script_stage.elapsed().as_micros() as u64;
+        // Goodix 驱动异常时可能屏蔽中断却把 INT 留在低电平，或控制器不应答；
+        // 后台 touch-mon 线程发现后置请求位，界面线程在这里完成解绑/重绑
+        // Goodix-TS（触发驱动完整复位与重新配置）并重开 event 节点。
+        let mut touch_timer_us: Option<u64> = None;
+        let touch_now = Instant::now();
+        let mut touch_start: Option<&'static str> = None;
+        if let Some(mut rs) = touch_reset.take() {
+            TOUCH_MON_ACTIVE.store(false, Ordering::Relaxed);
+            if touch_now >= rs.at {
+                match rs.step {
+                    1 => {
+                        if let Err(e) = std::fs::write(format!("{GOODIX_DRV}/bind"), GOODIX_DEV) {
+                            ui_diag(&format!("touch_recover bind_err={e}"));
+                        }
+                        rs.step = 2;
+                        rs.at = touch_now + Duration::from_millis(80);
+                        rs.retries = 0;
+                        touch_reset = Some(rs);
+                    }
+                    _ => {
+                        let newfd = panel_slot.map(|slot| open_input_path(input_paths[slot])).unwrap_or(-1);
+                        if newfd >= 0 {
+                            if let Some(slot) = panel_slot {
+                                fds[slot] = newfd;
+                                touches[slot] = touch::Stream::default();
+                                panel_fd = Some(newfd);
+                                TOUCH_REQ.store(TOUCH_REQ_NONE, Ordering::Relaxed);
+                                ui_diag(&format!("touch_recover ok fd={newfd} retries={}", rs.retries));
+                                touch_reset = None;
+                            } else {
+                                unsafe { libc::close(newfd); }
+                                touch_reset = None;
+                            }
+                        } else {
+                            rs.retries += 1;
+                            if rs.retries % 20 == 0 {
+                                let _ = std::fs::write(format!("{GOODIX_DRV}/bind"), GOODIX_DEV);
+                                ui_diag(&format!("touch_recover reopen_wait retries={}", rs.retries));
+                            }
+                            rs.at = touch_now + Duration::from_millis(50);
+                            touch_reset = Some(rs);
+                        }
+                    }
+                }
+            } else {
+                touch_reset = Some(rs);
+            }
+            if let Some(rs) = touch_reset.as_ref() {
+                touch_timer_us = Some(rs.at.saturating_duration_since(touch_now).as_micros() as u64 + 500);
+            } else {
+                touch_timer_us = Some(1_000);
+            }
+        } else if display.lit && !fb.panel.suspended() && panel_slot.is_some() {
+            if panel_fd.is_none() {
+                if touch_now >= touch_retry_at { touch_start = Some("fd_lost"); }
+            } else {
+                TOUCH_MON_ACTIVE.store(true, Ordering::Relaxed);
+                if touch_now >= touch_retry_at {
+                    match TOUCH_REQ.swap(TOUCH_REQ_NONE, Ordering::Relaxed) {
+                        TOUCH_REQ_LOW => touch_start = Some("gpio_low"),
+                        TOUCH_REQ_DEAD => touch_start = Some("i2c_dead"),
+                        _ => {}
+                    }
+                } else {
+                    TOUCH_REQ.store(TOUCH_REQ_NONE, Ordering::Relaxed);
+                    touch_timer_us = Some(3_000_000);
+                }
+            }
+        } else {
+            TOUCH_MON_ACTIVE.store(false, Ordering::Relaxed);
+        }
+        if let Some(reason) = touch_start {
+            let low_before = if gpio_debug { goodix_int_low() } else { None };
+            match std::fs::write(format!("{GOODIX_DRV}/unbind"), GOODIX_DEV) {
+                Ok(_) => {
+                    TOUCH_MON_ACTIVE.store(false, Ordering::Relaxed);
+                    TOUCH_REQ.store(TOUCH_REQ_NONE, Ordering::Relaxed);
+                    if let Some(slot) = panel_slot {
+                        let old = fds[slot];
+                        if old >= 0 { unsafe { libc::close(old); } }
+                        fds[slot] = -1;
+                        touches[slot] = touch::Stream::default();
+                    }
+                    panel_fd = None;
+                    touch_reset = Some(TouchReset {
+                        step: 1,
+                        at: touch_now + Duration::from_millis(50),
+                        retries: 0,
+                    });
+                    ui_diag(&format!(
+                        "touch_recover start reason={reason} low={low_before:?}"
+                    ));
+                    touch_timer_us = Some(50_500);
+                }
+                Err(e) => {
+                    ui_diag(&format!("touch_recover unbind_err={e} reason={reason}"));
+                    touch_retry_at = touch_now + Duration::from_secs(3);
+                    TOUCH_REQ.store(TOUCH_REQ_NONE, Ordering::Relaxed);
+                    touch_timer_us = Some(3_000_000);
+                }
+            }
+        }
         let mut set: libc::fd_set = unsafe { std::mem::zeroed() };
         unsafe { libc::FD_ZERO(&mut set) };
         let mut maxfd = -1;
         for &fd in &fds {
+            if fd < 0 { continue; }
             unsafe { libc::FD_SET(fd, &mut set) };
             if fd > maxfd {
                 maxfd = fd;
@@ -2938,7 +3190,7 @@ fn main() {
         let volume_us = None;
         let progress_us = shell.progress_visible()
             .then(|| Duration::from_millis(250).saturating_sub(last_progress.elapsed()).as_micros() as u64);
-        let timer_us = [shell.quiet_wait_us(now), progress_us].into_iter().flatten().min();
+        let timer_us = [shell.quiet_wait_us(now), progress_us, touch_timer_us].into_iter().flatten().min();
         // The cached desktop draws in one scan. Keep evdev in select and
         // collect contacts for that scan instead of painting an old point
         // immediately after the previous pan. Initial touch, release and
@@ -2996,8 +3248,11 @@ fn main() {
         let mut input_batch_events = 0u64;
         let mut input_backlog_events = 0u64;
         let mut backlog_known = true;
-        for (stream, &fd) in touches.iter_mut().zip(&fds) {
-            let panel = panel_fd == Some(fd);
+        for idx in 0..fds.len() {
+            let fd = fds[idx];
+            if fd < 0 { continue; }
+            let panel = panel_slot == Some(idx);
+            let stream = &mut touches[idx];
             if uxprobe {
                 let mut readable: libc::c_int = 0;
                 if unsafe { libc::ioctl(fd, libc::FIONREAD, &mut readable) } != 0 {
@@ -3031,6 +3286,18 @@ fn main() {
                 };
                 if let Some(t_read) = t_read {
                     input_read_us = input_read_us.saturating_add(t_read.elapsed().as_micros() as u64);
+                }
+                if n < 0 {
+                    let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+                    if err == libc::ENODEV || err == libc::EIO || err == libc::EBADF {
+                        unsafe { libc::close(fd); }
+                        fds[idx] = -1;
+                        if panel_slot == Some(idx) {
+                            panel_fd = None;
+                            ui_diag(&format!("touch_fd_lost err={err}"));
+                        }
+                    }
+                    break;
                 }
                 if n != size_of::<InputEvent>() as isize {
                     break;
@@ -3460,6 +3727,9 @@ fn main() {
                             Err(e) => {
                                 system::event::report(monotonic_us() / 1000, system::event::Kind::Power,
                                     "standby_fail", e);
+                                // suspend_radios() 已按睡前状态关了 Wi-Fi/蓝牙；
+                                // 写 mem 失败不睡眠，必须把外设恢复回来。
+                                system::standby::spawn_recovery();
                                 standby_since = None;
                                 activity = clock;
                                 dirty = true;
