@@ -4,10 +4,7 @@ use super::*;
 use std::{
     collections::BTreeMap,
     fs::File,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
+    sync::atomic::{AtomicBool, Ordering},
 };
 pub(super) const FACETS: [&str; 5] = ["音乐流派", "年代与年份", "作曲家", "高解析度", "音频格式"];
 use crate::metadata::Tags;
@@ -18,7 +15,7 @@ pub(super) struct Index {
     pub data: Option<Results>,
     pub formats: Groups,
     pub failed: bool,
-    pub rx: Option<mpsc::Receiver<Option<Results>>>,
+    pub rx: Option<crate::ui_sync::UiReceiver<Option<Results>>>,
     stop: Arc<AtomicBool>,
 }
 impl Drop for Index {
@@ -49,7 +46,7 @@ impl Index {
             return;
         }
         self.failed = false;
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = crate::ui_sync::channel(8);
         let tracks = h.tracks.clone();
         self.stop = Arc::new(AtomicBool::new(false));
         let stop = self.stop.clone();
@@ -112,7 +109,7 @@ impl Index {
     pub fn poll(&mut self) -> bool {
         let Some(rx) = &self.rx else { return false };
         match rx.try_recv() {
-            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(crate::ui_sync::TryRecvError::Empty) => return false,
             Ok(data) => self.data = data,
             Err(_) => self.failed = true,
         }

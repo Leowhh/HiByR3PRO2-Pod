@@ -105,8 +105,8 @@ fn groups_are_not_clickable_until_published_and_cancel_on_tab_change() {
 #[test]
 fn track_change_keeps_old_work_in_budget_until_drained() {
     let mut lib = LibraryApp::new();
-    let (req, jobs) = std::sync::mpsc::sync_channel(ART_INFLIGHT);
-    let (results, rx) = std::sync::mpsc::channel();
+    let (req, jobs) = crate::ui_sync::channel(ART_INFLIGHT);
+    let (results, rx) = crate::ui_sync::channel(64);
     lib.art_req = req;
     lib.art_rx = rx;
     lib.art_requests_enabled = true;
@@ -118,7 +118,7 @@ fn track_change_keeps_old_work_in_budget_until_drained() {
     lib.on_tracks_changed(&mut fixture(8));
     lib.request_art("row0", "new", 40);
     assert!(lib.assets_pending() && jobs.try_recv().is_err());
-    for (epoch,key,_,_) in old { results.send((epoch,key,None)).unwrap(); }
+    for (epoch,key,path,_) in old { results.send((epoch,key,path,None)).unwrap(); }
     assert!(lib.poll_art() && lib.art.is_empty());
     assert_eq!(lib.art_inflight, 0);
     lib.request_art("row0", "new", 40);
@@ -128,7 +128,7 @@ fn track_change_keeps_old_work_in_budget_until_drained() {
 #[test]
 fn sizes_revisions_negative_entries_and_thumb_slots_are_isolated() {
     let mut lib = LibraryApp::new();
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, rx) = crate::ui_sync::channel(64);
     lib.art_rx = rx;
     let row = "/music/a".to_string();
     let head = LibraryApp::sized_key(&row, HEAD_COVER);
@@ -136,13 +136,13 @@ fn sizes_revisions_negative_entries_and_thumb_slots_are_isolated() {
     assert_ne!(row, head);
     assert_ne!(head, grid);
     lib.art_epoch = 1;
-    lib.art_pending.insert(row.clone());
-    tx.send((0, row.clone(), Some(vec![123]))).unwrap();
+    lib.art_pending.insert(art_key_hash(&row));
+    tx.send((0, row.clone(), String::new(), Some(vec![123]))).unwrap();
     lib.poll_art();
-    assert!(lib.art_pending.contains(&row) && lib.art.is_empty());
+    assert!(lib.art_pending.contains(&art_key_hash(&row)) && lib.art.is_empty());
     for i in 0..100 {
-        tx.send((1, format!("failed{i}"), None)).unwrap();
-        tx.send((1, format!("ok{i}"), Some(vec![1]))).unwrap();
+        tx.send((1, format!("failed{i}"), String::new(), None)).unwrap();
+        tx.send((1, format!("ok{i}"), String::new(), Some(vec![1]))).unwrap();
         lib.poll_art();
         let size = 8 + i % 32;
         let j = lib.thumb_index(&row, size);
@@ -152,7 +152,7 @@ fn sizes_revisions_negative_entries_and_thumb_slots_are_isolated() {
     assert_eq!(lib.art.len(), ART_CAP + NEGATIVE_CAP);
     assert_eq!(lib.thumb_slots.len(), THUMB_CAP);
     assert_eq!(lib.thumbs.len(), THUMB_CAP);
-    assert!(!lib.art.contains_key("ok0") && !lib.art.contains_key("failed0"));
+    assert!(!lib.art_contains("ok0") && !lib.art_contains("failed0"));
 }
 
 #[test]
@@ -379,7 +379,7 @@ fn exit_persists_latest_history_volume_and_queue_without_partial_file() {
 #[test]
 fn grid_warmup_is_nonblocking_exact_and_transfers_into_the_existing_cap() {
     let mut lib = LibraryApp::new();
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let (tx, rx) = crate::ui_sync::channel(1);
     lib.grid_warm = Some(rx);
     lib.take_grid_warmup();
     assert!(lib.grid_warm.is_some());
@@ -546,7 +546,7 @@ fn prepared_albums_equal_the_original_and_stale_batches_are_ignored() {
     for (a, b) in first.iter().zip(&reference.albums) {
         assert_eq!((&a.key,&a.name,&a.extra,a.count,&a.sample), (&b.key,&b.name,&b.extra,b.count,&b.sample));
     }
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let (tx, rx) = crate::ui_sync::channel(1);
     lib.prepared_albums = Some(rx);
     tx.try_send(first).unwrap();
     lib.tab = Tab::Albums;
@@ -554,7 +554,7 @@ fn prepared_albums_equal_the_original_and_stale_batches_are_ignored() {
     assert_eq!(lib.albums.len(), 251);
     assert!(lib.group_build.is_none() && lib.prepared_albums.is_none());
     assert!(lib.hit_content(100, 240).is_some());
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let (tx, rx) = crate::ui_sync::channel(1);
     lib.prepared_albums = Some(rx);
     tx.try_send(stale).unwrap();
     host.tracks_revision += 1;
@@ -575,7 +575,7 @@ fn oversized_or_delayed_album_preparation_falls_back_without_blocking() {
     lib.group_build_chunked = true;
     let host = fixture(501);
     lib.sync(&host);
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let (tx, rx) = crate::ui_sync::channel(1);
     lib.prepared_albums = Some(rx);
     lib.tab = Tab::Albums;
     lib.sync(&host);
@@ -591,7 +591,6 @@ fn oversized_or_delayed_album_preparation_falls_back_without_blocking() {
 fn text_cache_handles_overflow_collisions_and_width_changes() {
     let mut font = Text::load().unwrap();
     let mut lib = LibraryApp::new();
-    lib.text_limit = true;
     let host = fixture(ROW_TEXT_CAP*3);
     for i in 0..host.tracks.len() {
         let tr = &host.tracks[i];
@@ -639,18 +638,18 @@ fn mini_update_matches_full_header_after_drawer_consumes_cover() {
 #[test]
 fn mixed_album_and_song_cache_respects_pixel_and_count_limits() {
     let mut lib = LibraryApp::new();
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, rx) = crate::ui_sync::channel(64);
     lib.art_rx = rx;
     for i in 0..80 {
         let side = if i < 32 { GRID_COVER } else { 64 };
         let key = format!("test-cover-{i}");
-        tx.send((lib.art_epoch, key.clone(), Some(vec![1; (side * side) as usize]))).unwrap();
+        tx.send((lib.art_epoch, key.clone(), String::new(), Some(vec![1; (side * side) as usize]))).unwrap();
         assert!(lib.poll_art());
-        assert!(lib.art[&key].is_some());
-        assert!(lib.art_order.len() <= ART_CAP);
-        assert!(lib.art.values().flatten().map(Vec::len).sum::<usize>() <= ART_PIXEL_BUDGET);
+        assert!(lib.art_px(&key).is_some());
+        assert!(lib.art.iter().filter(|e| e.px.is_some()).count() <= ART_CAP);
+        assert!(lib.art.iter().filter_map(|e| e.px.as_ref()).map(Vec::len).sum::<usize>() <= ART_PIXEL_BUDGET);
     }
-    assert!(!lib.art.contains_key("test-cover-0"));
+    assert!(!lib.art_contains("test-cover-0"));
 }
 
 #[test]

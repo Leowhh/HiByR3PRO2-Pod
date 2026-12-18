@@ -121,6 +121,22 @@ P5 交付（2026-12-18）：应用级浅待机改为硬件级深度待机（内�
 - **列表文字一块一块出现、快滑要等（已优化）**：① 新增 `Text::keep_pending_jobs()`，每帧绘制后只保留当前帧仍访问到的占位字形任务，快速滑动时已离开视口的旧行进任务直接从 deferred 队列丢弃，不再把新露出行的字拖到上百个旧字形之后；② `pump_async` 每帧最多发布字形 8→32，结果队列 24→48，减少字形按小批逐帧冒出的颗粒感；③ 字形线程 nice 15→5（仍低于音频 nice 0，高于后台写盘/扫描 15），滑动/惯性期间也能及时补字。真机验证：曲库内快速上滑到新的韩文/日文列表，松手后连拍帧中 7 行新字形均已显示完整。
 - 验证：宿主 379 通过 / 24 忽略，另跑两条桌面补字忽略用例（`incomplete_rasterization_is_retried_without_a_new_generation`、`changing_digits_retry_without_rebuilding_static_cards`）通过；交叉编译产物 sha256 `83f82e7aee3fdc55a61aecc33a1b353e1e5cc6fcb39af1b3c1e0b30a490ad4d1`（7724408 字节）已上机，进程 pid 5268 稳定、无 panic、触摸与滚动正常。
 
+列表滑动偶发卡屏修复（2026-12-18，r145）：深度定位曲库/列表快速滑动偶发卡顿与文字缺失，收敛界面热路径阻塞。
+
+- **观察到的现象与定位**：曲库 Songs/Albums 快速滑动时偶发 30–300 ms 长帧；`ui-diag.log` 的 stall 行显示卡顿集中在 `list_ms` / `draw_ms`，部分帧 `drawcpu_ms` 仅 3–6 ms、`drawflt=0/0`、`gapflt=0/0`（线程未跑满 CPU、无页错误，属于睡眠阻塞）。此前已定位的根因与本轮新增修复如下：
+  1. **UI 与后台线程通道优先级反转**：std mpsc 的 `try_send/try_recv` 在槽位竞争时自旋/`sched_yield`，单核上 nice -12 的界面线程会饿死 nice 5/15 的字体、封面、搜索、波形、蓝牙后台线程。新增 `ui_sync`：界面侧只用 `try_lock`，拿不到锁立即按空/满返回，后台侧才允许 Condvar 睡眠；已替换字形任务/结果、封面任务/结果、搜索、音频波形预览、蓝牙状态等通道。**过程中曾引入并修复一个致命回归**：`UiReceiver::try_recv/recv` 弹出元素后没有 `notify_one()`，字形结果队列满后后台 worker 永久睡眠，界面占位字形不再补齐，表现为列表文字大面积缺失；补上唤醒后截图中英文、数字、中文全部正常。
+  2. **界面线程内存状态读取与回收**：新增 nice15 后台内存观察线程，读取 `/proc/meminfo` 的 MemAvailable 写入原子变量 `MEM_AVAILABLE_KB`；界面不再每秒同步读 `/proc/meminfo` 或在低内存时触发 `discard_transient`，回收加 1.5 s 无输入门限，避开滑动过程。`ui_diag` 落盘改为异步线程，界面热路径不再同步写 UBIFS。
+  3. **界面热路径堆分配与分配器锁**：musl 全局分配器锁也会与 nice 5/15 后台线程形成优先级反转。逐项去掉滚动热路径分配：状态栏时钟/电量/音量改栈缓冲区（`clock_text`/`decimal_str`/静态字符串）；`draw_index` 改栈编码；`draw_albums`/`draw_group_rows`/`draw_mini` 复用 `draw_key/draw_name/draw_sub/draw_sample` 并预置 384 字节容量，`ellipsize_into` 写已有字符串；`row_text` 改固定环槽，所有槽位预置标题/副标题字符串容量，缺歌手时直接借用 `album_label()` 不再临时构造 String；歌曲行位图缓存与字符串池回收复用；封面缓存改 `Vec<ArtEntry>` + 固定哈希 + key/path 字符串池（请求/结果/淘汰/旧 epoch 均归还复用），去除 order VecDeque、pending HashSet、collect Vec 与 String clone；`pending_keys` 保留容量（`clear_pending_keys`/`take_pending_keys_into`，预分配 1024）避免 chrome 重建后 `mem::take` 归零导致滚动帧内 HashSet 扩容/分配；`pump_async` 逐条发布不再构造 batch Vec；`queue_async` 延迟队列满时置 `retry_sync` 请求后续帧重试，避免占位永久留白；歌曲行占位封面 6 种样式在首次进入曲库绘制时预生成。
+  4. **启动预触页实验的回退**：排查中曾尝试 `Text::prefault` 触页所有 HashMap 以及启动预填 11 块歌曲行位图（约 1 MB），实测把 MemAvailable 从约 13–15 MB 压到 5–6 MB，测试探针自身的 `UxFrame` ring（约 3.1 MB 匿名页，wrapper 强制开启且不可修改）渐进触页会造成 tail 回收长帧，反而放大测试中的卡顿；已撤回 `prefault` 与行位图启动预填，只保留零分配修复与小块字符串/池预热。最终版本启动后 MemAvailable 约 8–15 MB（此前低到 5.6 MB）。
+- **真机验证（最终二进制）**：交叉编译产物 sha256 `2c438e0ce77cb759da792586c9e8f0c35eaca2d939a9d72f968b54daf328bba0`，7,601,540 字节，已部署 `/usr/data/r3dev/r3player.bin` 并核对设备 sha256 一致；宿主 `cargo test --locked --bin r3player -- --test-threads=1` **379 passed / 0 failed / 24 ignored**。
+  - 曲库 Songs 三轮（正常、nice0 CPU 抢占、再一轮 nice0），每轮 25 次真实上滑（`qa-evinj 240 450 240 250 110 5`，间隔 0.3 s）：
+    - 正常：`frames=786 dur=12760ms gap_avg=16 gap_max=17 draw_max=1`，无 stall，MemAvailable 9,468 kB；
+    - 抢占 1：`frames=809 dur=13133ms gap_avg=16 gap_max=16 draw_max=1`，无 stall，MemAvailable 10,256 kB；
+    - 抢占 2：`frames=821 dur=13328ms gap_avg=16 gap_max=17 draw_max=2`，无 stall，MemAvailable 8,440 kB。
+  - 专辑页 Albums 15 次快速滑动：`frames=491 dur=7971ms gap_avg=16 gap_max=16 draw_max=1`，无 stall，MemAvailable 7,676 kB；截图中 480×720 专辑网格封面、标题、歌手名完整。
+  - 回归检查：Songs 顶部/滚动后截图文字与真实专辑封面完整，快速滑动停止后占位字形补齐；Albums 滚动后文字/封面完整；`/tmp/r142-run.log` 与 `supervisor.log` 无 panic，守护无 hang/误杀，pid 3860 稳定；测试后已清理设备上的临时抓屏文件和测试脚本，并切回歌曲页。
+- **观察与推断边界**：本轮确认的是“界面线程通道自旋/分配器锁/同步读内存与写盘”造成的阻塞路径，最终版本在上述真机负载下全部达到 55–60 fps（gap 16–17 ms）且无 stall。未再做内核/驱动/刷新率/CPU 调频改动；wrapper 探针 `R3_UXPROBE=1` 与 `UxFrame` ring 行为保持原样，后续若在极低内存（MemAvailable <8 MB）下复测，应优先区分 tail 触页回收与 `list_ms` 内阻塞。
+
 ## 下一次提交前
 1. 在同一份源码上更新版本，跑宿主测试和受影响的页面预览。确认新增的资源、锁文件、测试或本地依赖都能被 Git 收录。
 2. 交叉编译后记录程序指纹。涉及硬件行为的改动按[调试指南](guides/device.md)验证，并核对重启后的 ADB 和播放器进程。

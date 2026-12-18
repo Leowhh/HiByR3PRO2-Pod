@@ -620,11 +620,11 @@ impl LibraryApp {
             }
             let g = &self.albums[id];
             let key = Self::sized_key(&g.key, GRID_COVER);
-            if !self.art.contains_key(&key) {
+            if !self.art_contains(&key) {
                 let path = g.sample.clone();
                 self.request_art(&key, &path, GRID_COVER)
             }
-            let px = if let Some(Some(px)) = self.art.get(&key) {
+            let px = if let Some(px) = self.art_px(&key) {
                 px
             } else {
                 let style = self.albums[id].key.clone();

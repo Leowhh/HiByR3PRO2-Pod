@@ -72,8 +72,8 @@ pub struct Text {
     generation: u64,
     pending_touched: bool,
     pending_keys: std::collections::HashSet<GlyphKey>,
-    async_tx: Option<std::sync::mpsc::SyncSender<GlyphJob>>,
-    async_rx: Option<std::sync::mpsc::Receiver<(GlyphKey, Glyph)>>,
+    async_tx: Option<crate::ui_sync::UiSender<GlyphJob>>,
+    async_rx: Option<crate::ui_sync::UiReceiver<(GlyphKey, Glyph)>>,
     inflight: std::collections::HashSet<GlyphKey>,
     speculative: std::collections::HashSet<GlyphKey>,
     deferred_jobs: std::collections::VecDeque<GlyphJob>,
@@ -149,6 +149,29 @@ fn has_glyph(font: &FontRef<'static>, ch: char) -> bool {
     font.glyph_id(ch) != GlyphId(0)
 }
 
+/// 后台把 mmap 回退字库逐页读入页缓存：否则首次滚动到含回退字符（韩文/泰文）
+/// 的曲名时，界面线程的缺字测量会触发闪存主缺页，偶尔出现 30–50ms 卡帧。
+/// 只读页缓存、不增加匿名内存；线程优先级与其它后台线程相同。
+fn warm_mmap_pages(data: &'static [u8], label: &'static str) {
+    if data.len() < 64 * 1024 {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("font-warm".into()).spawn(move || {
+        unsafe {
+            let _ = libc::setpriority(libc::PRIO_PROCESS, 0, 15);
+        }
+        let ptr = data.as_ptr();
+        let len = data.len();
+        let mut off = 0usize;
+        while off < len {
+            // 每页触碰一个字节，把该页读进共享页缓存。
+            unsafe { let _ = std::ptr::read_volatile(ptr.add(off)); }
+            off += 4096;
+        }
+        eprintln!("font: warmed {label} {} bytes", len);
+    });
+}
+
 /// 只读 mmap 回退字库：页面由页缓存支撑，内存紧张时内核可回收再用时重读，
 /// 不会像 `read` 那样整份变成匿名内存（设备只有 56MB 且无 swap）。
 fn open(path: &str) -> Option<&'static [u8]> {
@@ -187,6 +210,9 @@ fn main_font_data(path: &str) -> Option<&'static [u8]> {
         let (key, bytes) = FIXTURE.get_or_init(|| (path.to_owned(), load()));
         if key == path && bytes.is_some() { return *bytes; }
     }
+    // 主字库必须常驻匿名内存：界面线程测量字形宽度/判定缺字会随机访问整份
+    // 6.5MB 字库表，改 mmap 后每次翻新字符都触发主缺页从闪存读回（实测
+    // 16 秒滑动增加 402 次主缺页、绘制尖峰 33–66ms）。
     load()
 }
 
@@ -205,10 +231,12 @@ impl Text {
                 let glyph_async = std::env::var_os("R3_UX_LEGACY").map(|v| v == "0").unwrap_or(true)
                     && std::env::var_os("R3_UX_GLYPH_ASYNC").map(|v| v != "0").unwrap_or(true);
                 let (async_tx, async_rx) = if glyph_async {
-                    let (job_tx, job_rx) = std::sync::mpsc::sync_channel::<GlyphJob>(24);
+                    // 界面侧只用 try_send/try_recv，绝不在 std mpsc 的槽位
+                    // 忙等上被低优先级字形线程反向拖住。
+                    let (job_tx, job_rx) = crate::ui_sync::channel::<GlyphJob>(24);
                     // When the UI cannot drain results, only the worker may
                     // wait. At most 24 queued, one running and 48 ready jobs.
-                    let (done_tx, done_rx) = std::sync::mpsc::sync_channel(48);
+                    let (done_tx, done_rx) = crate::ui_sync::channel(48);
                     std::thread::spawn(move || {
                         unsafe {
                             // 音频线程 nice 0、界面 nice -12；字形线程降到 5：
@@ -229,21 +257,23 @@ impl Text {
                 let mut text = Text {
                     font,
                     fallbacks: (0..FALLBACKS.len()).map(|_| Slot::Unloaded).collect(),
-                    which: HashMap::new(),
+                    // 预分配：滚动时逐字形/逐行走哈希表扩容会在界面线程上做堆分配，
+                    // 一旦与低优先级工作线程争用分配器锁就会造成几十毫秒卡顿。
+                    which: HashMap::with_capacity(ADVANCE_CACHE_CAP),
                     reuse_metrics: std::env::var_os("R3_UX_REUSE_METRICS").is_some_and(|v| v == "1"),
-                    cache: HashMap::new(),
-                    advance_cache: HashMap::new(),
+                    cache: HashMap::with_capacity(GLYPH_CACHE_CAP),
+                    advance_cache: HashMap::with_capacity(ADVANCE_CACHE_CAP),
                     budget_us: u32::MAX,
                     spent_us: 0,
                     generation: 1,
                     pending_touched: false,
-                    pending_keys: std::collections::HashSet::new(),
+                    pending_keys: std::collections::HashSet::with_capacity(1024),
                     async_tx,
                     async_rx,
-                    inflight: std::collections::HashSet::new(),
-                    speculative: std::collections::HashSet::new(),
-                    deferred_jobs: std::collections::VecDeque::new(),
-                    deferred_keys: std::collections::HashSet::new(),
+                    inflight: std::collections::HashSet::with_capacity(96),
+                    speculative: std::collections::HashSet::with_capacity(64),
+                    deferred_jobs: std::collections::VecDeque::with_capacity(DEFERRED_JOB_CAP),
+                    deferred_keys: std::collections::HashSet::with_capacity(DEFERRED_JOB_CAP),
                     retry_sync: false,
                     pending_hits: 0,
                 };
@@ -355,13 +385,13 @@ impl Text {
                     self.deferred_keys.remove(&key);
                     self.inflight.insert(key);
                 }
-                Err(std::sync::mpsc::TrySendError::Full(job)) => {
+                Err(crate::ui_sync::TrySendError::Full(job)) => {
                     // The worker cannot drain an entire backlog during
                     // this loop. Keep the original order and allocation.
                     self.deferred_jobs.push_front(job);
                     break;
                 }
-                Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+                Err(crate::ui_sync::TrySendError::Disconnected(_)) => {
                     self.worker_disconnected();
                     break;
                 }
@@ -392,30 +422,32 @@ impl Text {
         self.flush_deferred_jobs();
         let mut completed = 0;
         let mut disconnected = false;
-        let mut batch = Vec::new();
-        if let Some(rx) = self.async_rx.as_ref() {
+        // 把接收端临时取出，逐条处理结果，避免每帧构造批量 Vec 的堆分配。
+        if let Some(rx) = self.async_rx.take() {
             // 冷字符成批完成时一次多收一些，避免字形按每秒几十个的节奏
             // 一块一块冒出来；结果队列有界，剩余的下次调用继续取。
             for _ in 0..32 {
                 match rx.try_recv() {
-                    Ok(item) => batch.push(item),
-                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    Ok((key, glyph)) => {
+                        self.inflight.remove(&key);
+                        if self.speculative.remove(&key) && !self.cache.contains_key(&key) {
+                            // A visible lookup inserts a placeholder, even if a job is
+                            // already in flight. Otherwise no frame needs refreshing.
+                            if self.cache.len() < GLYPH_CACHE_CAP { self.cache.insert(key, glyph); }
+                        } else {
+                            self.publish_glyph(key, glyph);
+                            completed += 1;
+                        }
+                    }
+                    Err(crate::ui_sync::TryRecvError::Empty) => break,
+                    Err(crate::ui_sync::TryRecvError::Disconnected) => {
                         disconnected = true;
                         break;
                     }
                 }
             }
-        }
-        for (key, glyph) in batch {
-            self.inflight.remove(&key);
-            if self.speculative.remove(&key) && !self.cache.contains_key(&key) {
-                // A visible lookup inserts a placeholder, even if a job is
-                // already in flight. Otherwise no frame needs refreshing.
-                if self.cache.len() < GLYPH_CACHE_CAP { self.cache.insert(key, glyph); }
-            } else {
-                self.publish_glyph(key, glyph);
-                completed += 1;
+            if !disconnected {
+                self.async_rx = Some(rx);
             }
         }
         if disconnected {
@@ -480,13 +512,19 @@ impl Text {
             Ok(()) => {
                 self.inflight.insert(key);
             }
-            Err(std::sync::mpsc::TrySendError::Full(job)) => {
+            Err(crate::ui_sync::TrySendError::Full(job)) => {
                 if self.deferred_jobs.len() < DEFERRED_JOB_CAP {
                     self.deferred_keys.insert(key);
                     self.deferred_jobs.push_back(job);
+                } else {
+                    // 队列和延迟队列都满时直接丢弃会让这个占位字形永久留白
+                    // （停止滚动后不再有帧来重试）。请求一帧重试，让 glyph()
+                    // 在后续帧重新入队；滚动中多余任务仍由 keep_pending_jobs 清理。
+                    drop(job);
+                    self.retry_sync = true;
                 }
             }
-            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+            Err(crate::ui_sync::TrySendError::Disconnected(_)) => {
                 self.worker_disconnected();
             }
         }
@@ -507,8 +545,14 @@ impl Text {
         self.pending_touched
     }
 
-    pub fn take_pending_keys(&mut self) -> std::collections::HashSet<GlyphKey> {
-        std::mem::take(&mut self.pending_keys)
+    pub fn clear_pending_keys(&mut self) {
+        self.pending_keys.clear();
+    }
+
+    /// 把本帧记录过的占位字形键排空到调用方已有集合，双方容量都保持不变。
+    pub fn take_pending_keys_into(&mut self, out: &mut std::collections::HashSet<GlyphKey>) {
+        out.clear();
+        out.extend(self.pending_keys.drain());
     }
 
     // An evicted or unscheduled placeholder must be drawn again, even
@@ -540,6 +584,7 @@ impl Text {
                 Some(data) => match FontRef::try_from_slice(data) {
                     Ok(font) => {
                         eprintln!("font: fallback {} ({} bytes)", path, data.len());
+                        warm_mmap_pages(data, path);
                         Some(font)
                     }
                     Err(e) => {
@@ -684,8 +729,16 @@ impl Text {
 
     /// Cut `s` so it fits `max_w` at `px`, appending an ellipsis if needed.
     pub fn ellipsize(&mut self, s: &str, px: f32, max_w: i32) -> String {
+        let mut out = String::new();
+        self.ellipsize_into(s, px, max_w, &mut out);
+        out
+    }
+
+    /// 与 `ellipsize` 相同，但写入调用方已有的字符串以避免滚动时反复堆分配。
+    pub fn ellipsize_into(&mut self, s: &str, px: f32, max_w: i32, out: &mut String) {
         // 只需知道“是否超限”，不必测量完整长字符串。旧实现先求整串宽度，
         // 会为不可见的后缀也栅格化字形，长标题/路径滚动时形成明显尖峰。
+        out.clear();
         let mut full_w = 0i32;
         let mut exceeds = false;
         for ch in s.chars() {
@@ -696,10 +749,10 @@ impl Text {
             }
         }
         if !exceeds {
-            return s.to_string();
+            out.push_str(s);
+            return;
         }
         let dots = self.width("…", px);
-        let mut out = String::new();
         let mut w = 0;
         for ch in s.chars() {
             let cw = self.advance(ch, px);
@@ -710,7 +763,6 @@ impl Text {
             w += cw;
         }
         out.push('…');
-        out
     }
 
     /// Draw `s` with its left edge at `x` and baseline at `baseline`.
@@ -853,8 +905,8 @@ fn shared_fixture_uses_one_primary_allocation() {
 #[ignore = "requires R3_FONT and R3_UX_GLYPH_ASYNC=0"]
 fn full_queue_retries_in_order_and_disconnection_recovers_visible_text() {
     let mut text = Text::load().unwrap();
-    let (tx, jobs) = std::sync::mpsc::sync_channel(1);
-    let (done, rx) = std::sync::mpsc::sync_channel(1);
+    let (tx, jobs) = crate::ui_sync::channel(1);
+    let (done, rx) = crate::ui_sync::channel(1);
     text.async_tx = Some(tx);
     text.async_rx = Some(rx);
     assert!(text.glyph('M', 20.).pending);
@@ -884,8 +936,8 @@ fn full_queue_retries_in_order_and_disconnection_recovers_visible_text() {
 #[ignore = "requires R3_FONT and R3_UX_GLYPH_ASYNC=0"]
 fn idle_letter_work_is_bounded_quiet_and_promotes_a_visible_lookup() {
     let mut text = Text::load().unwrap();
-    let (tx, jobs) = std::sync::mpsc::sync_channel(24);
-    let (done, rx) = std::sync::mpsc::channel();
+    let (tx, jobs) = crate::ui_sync::channel(24);
+    let (done, rx) = crate::ui_sync::channel(64);
     text.async_tx = Some(tx);
     text.async_rx = Some(rx);
     for ch in "AABCDEF".chars() { text.prepare_char(ch, 20); }

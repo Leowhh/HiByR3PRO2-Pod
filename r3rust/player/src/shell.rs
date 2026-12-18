@@ -18,6 +18,60 @@ use crate::theme::{icon, Icon, Theme, MARGIN, PILL_H, PILL_W, STATUS_H};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
+/// 内存余量由后台线程每秒读取一次。界面线程读 `/proc/meminfo` 单次约
+/// 13–33ms，会在滚动时周期性丢帧，因此只读这里缓存的原子值。
+const MEM_UNKNOWN: u32 = u32::MAX;
+static MEM_AVAILABLE_KB: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(MEM_UNKNOWN);
+static MEM_WATCH: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+
+fn read_mem_available_kb() -> Option<u64> {
+    // 后台线程不能分配堆内存：若它被抢占时正持有分配器锁，界面线程的
+    // malloc 会被反向拖住；用栈缓冲直接读 /proc/meminfo。
+    let mut buf = [0u8; 2048];
+    let n = unsafe {
+        let fd = libc::open(
+            b"/proc/meminfo\0".as_ptr() as *const libc::c_char,
+            libc::O_RDONLY,
+        );
+        if fd < 0 {
+            return None;
+        }
+        let n = libc::read(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len());
+        libc::close(fd);
+        n
+    };
+    if n <= 0 {
+        return None;
+    }
+    let text = std::str::from_utf8(&buf[..n as usize]).ok()?;
+    let line = text.lines().find(|l| l.starts_with("MemAvailable:"))?;
+    line.split_whitespace().nth(1)?.parse().ok()
+}
+
+pub fn cached_mem_available_kb() -> Option<u64> {
+    let v = MEM_AVAILABLE_KB.load(Ordering::Relaxed);
+    (v != MEM_UNKNOWN).then_some(v as u64)
+}
+
+pub fn start_memory_watch() {
+    MEM_WATCH.get_or_init(|| {
+        let _ = std::thread::Builder::new().name("r3-mem".into()).spawn(|| {
+            #[cfg(target_os = "linux")]
+            unsafe {
+                let _ = libc::setpriority(libc::PRIO_PROCESS, 0, 15);
+            }
+            loop {
+                let value = read_mem_available_kb()
+                    .and_then(|v| u32::try_from(v).ok())
+                    .unwrap_or(MEM_UNKNOWN);
+                MEM_AVAILABLE_KB.store(value, Ordering::Relaxed);
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+        });
+    });
+}
+
 // 本文件同时被主程序和预览工具（src/bin/render.rs 用 #[path] 引入）当作模块编译，
 // 所以子模块路径写死成相对 src/ 的形式，两边解析结果才一致。
 #[path = "shell/card_guard.rs"]
@@ -354,6 +408,35 @@ impl Default for Device {
     }
 }
 
+pub struct DiagFlags<'a>(&'a Shell);
+
+impl std::fmt::Display for DiagFlags<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = self.0;
+        let drag = match s.drag {
+            Drag::None => "none",
+            Drag::Pending => "pending",
+            Drag::App => "app",
+            Drag::HomeSwipe { .. } => "home",
+            Drag::Back { .. } => "back",
+            Drag::Detail { .. } => "detail",
+            Drag::SheetOpen { .. } => "sheet_open",
+            Drag::SheetClose { .. } => "sheet_close",
+            Drag::Modal { .. } => "modal",
+            Drag::Unlock { .. } => "unlock",
+            Drag::Chip { .. } => "chip",
+            Drag::Slide { .. } => "slide",
+        };
+        write!(f,
+            "surf={} detail={} modal={} sheet={} input={} drag={drag}",
+            s.surface.is_some() as u8,
+            s.detail.is_some() as u8,
+            s.modal_p,
+            s.sheet_p,
+            s.input.active() as u8)
+    }
+}
+
 /// 所有屏幕。新增 APP 时在末尾追加一个变体。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Route {
@@ -678,6 +761,9 @@ pub struct Shell {
     /// /proc/meminfo 最多每秒读取一次，避免空闲主循环反复打开文件。
     next_mem_check: Option<std::time::Instant>,
     mem_available_kb: Option<u64>,
+    /// 最近一次触摸/输入活动时间；内存回收只在停手 1.5s 后触发，避免滚动中
+    /// 释放桌面大缓冲造成丢帧。
+    last_activity_ms: Option<u64>,
     actions: Vec<Action>,
     /// APP 注册表，见 `Shell::build_apps`。
     apps: Vec<Option<Box<dyn App>>>,
@@ -877,6 +963,7 @@ impl Shell {
             last_mem_trim: None,
             next_mem_check: None,
             mem_available_kb: None,
+            last_activity_ms: None,
             actions: Vec::new(),
             apps: Shell::build_apps(),
         }
@@ -999,16 +1086,20 @@ impl Shell {
         frame
     }
 
-    fn mem_available_kb() -> Option<u64> {
-        let text = std::fs::read_to_string("/proc/meminfo").ok()?;
-        let line = text.lines().find(|l| l.starts_with("MemAvailable:"))?;
-        line.split_whitespace().nth(1)?.parse().ok()
+    pub fn refresh_mem_available(&mut self) {
+        if let Some(kb) = crate::shell::cached_mem_available_kb() {
+            self.mem_available_kb = Some(kb);
+        }
+    }
+
+    pub fn note_activity(&mut self, now: u64) {
+        self.last_activity_ms = Some(now);
     }
 
     /// 系统内存吃紧时回收可重建的路由冻结帧和非活跃快照。
     /// 默认开启；R3_MEM_TRIM=0 仅供 A/B 回归关闭。
     /// 当前 APP 状态、home_snap、播放队列和封面均保留，转场期间不清理。
-    pub fn maybe_trim_memory(&mut self, _now: u64) {
+    pub fn maybe_trim_memory(&mut self, now: u64) {
         if std::env::var_os("R3_MEM_TRIM").map(|v| v == "0").unwrap_or(false) {
             return;
         }
@@ -1020,13 +1111,9 @@ impl Shell {
             || self.modal_p > 0
             || self.lock > 0
             || self.input.active()
+            || self.last_activity_ms.is_some_and(|t| now.saturating_sub(t) < 1_500)
         {
             return;
-        }
-        let now = std::time::Instant::now();
-        if self.next_mem_check.map(|t| now >= t).unwrap_or(true) {
-            self.mem_available_kb = Self::mem_available_kb();
-            self.next_mem_check = Some(now + std::time::Duration::from_secs(1));
         }
         // Throttle eviction, not measurement. The memory peak while
         // loading a cover or scanning the SD card can be very short.
@@ -1034,7 +1121,9 @@ impl Shell {
             || self.mem_available_kb.map_or(true, |kb| kb >= 9 * 1024) {
             return;
         }
+        let t_discard = std::time::Instant::now();
         self.with_app(Route::Home, |app,_|app.discard_transient());
+        let discard_us = t_discard.elapsed().as_micros() as u64;
         let released = self.snap_cache.iter().map(|(_, b)| b.len() * 2).sum::<usize>()
             + self.home_dim_snap.as_ref().map_or(0, |b| b.len() * 2)
             + self.home_spares.iter().flatten().map(|b| b.len()*2).sum::<usize>()
@@ -1051,8 +1140,15 @@ impl Shell {
         self.last_frames.clear();
         self.snap = None;
         self.snap_route = None;
-        self.last_mem_trim = Some(now);
-        self.next_mem_check = Some(now + std::time::Duration::from_millis(160));
+        self.last_mem_trim = Some(std::time::Instant::now());
+        // next_mem_check 保留字段兼容旧测试；内存采样改由后台线程完成。
+        self.next_mem_check = Some(std::time::Instant::now() + std::time::Duration::from_millis(160));
+        if discard_us > 5_000 {
+            crate::ui_diag(&format!(
+                "memdiscard discard_ms={:.1} released={}",
+                discard_us as f64 / 1000.0, released
+            ));
+        }
         if std::env::var_os("R3_MEMTRIM_LOG").is_some() {
             eprintln!("memtrim released_estimate={released} route={:?}", self.route);
         }
@@ -1242,9 +1338,11 @@ impl Shell {
     /// 或启动 APP 时已经够快。背景和图标缓存现在由桌面 APP 自己持有，画一遍
     /// 快照就会触发构建。
     pub fn precompute_home(&mut self, font: &mut Text) {
-        // The first trim pass is gated by the lock. Get a real memory
-        // reading here so both pages can be warmed before unlocking.
-        self.mem_available_kb=Self::mem_available_kb();
+        // The first trim pass is gated by the lock. Use the background
+        // sampler instead of blocking the UI thread on /proc/meminfo.
+        if let Some(kb) = crate::shell::cached_mem_available_kb() {
+            self.mem_available_kb = Some(kb);
+        }
         if self.home_snap.is_none() {
             self.render_home_snapshot(font);
         }
@@ -2513,28 +2611,11 @@ impl Shell {
     /// 触摸诊断日志用的紧凑状态：出现卡死时能看出是否被残留的转场层、
     /// 输入浮层或抽屉拦住。
     pub fn diag_flags(&self) -> String {
-        let drag = match self.drag {
-            Drag::None => "none",
-            Drag::Pending => "pending",
-            Drag::App => "app",
-            Drag::HomeSwipe { .. } => "home",
-            Drag::Back { .. } => "back",
-            Drag::Detail { .. } => "detail",
-            Drag::SheetOpen { .. } => "sheet_open",
-            Drag::SheetClose { .. } => "sheet_close",
-            Drag::Modal { .. } => "modal",
-            Drag::Unlock { .. } => "unlock",
-            Drag::Chip { .. } => "chip",
-            Drag::Slide { .. } => "slide",
-        };
-        format!(
-            "surf={} detail={} modal={} sheet={} input={} drag={drag}",
-            self.surface.is_some() as u8,
-            self.detail.is_some() as u8,
-            self.modal_p,
-            self.sheet_p,
-            self.input.active() as u8
-        )
+        format!("{}", self.diag_flags_display())
+    }
+
+    pub fn diag_flags_display(&self) -> DiagFlags<'_> {
+        DiagFlags(self)
     }
 
     fn cancel_app_touch(&mut self) {

@@ -216,7 +216,7 @@ fn endpoint(mac: &str) -> Option<Wireless> {
 }
 struct Worker {
     state: Status,
-    tx: Sender<Status>,
+    tx: crate::ui_sync::UiSender<Status>,
     scan: Option<(Child, Instant)>,
     last: String,
     auto: bool,
@@ -456,9 +456,9 @@ impl Worker {
         }
     }
 }
-pub fn start(auto: bool) -> (Sender<Job>, Receiver<Status>) {
+pub fn start(auto: bool) -> (Sender<Job>, crate::ui_sync::UiReceiver<Status>) {
     let (tx, rx) = mpsc::channel();
-    let (out, events) = mpsc::channel();
+    let (out, events) = crate::ui_sync::channel(32);
     thread::spawn(move || {
         unsafe {
             libc::setpriority(libc::PRIO_PROCESS, 0, 8);

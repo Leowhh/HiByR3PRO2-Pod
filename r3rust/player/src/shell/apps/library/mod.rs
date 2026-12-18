@@ -110,7 +110,31 @@ const ART_PIXEL_BUDGET:usize=640*1024;
 const ART_INFLIGHT: usize = 6;
 const NEGATIVE_CAP: usize = 64;
 type ArtRequest = (u64, String, String, usize);
-type ArtResult = (u64, String, Option<Vec<u16>>);
+/// 结果把请求里的键/路径缓冲一起还回界面线程，供下次请求复用。
+type ArtResult = (u64, String, String, Option<Vec<u16>>);
+
+/// 封面缓存项。键字符串来自预分配池，淘汰时归还池中；
+/// 顺序用递增代号维护，避免在界面线程复制键字符串。
+struct ArtEntry {
+    hash: u64,
+    key: String,
+    gen: u64,
+    px: Option<Vec<u16>>,
+}
+
+fn art_key_hash(key: &str) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    for &b in key.as_bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+fn art_px_of<'a>(art: &'a [ArtEntry], key: &str) -> Option<&'a Vec<u16>> {
+    let hash = art_key_hash(key);
+    art.iter().find(|e| e.hash == hash && e.key == key).and_then(|e| e.px.as_ref())
+}
 /// 只缓存完整可见、文字与封面均已稳定的歌曲行。每行约 90KiB，
 /// 10 行不足 1MiB；命中后直接复用，不做整表清空。
 const SONG_ROW_CAP: usize = 10;
@@ -120,6 +144,25 @@ struct RowText {
     track: usize,
     width: i32,
     labels: (String, String),
+}
+
+/// 预分配并提前写入容量范围，把首次触页放在启动阶段，避免滚动时在内存紧张下
+/// 因为匿名页首次缺页触发内核回收而卡帧。
+fn warmed_string(cap: usize) -> String {
+    let mut s = String::with_capacity(cap);
+    for _ in 0..cap { s.push(' '); }
+    s.clear();
+    s
+}
+
+impl RowText {
+    fn empty() -> RowText {
+        RowText {
+            track: usize::MAX,
+            width: 0,
+            labels: (warmed_string(160), warmed_string(96)),
+        }
+    }
 }
 
 struct CachedSongRow {
@@ -199,8 +242,8 @@ pub struct LibraryApp {
     // One receiver per library revision. Replacing it disconnects a stale
     // producer without ever blocking a touch or replacing a partial build.
     prepare_albums: bool,
-    prepared_albums: Option<std::sync::mpsc::Receiver<Vec<Group>>>,
-    album_letters: Option<std::sync::mpsc::Receiver<(char, u8)>>,
+    prepared_albums: Option<crate::ui_sync::UiReceiver<Vec<Group>>>,
+    album_letters: Option<crate::ui_sync::UiReceiver<(char, u8)>>,
     search_labels: Option<SearchLabels>,
     /// 页头统计使用的专辑数，与是否构建专辑列表无关。
     album_count: usize,
@@ -224,28 +267,35 @@ pub struct LibraryApp {
     thumbs: Vec<(usize, i32, Vec<u16>)>,
     // One batch of the six deterministic placeholder styles. No decoded art,
     // metadata or track identity crosses the library revision boundary here.
-    grid_warm: Option<std::sync::mpsc::Receiver<[Vec<u16>; 6]>>,
+    grid_warm: Option<crate::ui_sync::UiReceiver<[Vec<u16>; 6]>>,
     thumb_slots: std::collections::HashMap<(usize, i32), usize>,
     thumb_next: usize,
+    row_thumbs_warmed: bool,
     art_epoch: u64,
     // Includes outstanding requests from older track revisions.
     art_inflight: usize,
     /// 专辑封面缩略图（内嵌封面，后台线程读），键见 `art_key`。
-    art: std::collections::HashMap<String, Option<Vec<u16>>>,
-    /// `art` 里真正带像素的键的插入顺序，用于超过 `ART_CAP` 时淘汰最早的一张。
-    art_order: std::collections::VecDeque<String>,
-    /// 解码失败键的独立有界队列，防止 negative entry 随浏览无界增长。
-    art_negative_order: std::collections::VecDeque<String>,
-    /// 已经发过请求、还没回来的封面键。
-    art_pending: std::collections::HashSet<String>,
+    art: Vec<ArtEntry>,
+    art_gen: u64,
+    art_key_pool: Vec<String>,
+    art_path_pool: Vec<String>,
+    /// 已经发过请求、还没回来的封面键哈希。
+    art_pending: std::collections::HashSet<u64>,
     /// 后台封面请求：(缓存键, 曲目路径, 目标边长)。
-    art_req: std::sync::mpsc::SyncSender<ArtRequest>,
-    art_rx: std::sync::mpsc::Receiver<ArtResult>,
+    art_req: crate::ui_sync::UiSender<ArtRequest>,
+    art_rx: crate::ui_sync::UiReceiver<ArtResult>,
     /// 歌曲行排版好的文字（标题、`歌手 · 专辑`），按曲目下标懒填充。
     /// 省略号和宽度测量每帧重算一遍在单核上要花掉好几毫秒。
     row_text: Vec<Option<RowText>>,
-    text_limit: bool,
+    /// 绘制热路径复用的临时字符串（封面键、标题、副标题、缩略图源键），
+    /// 避免每帧为每个可见单元格做堆分配而与后台线程争用分配器锁。
+    draw_key: String,
+    draw_name: String,
+    draw_sub: String,
+    draw_sample: String,
     song_rows: std::collections::HashMap<usize, CachedSongRow>,
+    /// 被淘汰歌曲行回收的字符串，复用给新缓存行，避免滚动时界面线程再分配。
+    song_row_strings: Vec<(String, String)>,
     song_row_order: std::collections::VecDeque<usize>,
     /// 淘汰行的像素分配不立即还给 allocator：快速滚动时新行大小完全相同，
     /// 复用可避免每出现一行就分配/清零约 96KB。只保留像素，不保留曲目身份。
@@ -461,13 +511,15 @@ impl LibraryApp {
     pub fn new() -> LibraryApp {
         // 封面读取和 JPEG 解码都很吃单核，放到低优先级后台线程里做，
         // 每张按专辑去重，只在列表真的显示到它时才请求。
-        let (art_req, req_rx) = std::sync::mpsc::sync_channel::<ArtRequest>(ART_INFLIGHT);
-        let (res_tx, art_rx) = std::sync::mpsc::sync_channel::<ArtResult>(ART_INFLIGHT);
-        let (warm_tx, warm_rx) = std::sync::mpsc::sync_channel::<[Vec<u16>; 6]>(1);
+        let (art_req, req_rx) = crate::ui_sync::channel::<ArtRequest>(ART_INFLIGHT);
+        let (res_tx, art_rx) = crate::ui_sync::channel::<ArtResult>(ART_INFLIGHT);
+        let (warm_tx, warm_rx) = crate::ui_sync::channel::<[Vec<u16>; 6]>(1);
         let warm = std::env::var_os("R3_UX_GRID_WARM").is_none_or(|v| v != "0");
         std::thread::spawn(move || {
             unsafe {
-                let _ = libc::setpriority(libc::PRIO_PROCESS, 0, 15);
+                // 与字形线程同级（仍低于音频 nice 0、界面 -12）：负载高时
+                // 解码线程若被饿死，界面线程的 malloc 会等它持有的分配器锁。
+                let _ = libc::setpriority(libc::PRIO_PROCESS, 0, 5);
             }
             if warm {
                 let styles = std::array::from_fn(|i|
@@ -485,7 +537,7 @@ impl LibraryApp {
                 .flatten();
                 telemetry::finish(timer, "worker", "cover_decode_resize", epoch, 1,
                                   px.as_ref().map_or(0, |p| p.len()*2), px.is_some());
-                if res_tx.send((epoch, key, px)).is_err() {
+                if res_tx.send((epoch, key, path, px)).is_err() {
                     break;
                 }
             }
@@ -558,7 +610,7 @@ impl LibraryApp {
                 }
             });
         }
-        LibraryApp {
+        let lib = LibraryApp {
             lists:Default::default(),
             browse:Default::default(),
             focus_ui:Default::default(),
@@ -601,17 +653,23 @@ impl LibraryApp {
             folder_view: Vec::new(),
             detail:Default::default(),
             tree:Default::default(),
-            thumbs: Vec::new(),
+            thumbs: Vec::with_capacity(THUMB_CAP),
             grid_warm: warm.then_some(warm_rx),
-            thumb_slots: std::collections::HashMap::new(),
+            thumb_slots: std::collections::HashMap::with_capacity(THUMB_CAP * 2),
             thumb_next: 0,
+            row_thumbs_warmed: false,
             art_epoch: 0,
             art_inflight: 0,
-            row_text: Vec::new(),
-            text_limit: std::env::var_os("R3_UX_TEXT_LIMIT").is_some_and(|v| v == "1"),
-            song_rows: std::collections::HashMap::new(),
-            song_row_order: std::collections::VecDeque::new(),
-            song_row_pool: Vec::with_capacity(SONG_ROW_CAP),
+            row_text: (0..ROW_TEXT_CAP).map(|_| Some(RowText::empty())).collect(),
+            draw_key: warmed_string(384),
+            draw_name: warmed_string(384),
+            draw_sub: warmed_string(384),
+            draw_sample: warmed_string(384),
+            song_rows: std::collections::HashMap::with_capacity(SONG_ROW_CAP + 4),
+            song_row_strings: (0..SONG_ROW_CAP + 1)
+                .map(|_| (warmed_string(384), warmed_string(48))).collect(),
+            song_row_order: std::collections::VecDeque::with_capacity(SONG_ROW_CAP + 1),
+            song_row_pool: Vec::new(),
             row_lut_colors: [u16::MAX; 6],
             normal_luts: [[0; 256]; 3],
             selected_luts: [[0; 256]; 3],
@@ -620,7 +678,7 @@ impl LibraryApp {
             chrome: Vec::new(),
             chrome_key: ChromeKey::empty(),
             reuse_header: std::env::var_os("R3_UX_HEADER").is_none_or(|v| v != "0"),
-            chrome_pending_glyphs: std::collections::HashSet::new(),
+            chrome_pending_glyphs: std::collections::HashSet::with_capacity(64),
             drawn_scroll: 0,
             album_spans: std::env::var_os("R3_UX_ALBUM_SPANS").is_none_or(|v| v != "0"),
             probe: std::env::var_os("R3_UXPROBE").is_some(),
@@ -653,13 +711,17 @@ impl LibraryApp {
             search_bytes,
             search_us: -1,
             search_order_hit: false,
-            art: std::collections::HashMap::new(),
-            art_order: std::collections::VecDeque::new(),
-            art_negative_order: std::collections::VecDeque::new(),
-            art_pending: std::collections::HashSet::new(),
+            art: Vec::with_capacity(ART_CAP + NEGATIVE_CAP),
+            art_gen: 0,
+            art_key_pool: (0..ART_CAP + NEGATIVE_CAP + ART_INFLIGHT + 8)
+                .map(|_| warmed_string(384)).collect(),
+            art_path_pool: (0..ART_CAP + NEGATIVE_CAP + ART_INFLIGHT + 8)
+                .map(|_| warmed_string(384)).collect(),
+            art_pending: std::collections::HashSet::with_capacity(ART_INFLIGHT + 4),
             art_req,
             art_rx,
-        }
+        };
+        lib
     }
 
     // ---- 数据 -------------------------------------------------------------
@@ -774,13 +836,13 @@ impl LibraryApp {
             && (1..=group::PREPARED_ALBUM_LIMIT).contains(&count)
             && (256..=group::PREPARED_TRACK_LIMIT).contains(&tracks.len())
             && self.tab != Tab::Albums {
-            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            let (tx, rx) = crate::ui_sync::channel(1);
             self.prepared_albums = Some(rx);
             Some(tx)
         } else { None };
         let letters = if prepare.is_some()
             && std::env::var_os("R3_UX_GRID_TEXT").is_none_or(|v| v != "0") {
-            let (tx, rx) = std::sync::mpsc::sync_channel(192);
+            let (tx, rx) = crate::ui_sync::channel(192);
             self.album_letters = Some(rx);
             Some(tx)
         } else { None };
@@ -1187,16 +1249,21 @@ impl LibraryApp {
     /// 取（必要时生成）某张封面的缩略图，返回缓存下标。按显示尺寸缓存，
     /// 生成一次就能 1:1 贴图，省掉每次滚动的缩放和 gen_art 的大图开销。
     fn invalidate_song_rows_for_art(&mut self, key: &str) {
-        let stale: Vec<usize> = self
-            .song_rows
-            .iter()
-            .filter(|(_, row)| row.art_key == key)
-            .map(|(gi, _)| *gi)
-            .collect();
-        for gi in stale {
+        let mut stale = [0usize; SONG_ROW_CAP + 4];
+        let mut n = 0;
+        for (gi, row) in &self.song_rows {
+            if row.art_key == key && n < stale.len() {
+                stale[n] = *gi;
+                n += 1;
+            }
+        }
+        for &gi in &stale[..n] {
             if let Some(old) = self.song_rows.remove(&gi) {
-                if self.song_row_pool.len() < SONG_ROW_CAP {
+                if self.song_row_pool.len() < SONG_ROW_CAP + 1 {
                     self.song_row_pool.push(old.px);
+                }
+                if self.song_row_strings.len() < SONG_ROW_CAP + 1 {
+                    self.song_row_strings.push((old.art_key, old.query));
                 }
             }
             if let Some(pos) = self.song_row_order.iter().position(|k| *k == gi) {
@@ -1206,52 +1273,71 @@ impl LibraryApp {
     }
 
     /// 收后台线程读回来的真实封面。
+    fn art_entry(&self, key: &str) -> Option<&ArtEntry> {
+        let hash = art_key_hash(key);
+        self.art.iter().find(|e| e.hash == hash && e.key == key)
+    }
+
+    fn art_contains(&self, key: &str) -> bool {
+        self.art_entry(key).is_some()
+    }
+
+    fn art_px(&self, key: &str) -> Option<&Vec<u16>> {
+        art_px_of(&self.art, key)
+    }
+
     fn poll_art(&mut self) -> bool {
         let mut changed = false;
-        while let Ok((epoch, key, px)) = self.art_rx.try_recv() {
+        while let Ok((epoch, key, path, px)) = self.art_rx.try_recv() {
             self.art_inflight = self.art_inflight.saturating_sub(1);
+            if self.art_path_pool.len() < ART_CAP + NEGATIVE_CAP + ART_INFLIGHT + 8 {
+                if path.capacity() >= 256 { self.art_path_pool.push(path); }
+            }
             // Draining stale work releases bounded channel capacity, so retry visible requests.
             if epoch != self.art_epoch {
                 telemetry::count("discard", "cover", epoch, 1, 0);
+                if key.capacity() >= 256 { self.art_key_pool.push(key); }
                 changed = true;
                 continue;
             }
-            self.art_pending.remove(&key);
+            self.art_pending.remove(&art_key_hash(&key));
             self.invalidate_song_rows_for_art(&key);
-            let px=px.filter(|v|v.len()<=ART_PIXEL_BUDGET);
-            if px.is_some() {
-                if let Some(pos) = self.art_negative_order.iter().position(|k| *k == key) {
-                    self.art_negative_order.remove(pos);
-                }
-                if let Some(pos) = self.art_order.iter().position(|k| *k == key) {
-                    self.art_order.remove(pos);
-                }
-                self.art_order.push_back(key.clone());
-                let mut pixels=self.art.values().flatten().map(Vec::len).sum::<usize>()
-                    +px.as_ref().map_or(0,Vec::len);
-                while self.art_order.len()>ART_CAP || pixels>ART_PIXEL_BUDGET {
-                    if let Some(old) = self.art_order.pop_front() {
-                        telemetry::count("evict", "cover", epoch, 1, 0);
-                        if let Some(Some(buf))=self.art.remove(&old){pixels=pixels.saturating_sub(buf.len());}
-                        self.invalidate_song_rows_for_art(&old);
-                    }else{break;}
-                }
-            } else {
-                if let Some(pos) = self.art_order.iter().position(|k| *k == key) {
-                    self.art_order.remove(pos);
-                }
-                if let Some(pos) = self.art_negative_order.iter().position(|k| *k == key) {
-                    self.art_negative_order.remove(pos);
-                }
-                self.art_negative_order.push_back(key.clone());
-                while self.art_negative_order.len() > NEGATIVE_CAP {
-                    if let Some(old) = self.art_negative_order.pop_front() {
-                        telemetry::count("evict", "missing_cover", epoch, 1, 0);
-                        self.art.remove(&old);
-                    }
-                }
+            let px = px.filter(|v| v.len() <= ART_PIXEL_BUDGET);
+            self.art_gen = self.art_gen.wrapping_add(1);
+            let gen = self.art_gen;
+            let hash = art_key_hash(&key);
+            // 重复键（极少见）先移除旧项并回收旧键。
+            if let Some(pos) = self.art.iter().position(|e| e.hash == hash && e.key == key) {
+                let old = self.art.swap_remove(pos);
+                if old.key.capacity() >= 256 { self.art_key_pool.push(old.key); }
             }
-            self.art.insert(key, px);
+            self.art.push(ArtEntry { hash, key, gen, px });
+            let mut pos_count = self.art.iter().filter(|e| e.px.is_some()).count();
+            let mut pixels: usize = self.art.iter().filter_map(|e| e.px.as_ref()).map(Vec::len).sum();
+            while pos_count > ART_CAP || pixels > ART_PIXEL_BUDGET {
+                let Some((idx, _)) = self.art.iter().enumerate()
+                    .filter(|(_, e)| e.px.is_some())
+                    .min_by_key(|(_, e)| e.gen) else { break; };
+                let old = self.art.swap_remove(idx);
+                if let Some(buf) = old.px {
+                    pixels = pixels.saturating_sub(buf.len());
+                }
+                pos_count -= 1;
+                telemetry::count("evict", "cover", epoch, 1, 0);
+                self.invalidate_song_rows_for_art(&old.key);
+                if old.key.capacity() >= 256 { self.art_key_pool.push(old.key); }
+            }
+            let mut neg_count = self.art.len() - pos_count;
+            while neg_count > NEGATIVE_CAP {
+                let Some((idx, _)) = self.art.iter().enumerate()
+                    .filter(|(_, e)| e.px.is_none())
+                    .min_by_key(|(_, e)| e.gen) else { break; };
+                let old = self.art.swap_remove(idx);
+                neg_count -= 1;
+                telemetry::count("evict", "missing_cover", epoch, 1, 0);
+                self.invalidate_song_rows_for_art(&old.key);
+                if old.key.capacity() >= 256 { self.art_key_pool.push(old.key); }
+            }
             changed = true;
         }
         changed
@@ -1264,14 +1350,30 @@ impl LibraryApp {
     }
 
     fn request_art(&mut self, key: &str, path: &str, size: i32) {
-        if !self.art_requests_enabled || path.is_empty() || self.art.contains_key(key)
-            || self.art_inflight >= ART_INFLIGHT || self.art_pending.contains(key) {
+        let hash = art_key_hash(key);
+        if !self.art_requests_enabled || path.is_empty() || self.art_contains(key)
+            || self.art_inflight >= ART_INFLIGHT || self.art_pending.contains(&hash) {
             return;
         }
-        let request = (self.art_epoch, key.to_owned(), path.to_owned(), size as usize);
-        if self.art_req.try_send(request).is_ok() {
-            self.art_inflight += 1;
-            self.art_pending.insert(key.to_owned());
+        let mut key_buf = self.art_key_pool.pop().unwrap_or_else(|| String::with_capacity(384));
+        let mut path_buf = self.art_path_pool.pop().unwrap_or_else(|| String::with_capacity(384));
+        key_buf.clear();
+        key_buf.push_str(key);
+        path_buf.clear();
+        path_buf.push_str(path);
+        match self.art_req.try_send((self.art_epoch, key_buf, path_buf, size as usize)) {
+            Ok(()) => {
+                self.art_inflight += 1;
+                self.art_pending.insert(hash);
+            }
+            Err(err) => {
+                let (_, key_buf, path_buf, _) = match err {
+                    crate::ui_sync::TrySendError::Full(r)
+                    | crate::ui_sync::TrySendError::Disconnected(r) => r,
+                };
+                self.art_key_pool.push(key_buf);
+                self.art_path_pool.push(path_buf);
+            }
         }
     }
 
@@ -1286,7 +1388,7 @@ impl LibraryApp {
     fn take_grid_warmup(&mut self) {
         let Some(rx) = self.grid_warm.as_ref() else { return; };
         let result = rx.try_recv();
-        if matches!(result, Err(std::sync::mpsc::TryRecvError::Empty)) { return; }
+        if matches!(result, Err(crate::ui_sync::TryRecvError::Empty)) { return; }
         self.grid_warm = None;
         if let Ok(styles) = result {
             for (i, pixels) in styles.into_iter().enumerate() {
@@ -1326,9 +1428,10 @@ impl LibraryApp {
             self.song_rows.values().map(|r| r.px.len()*2).sum());
         telemetry::count("cache", "row_pool", self.art_epoch, self.song_row_pool.len(),
             self.song_row_pool.iter().map(|p| p.capacity()*2).sum());
-        telemetry::count("cache", "covers", self.art_epoch, self.art_order.len(),
-            self.art.values().flatten().map(|p| p.len()*2).sum());
-        telemetry::count("cache", "missing_covers", self.art_epoch, self.art_negative_order.len(), 0);
+        let covers = self.art.iter().filter(|e| e.px.is_some()).count();
+        telemetry::count("cache", "covers", self.art_epoch, covers,
+            self.art.iter().filter_map(|e| e.px.as_ref()).map(|p| p.len()*2).sum());
+        telemetry::count("cache", "missing_covers", self.art_epoch, self.art.len() - covers, 0);
         telemetry::count("cache", "thumbs", self.art_epoch, self.thumbs.len(),
             self.thumbs.iter().map(|t| t.2.len()*2).sum());
         telemetry::count("queue", "covers", self.art_epoch, self.art_inflight, 0);
@@ -1372,24 +1475,31 @@ impl LibraryApp {
 
     /// 取（必要时排版）某一行的标题与副标题。
     fn row_text(&mut self, gi: usize, tr: &crate::shell::Track, width: i32, font: &mut Text) -> &(String, String) {
-        let slot = if self.text_limit { gi % ROW_TEXT_CAP } else { gi };
-        if self.row_text.len() <= slot {
-            let len = if self.text_limit { ROW_TEXT_CAP } else { slot+1 };
-            self.row_text.resize_with(len, || None);
-        }
+        // 固定环槽：所有槽位构造时已带标签字符串容量，滚动进新行只重写内容，
+        // 界面线程不会在分配器锁上与后台线程发生优先级反转。
+        let slot = gi % ROW_TEXT_CAP;
         let hit = self.row_text[slot].as_ref().is_some_and(|r| r.track == gi && r.width == width);
         telemetry::Cache::RowText.lookup(hit);
         if !hit {
             let timer = telemetry::start();
-            if self.row_text[slot].is_some() {
-                telemetry::count("evict", "row_text", self.art_epoch, 1, 0);
+            // 直接借用专辑标签，不在界面线程为缺歌手曲目分配临时 String。
+            let sub_src = if tr.artist.is_empty() {
+                tr.album_label()
+            } else {
+                tr.artist.as_str()
+            };
+            if let Some(r) = self.row_text[slot].as_mut() {
+                if r.track != usize::MAX {
+                    telemetry::count("evict", "row_text", self.art_epoch, 1, 0);
+                }
+                r.track = gi;
+                r.width = width;
+                font.ellipsize_into(&tr.title, SONG_SIZE, width, &mut r.labels.0);
+                font.ellipsize_into(sub_src, 20.0, width, &mut r.labels.1);
             }
-            let title = font.ellipsize(&tr.title, SONG_SIZE, width);
-            let album = album_of(tr);
-            let sub = if tr.artist.is_empty() {album} else {tr.artist.clone()};
-            let sub = font.ellipsize(&sub, 20.0, width);
-            telemetry::finish(timer, "ui", "row_layout", self.art_epoch, 1, title.len()+sub.len(), true);
-            self.row_text[slot] = Some(RowText { track:gi, width, labels:(title, sub) });
+            let labels = &self.row_text[slot].as_ref().unwrap().labels;
+            telemetry::finish(timer, "ui", "row_layout", self.art_epoch, 1,
+                labels.0.len()+labels.1.len(), true);
         }
         &self.row_text[slot].as_ref().unwrap().labels
     }
@@ -1465,14 +1575,14 @@ impl Drop for LibraryApp {
 
 impl App for LibraryApp {
     fn cached_art(&self,path:&str)->Option<(&[u16],usize)>{
-        let px=self.art.get(path)?.as_ref()?;
+        let px=self.art_px(path)?;
         (px.len()==(ROW_THUMB*ROW_THUMB)as usize).then_some((px,ROW_THUMB as usize))
     }
     fn thumbnails_pending(&self)->bool{self.art_inflight>0}
     fn poll_thumbnails(&mut self)->bool{self.poll_art()}
     fn thumbnail(&mut self,c:&mut Canvas,path:&str,x:i32,y:i32,size:i32,round:bool){
         self.request_art(path,path,ROW_THUMB);
-        let pixels=if let Some(Some(data))=self.art.get(path){data}else{
+        let pixels=if let Some(data)=self.art_px(path){data}else{
             let i=self.thumb_index(path,ROW_THUMB);&self.thumbs[i].2
         };
         c.blit_scaled_rrect(pixels,ROW_THUMB as usize,ROW_THUMB as usize,x,y,size,size,
@@ -1856,8 +1966,8 @@ impl App for LibraryApp {
                         font.prepare_char(ch, size);
                         continue;
                     }
-                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => self.album_letters = None,
+                    Err(crate::ui_sync::TryRecvError::Empty) => {}
+                    Err(crate::ui_sync::TryRecvError::Disconnected) => self.album_letters = None,
                 }
             }
             let Some(labels) = &mut self.search_labels else { break };
@@ -1925,14 +2035,29 @@ impl App for LibraryApp {
         self.thumb_next = 0;
         self.art_epoch = self.art_epoch.wrapping_add(1);
         self.chrome_key = ChromeKey::empty();
-        self.art.clear();
-        self.art_order.clear();
-        self.art_negative_order.clear();
+        for e in self.art.drain(..) {
+            if e.key.capacity() >= 256 && self.art_key_pool.len() < ART_CAP + NEGATIVE_CAP + ART_INFLIGHT + 8 {
+                self.art_key_pool.push(e.key);
+            }
+        }
         self.art_pending.clear();
-        self.row_text.clear();
+        for slot in &mut self.row_text {
+            if let Some(r) = slot {
+                r.track = usize::MAX;
+                r.width = 0;
+                r.labels.0.clear();
+                r.labels.1.clear();
+            }
+        }
+        if self.row_text.len() < ROW_TEXT_CAP {
+            self.row_text.resize_with(ROW_TEXT_CAP, || Some(RowText::empty()));
+        }
         for (_, row) in self.song_rows.drain() {
-            if self.song_row_pool.len() < SONG_ROW_CAP {
+            if self.song_row_pool.len() < SONG_ROW_CAP + 1 {
                 self.song_row_pool.push(row.px);
+            }
+            if self.song_row_strings.len() < SONG_ROW_CAP + 1 {
+                self.song_row_strings.push((row.art_key, row.query));
             }
         }
         self.song_row_order.clear();
@@ -1996,7 +2121,7 @@ impl App for LibraryApp {
         // Count the maximum in-flight batch even while it is being generated.
         let pending = usize::from(self.grid_warm.is_some()) * 6 * (GRID_COVER * GRID_COVER) as usize * 2;
         let thumb = pending + self.thumbs.iter().map(|(_, _, px)| px.len() * 2).sum::<usize>();
-        let art = self.art.values().flatten().map(Vec::len).sum::<usize>() * 2;
+        let art = self.art.iter().filter_map(|e| e.px.as_ref()).map(Vec::len).sum::<usize>() * 2;
         let rows = self.song_rows.values().map(|r| r.px.len() * 2).sum::<usize>();
         thumb + art + rows + self.chrome.len() * 2 + self.song_row_pool.iter().map(|p| p.capacity() * 2).sum::<usize>()
     }
@@ -2034,6 +2159,16 @@ mod song_row_cache_tests {
 impl LibraryApp {
     fn draw_music(&mut self, host: &mut Shell, c: &mut Canvas, font: &mut Text, _now:u64) {
         if self.lists.active(){self.draw_lists(host,c,font);return}
+        if !self.row_thumbs_warmed {
+            self.row_thumbs_warmed = true;
+            // 预生成歌曲行占位封面样式，避免滚动首次遇到某种样式时在界面线程分配像素。
+            for i in 0..6u32 {
+                let style = crate::shell::art_style_for_hash(i);
+                if !self.thumb_slots.contains_key(&(style, ROW_THUMB)) {
+                    self.insert_thumb(style, ROW_THUMB, gen_art(style, ROW_THUMB, ROW_THUMB));
+                }
+            }
+        }
         self.draw_serial = host.draw_serial;
         self.album_stages = [0; 5];
         self.diag_art_us = 0;
@@ -2056,13 +2191,13 @@ impl LibraryApp {
         let chrome_dirty = header_dirty || self.mini_stale(host);
         self.chrome_rebuilt = chrome_dirty;
         if chrome_dirty {
-            let _ = font.take_pending_keys();
+            font.clear_pending_keys();
             // Never drop pending glyph dependencies for the preserved area.
             // Empty-state rendering uses both bands plus the entire list.
             let mini_only = self.reuse_header && !header_dirty && !host.tracks.is_empty()
                 && self.chrome_pending_glyphs.is_empty();
             self.render_chrome(host, font, mini_only);
-            self.chrome_pending_glyphs = font.take_pending_keys();
+            font.take_pending_keys_into(&mut self.chrome_pending_glyphs);
         }
         self.diag_chrome_us = t1.elapsed().as_micros() as u64;
         let t2 = std::time::Instant::now();

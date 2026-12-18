@@ -26,6 +26,7 @@ mod motion;
 mod playback;
 mod shell;
 mod theme;
+mod ui_sync;
 mod touch;
 mod panel_power;
 mod system;
@@ -334,27 +335,89 @@ fn realtime_us() -> u64 {
 const UI_DIAG_PATH: &str = "/usr/data/r3dev/ui-diag.log";
 
 fn ui_diag(line: &str) {
-    use std::io::Write;
-    use std::sync::{Mutex, OnceLock};
-    static FILE: OnceLock<Mutex<Option<std::fs::File>>> = OnceLock::new();
-    let file = FILE.get_or_init(|| {
-        if std::fs::metadata(UI_DIAG_PATH).is_ok_and(|m| m.len() > 128 * 1024) {
-            let _ = std::fs::write(UI_DIAG_PATH, b"");
-        }
-        Mutex::new(
-            std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(UI_DIAG_PATH)
-                .ok(),
-        )
+    ui_diag_fmt(format_args!("{}", line));
+}
+
+/// /usr/data 是同步挂载的闪存文件系统；界面线程只做一次 try_lock 并直接写入
+/// 预分配的缓冲区（不产生堆分配：低优先级工作线程持有分配器锁时，界面线程的
+/// malloc 会被反向拖住），由后台线程交换缓冲区后批量落盘。不用 std mpsc：
+/// 它在槽位竞争时会忙等。
+fn ui_diag_fmt(args: std::fmt::Arguments) {
+    use std::fmt::Write as _;
+    use std::sync::OnceLock;
+    static SINK: OnceLock<std::sync::Mutex<String>> = OnceLock::new();
+    static STARTED: OnceLock<()> = OnceLock::new();
+    let sink = SINK.get_or_init(|| {
+        std::sync::Mutex::new(String::with_capacity(16 * 1024))
     });
-    if let Ok(mut guard) = file.lock() {
-        if let Some(f) = guard.as_mut() {
-            let text = format!("{} {}\n", realtime_us() / 1000, line);
-            let _ = f.write_all(text.as_bytes());
+    STARTED.get_or_init(|| {
+        let _ = std::thread::Builder::new()
+            .name("ui-diag".to_string())
+            .spawn(move || {
+                use std::io::Write as _;
+                unsafe {
+                    let _ = libc::setpriority(libc::PRIO_PROCESS, 0, 15);
+                }
+                if std::fs::metadata(UI_DIAG_PATH).is_ok_and(|m| m.len() > 128 * 1024) {
+                    let _ = std::fs::write(UI_DIAG_PATH, b"");
+                }
+                let mut file = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(UI_DIAG_PATH)
+                    .ok();
+                let sink = SINK.get().expect("sink");
+                let mut out = String::with_capacity(16 * 1024);
+                loop {
+                    std::thread::sleep(Duration::from_millis(25));
+                    {
+                        let mut g = match sink.lock() {
+                            Ok(g) => g,
+                            Err(e) => e.into_inner(),
+                        };
+                        if g.is_empty() {
+                            continue;
+                        }
+                        std::mem::swap(&mut *g, &mut out);
+                    }
+                    if let Some(f) = file.as_mut() {
+                        let _ = f.write_all(out.as_bytes());
+                    }
+                    out.clear();
+                }
+            })
+            .ok();
+    });
+    if let Ok(mut g) = sink.try_lock() {
+        if g.len() < 24 * 1024 {
+            let _ = write!(g, "{} {}\n", realtime_us() / 1000, args);
         }
     }
+}
+
+/// 本线程累计缺页数（min, maj），用于判断慢帧是否卡在闪存缺页上。
+fn thread_faults() -> (u64, u64) {
+    let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
+    let ok = unsafe { libc::getrusage(1, &mut ru) } == 0;
+    if ok {
+        (ru.ru_minflt as u64, ru.ru_majflt as u64)
+    } else {
+        (0, 0)
+    }
+}
+
+/// 读 Goodix 触摸中断计数，只在长帧/卡顿诊断时调用，用于区分“界面画得慢”
+/// 与“触摸中断根本没进来”。
+fn goodix_irqs() -> u32 {
+    std::fs::read_to_string("/proc/interrupts")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.contains("Goodix"))
+                .and_then(|l| l.split_whitespace().nth(1))
+                .and_then(|v| v.parse().ok())
+        })
+        .unwrap_or(0)
 }
 
 /// evdev 时间戳在不同内核/驱动上可能来自 monotonic 或 realtime。只接受
@@ -895,13 +958,13 @@ struct CardState {
 /// gesture. A single bounded request slot keeps the UI non-blocking, even
 /// when checking /proc/mounts or the SD slot takes seconds. Actual card
 /// changes still go through the existing epoch, mount and removal logic.
-fn monitor_card(tx: std::sync::mpsc::Sender<CardState>, probe: fn() -> CardState)
-    -> std::sync::mpsc::SyncSender<()> {
-    let (request, rx) = std::sync::mpsc::sync_channel(1);
+fn monitor_card(states: Arc<crate::ui_sync::UiSlot<CardState>>, probe: fn() -> CardState)
+    -> crate::ui_sync::UiSender<()> {
+    let (request, rx) = crate::ui_sync::channel(1);
     let worker = std::thread::Builder::new().name("r3-card".into()).spawn(move || {
         background_priority();
         while rx.recv().is_ok() {
-            if tx.send(probe()).is_err() { break; }
+            states.put(probe());
         }
     });
     if let Err(err)=worker { eprintln!("card monitor unavailable: {err}"); }
@@ -922,23 +985,28 @@ fn card_sample() -> CardState {
 }
 #[test]
 fn idle_card_monitor_reuses_the_same_worker_without_polling() {
-    use std::sync::{atomic::{AtomicUsize,Ordering},mpsc};
+    use std::sync::atomic::{AtomicUsize,Ordering};
     static COUNT: AtomicUsize = AtomicUsize::new(0);
     fn sample()->CardState {
         let n=COUNT.fetch_add(1,Ordering::Relaxed);
         CardState{mounted:n>0,present:true,mount_attempt:false,ro:None}
     }
-    let (tx,rx)=mpsc::channel();
-    let request=monitor_card(tx,sample);
-    assert!(rx.try_recv().is_err());
+    let states = Arc::new(crate::ui_sync::UiSlot::<CardState>::new());
+    let request=monitor_card(Arc::clone(&states),sample);
+    assert!(states.try_take().is_none());
     for mounted in [false,true,true] {
         request.try_send(()).unwrap();
-        let state=rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let mut got = None;
+        for _ in 0..200 {
+            if let Some(state) = states.try_take() { got = Some(state); break; }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let state = got.expect("card state");
         assert!(state.present && !state.mount_attempt);
         assert_eq!(state.mounted,mounted);
     }
     drop(request);
-    assert!(matches!(rx.recv_timeout(Duration::from_secs(2)),Err(mpsc::RecvTimeoutError::Disconnected)));
+    std::thread::sleep(Duration::from_millis(60));
     assert_eq!(COUNT.load(Ordering::Relaxed),3);
 }
 
@@ -1350,16 +1418,18 @@ impl DetailSample {
 }
 
 struct Poller {
-    request: std::sync::mpsc::SyncSender<bool>,
-    results: std::sync::mpsc::Receiver<DetailSample>,
+    request: crate::ui_sync::UiSender<bool>,
+    results: crate::ui_sync::UiReceiver<DetailSample>,
     sampling: bool,
     t_fast: Instant,
     t_clock: Instant,
     t_slow: Instant,
     detailed: bool,
-    battery_rx: std::sync::mpsc::Receiver<BatterySample>,
+    battery_rx: crate::ui_sync::UiReceiver<BatterySample>,
     /// 连接/配对这类长操作的忙碌提示过期时间。
     busy_until: Option<Instant>,
+    /// 最近一次 refresh 的分段耗时（us）：收消息、应用电池、应用详情、刷新时钟。
+    diag: [u64; 4],
 }
 
 impl Poller {
@@ -1377,9 +1447,9 @@ impl Poller {
         sh.device.serial = serial;
         sh.device.build = BUILD.to_string();
         let now = Instant::now();
-        let (battery_tx, battery_rx) = std::sync::mpsc::sync_channel(1);
-        let (request, work) = std::sync::mpsc::sync_channel(1);
-        let (publish, results) = std::sync::mpsc::sync_channel(1);
+        let (battery_tx, battery_rx) = crate::ui_sync::channel(1);
+        let (request, work) = crate::ui_sync::channel(1);
+        let (publish, results) = crate::ui_sync::channel(1);
         std::thread::spawn(move || {
             background_priority();
             while let Ok(slow) = work.recv() {
@@ -1397,6 +1467,7 @@ impl Poller {
             detailed: true,
             battery_rx,
             busy_until: None,
+            diag: [0; 4],
         };
         std::thread::spawn(move || {
             background_priority();
@@ -1479,7 +1550,7 @@ impl Poller {
                 };
                 shell::telemetry::finish(t, "worker", "poll_battery", 0, 1, 0, true);
                 // 通道满时跳过本次发布；下一轮 2 秒采样会覆盖。
-                if let Err(std::sync::mpsc::TrySendError::Disconnected(_)) = battery_tx.try_send(sample) {
+                if let Err(crate::ui_sync::TrySendError::Disconnected(_)) = battery_tx.try_send(sample) {
                     break;
                 }
                 std::thread::sleep(Duration::from_secs(2));
@@ -1503,6 +1574,7 @@ impl Poller {
             self.t_slow = self.t_fast;
             self.detailed = detailed;
         }
+        let t_recv = Instant::now();
         let battery = self.battery_rx.try_recv().ok();
         let result = self.results.try_recv().ok();
         if result.is_some() { self.sampling = false; }
@@ -1515,10 +1587,13 @@ impl Poller {
             if slow_due { self.t_slow = now + Duration::from_secs(5); }
         }
         let clock_due = force || now >= self.t_clock;
+        let recv_us = t_recv.elapsed().as_micros() as u64;
         if !busy_expired && battery.is_none() && result.is_none() && !clock_due {
+            self.diag = [recv_us, 0, 0, 0];
             return false;
         }
         let before = sh.device.clone();
+        let t_batt = Instant::now();
         if let Some(sample) = battery {
             sh.device.bus=sample.bus;
             if sample.capacity >= 0 {
@@ -1537,6 +1612,8 @@ impl Poller {
             sh.device.pd_line = sample.pd.summary();
             sh.device.pd_ok = sample.pd.pd();
         }
+        let batt_us = t_batt.elapsed().as_micros() as u64;
+        let t_res = Instant::now();
         if let Some(sample) = result {
             if detailed { sample.apply(&mut sh.device); }
         }
@@ -1546,10 +1623,14 @@ impl Poller {
                 self.busy_until = None;
             }
         }
+        let res_us = t_res.elapsed().as_micros() as u64;
+        let t_clk = Instant::now();
         if clock_due {
             self.t_clock = now + Duration::from_secs(60-sh.wall().rem_euclid(60) as u64);
             sh.refresh_clock();
         }
+        let clk_us = t_clk.elapsed().as_micros() as u64;
+        self.diag = [recv_us, batt_us, res_us, clk_us];
         sh.device != before
     }
 }
@@ -2309,6 +2390,7 @@ fn main() {
 
     let mut text = Text::load();
     eprintln!("font at {}ms", t_app.elapsed().as_millis());
+    shell::start_memory_watch();
     let mut shell = Shell::new();
     let mut waves=audio::wave::Worker::new();
     // 播放状态持久化：队列、当前曲目、断点、模式与音量（Sprint 1 FR-1.1）。
@@ -2434,8 +2516,8 @@ fn main() {
         save_cached(&root, &tracks);
     }).map_err(|e| eprintln!("library writer unavailable: {e}")).ok();
     unsafe { libc::signal(libc::SIGTERM, request_exit as *const () as usize); }
-    let (card_tx, card_rx) = std::sync::mpsc::channel::<CardState>();
-    let mut card_request = monitor_card(card_tx.clone(), card_sample);
+    let card_states = Arc::new(crate::ui_sync::UiSlot::<CardState>::new());
+    let mut card_request = monitor_card(Arc::clone(&card_states), card_sample);
     let mut card_check_inflight = false;
     let mut card_unmount_inflight = false;
     // 已经提示过的新事件数，避免同一条记录重复弹提示。
@@ -2659,8 +2741,19 @@ fn main() {
     let mut input_stage_us: u64 = 0;
     let mut input_read_stage_us: u64 = 0;
     let mut input_dispatch_stage_us: u64 = 0;
+    let mut assets_stage_us: u64 = 0;
+    let mut cover_stage_us: u64 = 0;
+    let mut tail_mark0: u64 = 0;
+    let mut tail_mark1: u64 = 0;
     let mut actions_stage_us: u64 = 0;
     let mut poller_stage_us: u64 = 0;
+    let mut poller_cpu_us: u64 = 0;
+    let mut poller_refresh_us: u64 = 0;
+    let mut poller_beat_us: u64 = 0;
+    let mut poller_card_us: u64 = 0;
+    let mut pump_async_us: u64 = 0;
+    let mut idle_prep_us: u64 = 0;
+    let mut prev_present_in_motion = false;
     let mut script_stage_us: u64 = 0;
     let mut persist_stage_us: u64 = 0;
     let mut trim_stage_us: u64 = 0;
@@ -2678,9 +2771,27 @@ fn main() {
     let mut ux_rc_errors: u64 = 0;
     let mut ux_idle_loops: u64 = 0;
     let mut ux_gate_waits: u64 = 0;
+    // 列表滑动/动画期间的帧间隔与阶段耗时，窗口结束后汇总写入 ui-diag.log；
+    // 期间单帧超过 45ms 写 stall 明细，用于定位偶发“卡屏”是画得慢、翻页慢、
+    // 轮询慢还是输入链路慢。
+    let mut prev_present_mono: Option<u64> = None;
+    let mut motion_started_mono: Option<u64> = None;
+    let mut motion_frames: u64 = 0;
+    let mut motion_gap_sum: u64 = 0;
+    let mut motion_max_gap: u64 = 0;
+    let mut motion_max_draw: u64 = 0;
+    let mut motion_max_flip: u64 = 0;
+    let mut motion_max_sel: u64 = 0;
+    let mut motion_max_poll: u64 = 0;
+    let mut motion_max_input: u64 = 0;
+    let mut motion_rows_w_max: u64 = 0;
+    let mut motion_glyphs_max: u64 = 0;
+    let mut stall_log_at = Instant::now() - Duration::from_secs(1);
+    let mut prev_present_faults = thread_faults();
 
     let mut tp = Instant::now();
     loop {
+        let mut presented_this = false;
         if EXIT_REQUESTED.load(Ordering::Relaxed) {
             if !shell.tracks.is_empty() { shell.persist_now(); }
             return; // Drop joins both writers outside the signal handler.
@@ -2723,6 +2834,37 @@ fn main() {
         let prior_to_loop_us = last_present.elapsed().as_micros() as u64;
         loops_since_present = loops_since_present.saturating_add(1);
         let now = t0.elapsed().as_millis() as u64;
+        let motion_now = shell.in_motion();
+        if motion_now && motion_started_mono.is_none() {
+            motion_started_mono = Some(monotonic_us());
+            motion_frames = 0;
+            motion_gap_sum = 0;
+            motion_max_gap = 0;
+            motion_max_draw = 0;
+            motion_max_flip = 0;
+            motion_max_sel = 0;
+            motion_max_poll = 0;
+            motion_max_input = 0;
+            motion_rows_w_max = 0;
+            motion_glyphs_max = 0;
+        } else if !motion_now {
+            if let Some(start) = motion_started_mono.take() {
+                prev_present_in_motion = false;
+                if motion_frames >= 3 {
+                    let dur_ms = monotonic_us().saturating_sub(start) / 1000;
+                    let avg_ms = motion_gap_sum / motion_frames / 1000;
+                    ui_diag(&format!(
+                        "motion frames={} dur_ms={} gap_avg_ms={} gap_max_ms={} draw_max_ms={} flip_max_ms={} sel_max_ms={} poll_max_ms={} input_max_ms={} rows_w_max={} glyphs_max={} route={:?} playing={} lit={}",
+                        motion_frames, dur_ms, avg_ms,
+                        motion_max_gap / 1000, motion_max_draw / 1000,
+                        motion_max_flip / 1000, motion_max_sel / 1000,
+                        motion_max_poll / 1000, motion_max_input / 1000,
+                        motion_rows_w_max, motion_glyphs_max,
+                        shell.route, shell.playback.playing, display.lit
+                    ));
+                }
+            }
+        }
         let t_script_stage = Instant::now();
         if let Some(sc) = script.as_mut() {
             if sc.active() {
@@ -2744,6 +2886,7 @@ fn main() {
         if saved_state.is_none(){shell.persist_tick();}
         persist_stage_us = t_persist.elapsed().as_micros() as u64;
         let t_trim = Instant::now();
+        shell.refresh_mem_available();
         shell.maybe_trim_memory(now);
         trim_stage_us = t_trim.elapsed().as_micros() as u64;
         if memprof && Instant::now() >= next_memprof {
@@ -2828,6 +2971,8 @@ fn main() {
 
         let t_input_stage = Instant::now();
         let mut input_read_us = 0u64;
+        assets_stage_us = 0;
+        cover_stage_us = 0;
         let mut input_dispatch_us = 0u64;
         let mut input_dispatch_cpu_us = 0u64;
         let mut input_batch_events = 0u64;
@@ -3046,10 +3191,10 @@ fn main() {
                                 gesture_phase = 1;
                                 gesture_moves = 0;
                                 let handled = shell.contact_down(x,y,n2);
-                                ui_diag(&format!(
+                                ui_diag_fmt(format_args!(
                                     "down {x},{y} handled={handled} lit={} panel={} lock={} route={:?} {}",
                                     display.lit, fb.panel.mode_name(), shell.lock, shell.route,
-                                    shell.diag_flags()
+                                    shell.diag_flags_display()
                                 ));
                                 if !handled {
                                     // DOWN caught a stationary frame or cancelled
@@ -3072,9 +3217,9 @@ fn main() {
                                 touch_pos = (x,y);
                                 gesture_phase = 3;
                                 shell.up(x, y, n2);
-                                ui_diag(&format!(
+                                ui_diag_fmt(format_args!(
                                     "up {x},{y} lock={} route={:?} {}",
-                                    shell.lock, shell.route, shell.diag_flags()
+                                    shell.lock, shell.route, shell.diag_flags_display()
                                 ));
                             }
                             Touch::Cancel => {
@@ -3110,21 +3255,26 @@ fn main() {
                 LAST_PAGE_MS.store((at/1000)as u32,Ordering::Relaxed);
             }
         }
+        input_read_stage_us = t_input_stage.elapsed().as_micros() as u64;
         // Complete evdev batches first. Defer background image delivery while dark.
+        let t_assets = Instant::now();
         if display.lit && shell.poll_assets() {
             dirty = true;
         }
+        assets_stage_us = t_assets.elapsed().as_micros() as u64;
         // Artwork for the current media（流媒体的 art_key 就是它的地址）。
         // Keep the two images of a gesture coherent even across a track change.
+        let t_cover = Instant::now();
         if let Some(worker) = current_cover.as_mut().filter(|_| !shell.in_motion()) {
             if let Some((key, c)) = worker.poll(shell.playback.art_key(), shell.tracks_revision) {
                 shell.set_cover(key, c.px, c.pal);
                 dirty = true;
             }
         }
+        cover_stage_us = t_cover.elapsed().as_micros() as u64;
 
         input_stage_us = t_input_stage.elapsed().as_micros() as u64;
-        input_read_stage_us = input_read_us;
+        input_read_stage_us = input_read_stage_us;
         input_dispatch_stage_us = input_dispatch_us;
         if prof_verbose && tp.elapsed().as_millis() > 40 {
             eprintln!("phase input {}ms", tp.elapsed().as_millis());
@@ -3590,6 +3740,8 @@ fn main() {
         }
         tp = Instant::now();
         let t_poller_stage = Instant::now();
+        let poller_cpu0 = thread_cpu_us();
+        let t_pr = Instant::now();
         // Device data every couple of seconds.
         if poller.refresh(&mut shell, false) {
             dirty = true;
@@ -3610,6 +3762,8 @@ fn main() {
             }
         }
 
+        poller_refresh_us = t_pr.elapsed().as_micros() as u64;
+        let t_beat = Instant::now();
         // 界面心跳：守间隔而不是每轮都发。它是“界面还在转”的唯一外部信号，
         // 停跳由进程外的守护脚本处理，进程不重启自己。
         if last_beat.elapsed() >= Duration::from_secs(system::watchdog::INTERVAL_S) {
@@ -3623,23 +3777,39 @@ fn main() {
             let _ = sys_tx.send(SysJob::Beat { seq: beat_seq, state });
         }
 
+        poller_beat_us = t_beat.elapsed().as_micros() as u64;
+        let t_card = Instant::now();
+        let mut card_send_us: u64 = 0;
+        let mut card_recv_us: u64 = 0;
+        let mut card_evt = false;
+        let mut card_evt_mounted = false;
+        let mut card_evt_present = false;
+        let card_was_ok = shell.device.card_ok;
         // Card insert / removal: /proc/mounts and mount/umount may block on
         // storage, so never perform them between input and presentation.
         if Instant::now() >= next_card_check && !card_check_inflight
             && (!ui_busy() || next_card_check.elapsed() >= Duration::from_millis(800)) {
+            let t_send = Instant::now();
             next_card_check = Instant::now() + CARD_CHECK;
             card_check_inflight = match card_request.try_send(()) {
-                Ok(()) | Err(std::sync::mpsc::TrySendError::Full(_)) => true,
-                Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
-                    card_request=monitor_card(card_tx.clone(),card_sample);
+                Ok(()) | Err(crate::ui_sync::TrySendError::Full(_)) => true,
+                Err(crate::ui_sync::TrySendError::Disconnected(_)) => {
+                    card_request=monitor_card(Arc::clone(&card_states),card_sample);
                     card_request.try_send(()).is_ok()
                 }
             };
+            card_send_us = t_send.elapsed().as_micros() as u64;
         }
-        if let Ok(state) = card_rx.try_recv() {
+        let t_recv = Instant::now();
+        let card_state = card_states.try_take();
+        card_recv_us = t_recv.elapsed().as_micros() as u64;
+        if let Some(state) = card_state {
             card_check_inflight = false;
+            card_evt = true;
             let mounted = state.mounted;
             let present = state.present;
+            card_evt_mounted = mounted;
+            card_evt_present = present;
             if shell.device.card_ro != state.ro {
                 shell.device.card_ro = state.ro;
                 dirty = true;
@@ -3649,11 +3819,11 @@ fn main() {
                 card_unmount_inflight = false;
             }
             if !mounted && present && !state.mount_attempt {
-                let tx = card_tx.clone();
+                let states = Arc::clone(&card_states);
                 card_check_inflight = true;
                 std::thread::spawn(move || {
                     background_priority();
-                    let _ = tx.send(attempt_mount_card());
+                    states.put(attempt_mount_card());
                 });
             } else if !mounted || !present {
                 if was_card_ok || !shell.tracks.is_empty() || scan_pending {
@@ -3709,9 +3879,19 @@ fn main() {
             }
         }
 
+        poller_card_us = t_card.elapsed().as_micros() as u64;
+        if poller_card_us > 5_000 {
+            ui_diag(&format!(
+                "cardslow total_ms={:.1} send_ms={:.1} recv_ms={:.1} evt={} mounted={} present={} was_ok={} tracks={}",
+                poller_card_us as f64 / 1000.0, card_send_us as f64 / 1000.0,
+                card_recv_us as f64 / 1000.0, card_evt as u8, card_evt_mounted as u8,
+                card_evt_present as u8, card_was_ok as u8, shell.tracks.len()
+            ));
+        }
         // Redraw when something changed, when animating, or ~4 fps while
         // playing so the progress bar stays honest.
         let playing = shell.playback.playing && shell.playback.total > 0;
+        let t_pump = Instant::now();
         let glyph_completed = text.as_mut().map_or(0, Text::pump_async);
         if text.as_mut().is_some_and(Text::take_sync_retry) || glyph_completed > 0 {
             dirty = true;
@@ -3724,6 +3904,8 @@ fn main() {
             || shell.frame_due(t0.elapsed().as_millis() as u64)
             || (shell.progress_visible() && last_progress.elapsed() >= Duration::from_millis(250))
             || (gate_elapsed >= Duration::from_millis(500) && first_flip));
+        pump_async_us = t_pump.elapsed().as_micros() as u64;
+        let t_prep = Instant::now();
         if !draw_due {
             if rc == 0 && input_batch_events == 0 && !script_live {
                 if display.lit {
@@ -3734,7 +3916,9 @@ fn main() {
         } else if gate_elapsed < Duration::from_millis(frame_gate_ms) {
             ux_gate_waits = ux_gate_waits.saturating_add(1);
         }
+        idle_prep_us = t_prep.elapsed().as_micros() as u64;
         poller_stage_us = t_poller_stage.elapsed().as_micros() as u64;
+        poller_cpu_us = thread_cpu_us().saturating_sub(poller_cpu0);
         if prof_verbose && tp.elapsed().as_millis() > 40 {
             eprintln!("phase poller+card {}ms", tp.elapsed().as_millis());
         }
@@ -3742,6 +3926,11 @@ fn main() {
         // 新输入不能因为纯动画/省电帧门槛再等一个周期。触摸 down/move 本身
         // 就是采样节奏；这里只放行已经到达的事件，不制造额外轮询或重复帧。
         let input_draw_now = input_batch_events > 0;
+        if input_draw_now {
+            shell.note_activity(t0.elapsed().as_millis() as u64);
+        }
+        let mut draw_minflt: u64 = 0;
+        let mut draw_majflt: u64 = 0;
         let waiting_for_page = page_latch && home_wait > 0 &&
             shell.tracking_home_page(t0.elapsed().as_millis() as u64) &&
             scan_clock.wait_us(monotonic_us(),HOME_LEAD_US,false) > 0;
@@ -3759,6 +3948,7 @@ fn main() {
                 .map(|event_us| monotonic_us().saturating_sub(event_us));
             let back = 1 - fb.front;
             let t_draw = Instant::now();
+            let draw_faults0 = thread_faults();
             let draw_cpu0 = uxprobe.then(thread_cpu_us);
             let mut glyphs_pending = false;
             let draw_stride = if ux_heap_back { W as usize } else { fb.stride() };
@@ -3808,6 +3998,9 @@ fn main() {
                         .copy_from_slice(&heap_back[y * W as usize..(y + 1) * W as usize]);
                 }
             }
+            let draw_faults1 = thread_faults();
+            draw_minflt = draw_faults1.0.saturating_sub(draw_faults0.0);
+            draw_majflt = draw_faults1.1.saturating_sub(draw_faults0.1);
             let du = t_draw.elapsed().as_micros() as u64;
             let draw_cpu_us = draw_cpu0.map(|cpu0| thread_cpu_us().saturating_sub(cpu0)).unwrap_or(0);
             if ux_stall && prof_verbose && (du > 18_000 || poller_stage_us > 18_000 || input_stage_us > 10_000) {
@@ -3863,6 +4056,14 @@ fn main() {
                 }
             }
             let flip_mono_us = monotonic_us();
+            let present_wall_us = flip_mono_us.saturating_sub(pan_start);
+            let present_gap_us = prev_present_mono
+                .map_or(0, |prev| flip_mono_us.saturating_sub(prev));
+            prev_present_mono = Some(flip_mono_us);
+            let present_faults = thread_faults();
+            let gap_minflt = present_faults.0.saturating_sub(prev_present_faults.0);
+            let gap_majflt = present_faults.1.saturating_sub(prev_present_faults.1);
+            prev_present_faults = present_faults;
             if ok && display.lit {
                 let next = scan_clock.presented(flip_mono_us);
                 audio::reserve_flip(if shell.in_motion() { next } else { 0 });
@@ -3871,6 +4072,83 @@ fn main() {
                 audio::reserve_flip(0);
             }
             last_present = Instant::now();
+            presented_this = true;
+            let in_motion_present = shell.in_motion();
+            if ok && display.lit && in_motion_present {
+                if motion_started_mono.is_none() {
+                    motion_started_mono = Some(flip_mono_us);
+                    motion_frames = 0;
+                    motion_gap_sum = 0;
+                    motion_max_gap = 0;
+                    motion_max_draw = 0;
+                    motion_max_flip = 0;
+                    motion_max_sel = 0;
+                    motion_max_poll = 0;
+                    motion_max_input = 0;
+                    motion_rows_w_max = 0;
+                    motion_glyphs_max = 0;
+                    prev_present_in_motion = false;
+                }
+                // 第一帧与上一次静止帧之间的间隔是空闲时间，不算掉帧。
+                let gap = if prev_present_in_motion { present_gap_us } else { 0 };
+                prev_present_in_motion = true;
+                motion_frames = motion_frames.saturating_add(1);
+                motion_gap_sum = motion_gap_sum.saturating_add(gap);
+                motion_max_gap = motion_max_gap.max(gap);
+                motion_max_draw = motion_max_draw.max(du);
+                motion_max_flip = motion_max_flip.max(present_wall_us);
+                motion_max_sel = motion_max_sel.max(sel_us);
+                motion_max_poll = motion_max_poll.max(poller_stage_us);
+                motion_max_input = motion_max_input.max(input_stage_us);
+                let rows_w = shell.drawn_library().map_or(0, |l| l.diag_rows_written) as u64;
+                motion_rows_w_max = motion_rows_w_max.max(rows_w);
+                let glyphs_now = text.as_ref().map(|t| t.probe_counts().0 as u64).unwrap_or(0);
+                motion_glyphs_max = motion_glyphs_max.max(glyphs_now);
+                if gap > 45_000 && stall_log_at.elapsed() >= Duration::from_millis(250) {
+                    stall_log_at = Instant::now();
+                    let (rows_w, rows_hit, list_us, idx_us, sync_us, art_us, chrome_us) =
+                        shell.drawn_library().map_or((0, 0, 0, 0, 0, 0, 0), |l| {
+                            (l.diag_rows_written, l.diag_rows_hit, l.diag_list_us,
+                             l.diag_index_us, l.diag_sync_us, l.diag_poll_art_us, l.diag_chrome_us)
+                        });
+                    let (gc, gj) = text.as_ref().map(Text::probe_counts).unwrap_or_default();
+                    ui_diag(&format!(
+                        "stall gap_ms={:.1} draw_ms={:.1} drawcpu_ms={:.1} flip_ms={:.1} sel_ms={:.1} input_ms={:.1} inputread_ms={:.1} inputdisp_ms={:.1} inputcpu_ms={:.1} assets_ms={:.1} cover_ms={:.1} poll_ms={:.1} pollcpu_ms={:.1} pr_ms={:.1} beat_ms={:.1} card_ms={:.1} pump_ms={:.1} idle_ms={:.1} prior_ms={:.1} tail0_ms={:.1} tail1_ms={:.1} trim_ms={:.1} script_ms={:.1} loops={} pdiag={}/{}/{}/{} act_ms={:.1} scan_ms={:.1} persist_ms={:.1} list_ms={:.1} index_ms={:.1} art_ms={:.1} chrome_ms={:.1} sync_ms={:.1} rows_w={} rows_hit={} glyphs={}/{} pending={} gapflt={}/{} drawflt={}/{} route={:?} playing={} lit={} panel={} irq={}",
+                        gap as f64 / 1000.0, du as f64 / 1000.0,
+                        draw_cpu_us as f64 / 1000.0,
+                        present_wall_us as f64 / 1000.0, sel_us as f64 / 1000.0,
+                        input_stage_us as f64 / 1000.0,
+                        input_read_stage_us as f64 / 1000.0,
+                        input_dispatch_stage_us as f64 / 1000.0,
+                        input_dispatch_cpu_us as f64 / 1000.0,
+                        assets_stage_us as f64 / 1000.0,
+                        cover_stage_us as f64 / 1000.0,
+                        poller_stage_us as f64 / 1000.0,
+                        poller_cpu_us as f64 / 1000.0, poller_refresh_us as f64 / 1000.0,
+                        poller_beat_us as f64 / 1000.0, poller_card_us as f64 / 1000.0,
+                        pump_async_us as f64 / 1000.0, idle_prep_us as f64 / 1000.0,
+                        prior_to_loop_us as f64 / 1000.0,
+                        tail_mark0 as f64 / 1000.0, tail_mark1 as f64 / 1000.0,
+                        trim_stage_us as f64 / 1000.0,
+                        script_stage_us as f64 / 1000.0, loops_since_present,
+                        poller.diag[0], poller.diag[1], poller.diag[2], poller.diag[3],
+                        actions_stage_us as f64 / 1000.0, scan_stage_us as f64 / 1000.0,
+                        persist_stage_us as f64 / 1000.0, list_us as f64 / 1000.0,
+                        idx_us as f64 / 1000.0, art_us as f64 / 1000.0,
+                        chrome_us as f64 / 1000.0, sync_us as f64 / 1000.0,
+                        rows_w, rows_hit, gc, gj, glyphs_pending as u8,
+                        gap_minflt, gap_majflt, draw_minflt, draw_majflt,
+                        shell.route,
+                        playing, display.lit, fb.panel.mode_name(), goodix_irqs()
+                    ));
+                    ui_diag(&shell.debug_mem_line(now));
+                }
+            } else {
+                prev_present_in_motion = false;
+            }
+            if presented_this {
+                tail_mark0 = last_present.elapsed().as_micros() as u64;
+            }
             if uxprobe {
                 let flip_cpu_us = thread_cpu_us().saturating_sub(flip_cpu0.unwrap());
                 let total_us = t_loop.elapsed().as_micros() as u64;
@@ -4022,6 +4300,9 @@ fn main() {
                 if let Some(t) = text.as_mut() {
                     shell.precompute_home(t);
                 }
+            }
+            if presented_this {
+                tail_mark1 = last_present.elapsed().as_micros() as u64;
             }
             prev_prefetch_us = 0;
             if ok {

@@ -164,6 +164,37 @@ impl Shell {
         self.indicators(c,font,0,false);
     }
 
+    /// 状态栏每帧都要画：格式化到栈缓冲，避免每帧为时钟/电量/音量做堆分配，
+    /// 否则低优先级后台线程持有分配器锁时会卡住界面绘制。
+    fn clock_text<'a>(&'a self, buf: &'a mut [u8;16]) -> &'a str {
+        if self.prefs.get("clock24") != 0 {
+            return self.device.time.as_str();
+        }
+        let s = self.device.time.as_bytes();
+        let (hour, minute) = if s.len() >= 5 && s[2] == b':' {
+            ((s[0].wrapping_sub(b'0')) * 10 + s[1].wrapping_sub(b'0'),
+             (s[3].wrapping_sub(b'0')) * 10 + s[4].wrapping_sub(b'0'))
+        } else if s.len() >= 4 && s[1] == b':' {
+            (s[0].wrapping_sub(b'0'),
+             (s[2].wrapping_sub(b'0')) * 10 + s[3].wrapping_sub(b'0'))
+        } else {
+            return self.device.time.as_str();
+        };
+        if hour > 23 || minute > 59 { return self.device.time.as_str(); }
+        let h12 = (hour + 11) % 12 + 1;
+        let mut i = 0;
+        if h12 >= 10 { buf[i] = b'0' + (h12 / 10) as u8; i += 1; }
+        buf[i] = b'0' + (h12 % 10) as u8; i += 1;
+        buf[i] = b':'; i += 1;
+        buf[i] = b'0' + (minute / 10) as u8; i += 1;
+        buf[i] = b'0' + (minute % 10) as u8; i += 1;
+        buf[i] = b' '; i += 1;
+        let ampm = if hour < 12 { b"AM" } else { b"PM" };
+        buf[i] = ampm[0]; i += 1;
+        buf[i] = ampm[1]; i += 1;
+        std::str::from_utf8(&buf[..i]).unwrap_or("")
+    }
+
     fn indicators(&self,c:&mut Canvas,font:&mut Text,y:i32,locked:bool){
         use apps::icons::symbol;
         let photo=locked||self.on_wallpaper();
@@ -171,13 +202,15 @@ impl Shell {
         let inverse=if photo||self.th.dark {rgb(16,17,20)}else{0xffff};
         if locked {symbol(c,"lock",29,y+25,ink);}
         else {
-            let clock=self.clock_label();apps::home::bold(font,c,22,y+29,&clock,24.,ink);
+            let mut clock_buf=[0u8;16];
+            let clock=self.clock_text(&mut clock_buf);
+            apps::home::bold(font,c,22,y+29,clock,24.,ink);
             if self.prefs.sleeping() {
-                let x=22+font.width(&clock,24.)+if self.playback.is_loaded(){44}else{17};
+                let x=22+font.width(clock,24.)+if self.playback.is_loaded(){44}else{17};
                 c.crescent_aa(x,y+22,9,x+4,y+18,8,ink);
             }
             if self.playback.is_loaded() {
-                let x=22+font.width(&clock,24.)+19;
+                let x=22+font.width(clock,24.)+19;
                 if self.playback.playing {c.triangle(x-6,y+14,x-6,y+29,x+7,y+21,ink);}
                 else {for dx in [-6,1] {c.rrect(x+dx,y+15,5,14,2,ink);}}
             }
@@ -187,13 +220,15 @@ impl Shell {
         c.rrect_alpha(415,y+12,38,21,6,ink,140);
         c.rrect_alpha(455,y+18,3,9,1,ink,170);
         if pct>0 {c.rrect(415,y+12,(38*pct/100).max(4),21,5,fill);}
-        let n=pct.to_string();
+        let mut bat_buf=[0u8;4];
+        let n=decimal_str(pct as u32,&mut bat_buf);
         let px=if pct==100{18.}else{21.};
-        let left=434-font.width(&n,px)/2;
-        if self.prefs.get("percentage")==1{apps::home::bold(font,c,left,y+29,&n,px,inverse);}
-        let v=if self.device.line {"LO".into()} else {self.vol.to_string()};
-        font.draw_right(c,404,y+29,&v,22.,ink,255);
-        let mut x=385-font.width(&v,22.);
+        let left=434-font.width(n,px)/2;
+        if self.prefs.get("percentage")==1{apps::home::bold(font,c,left,y+29,n,px,inverse);}
+        let mut vol_buf=[0u8;4];
+        let v=if self.device.line {"LO"} else {decimal_str(self.vol.max(0) as u32,&mut vol_buf)};
+        font.draw_right(c,404,y+29,v,22.,ink,255);
+        let mut x=385-font.width(v,22.);
         if self.device.line {x+=14;} else {symbol(c,if self.device.wireless.is_some(){"phones"}else{"speaker"},x,y+22,ink);}
         if self.device.bt_up {x-=30;symbol(c,"bluetooth",x,y+22,ink);}
         if self.device.wifi_up {symbol(c,"wifi",x-30,y+22,ink);}
@@ -488,6 +523,17 @@ pub fn art_style(key: &str) -> usize {
 
 pub(crate) use artwork::art_style_for_hash;
 use artwork::{render_style, palette_for_style};
+
+fn decimal_str(mut v: u32, buf: &mut [u8;4]) -> &str {
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 { break; }
+    }
+    std::str::from_utf8(&buf[i..]).unwrap_or("0")
+}
 
 #[cfg(r3_prepared_art)]
 include!(concat!(env!("OUT_DIR"), "/art_index.rs"));

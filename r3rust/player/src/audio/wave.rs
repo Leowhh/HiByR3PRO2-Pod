@@ -2,7 +2,6 @@
 //! No seeking the playing stream and no UI-thread file operations.
 use super::*;
 use crate::media::{MediaId, MediaKind, BINS};
-use std::sync::mpsc;
 use std::time::Instant;
 type Bars = [u8; BINS];
 #[derive(Clone, Copy)]
@@ -32,15 +31,15 @@ impl Key {
     }
 }
 pub struct Worker {
-    tx: mpsc::Sender<(u32, Key)>,
-    rx: mpsc::Receiver<(u32, Preview)>,
+    tx: crate::ui_sync::UiSender<(u32, Key)>,
+    rx: crate::ui_sync::UiReceiver<(u32, Preview)>,
     seq: Arc<AtomicU32>,
     current: Option<Key>,
 }
 impl Worker {
     pub fn new() -> Option<Self> {
-        let (tx, inbox) = mpsc::channel::<(u32, Key)>();
-        let (reply, rx) = mpsc::channel();
+        let (tx, inbox) = crate::ui_sync::channel::<(u32, Key)>(16);
+        let (reply, rx) = crate::ui_sync::channel(8);
         let seq = Arc::new(AtomicU32::new(0));
         let epoch = seq.clone();
         std::thread::Builder::new()
@@ -123,7 +122,9 @@ impl Worker {
                 revision,
             });
             if let Some(key) = self.current.clone() {
-                let _ = self.tx.send((id, key));
+                if self.tx.try_send((id, key)).is_err() {
+                    self.current = None;
+                }
             }
         }
         while let Ok((id, bars)) = self.rx.try_recv() {

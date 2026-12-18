@@ -292,7 +292,7 @@ impl LibraryApp {
             let tr = &host.tracks[gi];
             let r = Rect { x: 0, y, w: W, h: ROW_H };
             let full_row = y >= self.view_top() && y + ROW_H <= self.view_bottom();
-            let art_state = self.art.contains_key(tr.path.as_str());
+            let art_state = self.art_contains(tr.path.as_str());
             Cache::CoverKeys.lookup(art_state);
             // A cached placeholder may have missed its first request when the queue was full.
             if !art_state { self.request_art(&tr.path, &tr.path, ROW_THUMB); }
@@ -332,7 +332,7 @@ impl LibraryApp {
             let sub_lut = &luts[1];
             let akey = tr.path.as_str();
             let mut drew_art = false;
-            if let Some(Some(px)) = self.art.get(akey) {
+            if let Some(px) = self.art_px(akey) {
                 c.blit_scaled_rrect(px, ROW_THUMB as usize, ROW_THUMB as usize,
                     22, r.y + (ROW_H - ROW_THUMB) / 2,
                     ROW_THUMB, ROW_THUMB, 10, 255);
@@ -374,20 +374,29 @@ impl LibraryApp {
                         if let Some(old) = self.song_row_order.pop_front() {
                             if let Some(old_row) = self.song_rows.remove(&old) {
                                 crate::shell::telemetry::count("evict", "song_row", self.art_epoch, 1, old_row.px.len()*2);
-                                if self.song_row_pool.len() < SONG_ROW_CAP {
+                                if self.song_row_pool.len() < SONG_ROW_CAP + 1 {
                                     self.song_row_pool.push(old_row.px);
+                                }
+                                if self.song_row_strings.len() < SONG_ROW_CAP + 1 {
+                                    self.song_row_strings.push((old_row.art_key, old_row.query));
                                 }
                             }
                         }
                     }
+                    let (mut art_key, mut query_string) = self.song_row_strings.pop()
+                        .unwrap_or_else(|| (String::with_capacity(384), String::with_capacity(48)));
+                    art_key.clear();
+                    art_key.push_str(&tr.path);
+                    query_string.clear();
+                    query_string.push_str(query);
                     self.song_rows.insert(gi, super::CachedSongRow {
                         px,
-                        art_key: tr.path.clone(),
+                        art_key,
                         art_state,
                         selected: gi == host.sel,
                         has_divider,
                         colors,
-                        query: query.to_string(),
+                        query: query_string,
                     });
                     self.song_row_order.retain(|k| *k != gi);
                     self.song_row_order.push_back(gi);
@@ -425,23 +434,35 @@ impl LibraryApp {
                         *start = now;
                     }
                 };
+                use std::fmt::Write as _;
                 let index = self.album_view[i as usize];
-                let g = &self.albums[index];
-                let key = Self::sized_key(&g.key, GRID_COVER);
+                self.draw_key.clear();
+                {
+                    let g = &self.albums[index];
+                    let _ = write!(&mut self.draw_key, "{GRID_COVER}\u{0}{}", g.key);
+                }
                 let x = GRID_M + col * (GRID_CELL_W + GRID_GAP) + (GRID_CELL_W - GRID_COVER) / 2;
-                let known = self.art.contains_key(&key);
+                let known = self.art_contains(self.draw_key.as_str());
                 Cache::CoverKeys.lookup(known);
-                if !known && !self.art_pending.contains(&key)
+                if !known && !self.art_pending.contains(&super::art_key_hash(self.draw_key.as_str()))
                     && self.art_inflight < super::ART_INFLIGHT {
-                    let path = g.sample.clone();
+                    let key = std::mem::take(&mut self.draw_key);
+                    self.draw_sample.clear();
+                    self.draw_sample.push_str(&self.albums[index].sample);
+                    let path = std::mem::take(&mut self.draw_sample);
                     self.request_art(&key, &path, GRID_COVER);
+                    self.draw_key = key;
+                    self.draw_sample = path;
                 }
                 finish(&mut self.album_stages[0]);
-                let pixels = if let Some(Some(px)) = self.art.get(&key) {
+                let pixels = if let Some(px) = super::art_px_of(&self.art, self.draw_key.as_str()) {
                     px
                 } else {
-                    let style_key = self.albums[index].key.clone();
+                    self.draw_sample.clear();
+                    self.draw_sample.push_str(&self.albums[index].key);
+                    let style_key = std::mem::take(&mut self.draw_sample);
                     let ki = self.thumb_index(&style_key, GRID_COVER);
+                    self.draw_sample = style_key;
                     &self.thumbs[ki].2
                 };
                 finish(&mut self.album_stages[1]);
@@ -452,16 +473,19 @@ impl LibraryApp {
                         x, y, GRID_COVER, GRID_COVER, 18, 255);
                 }
                 finish(&mut self.album_stages[2]);
-                let g = &self.albums[index];
-                let name = font.ellipsize(&g.name, 24.0, GRID_COVER);
-                let sub = match g.extra.first() {
-                    Some(a) => a.clone(),
-                    None => format!("{} 首", g.count),
-                };
-                let sub = font.ellipsize(&sub, 20.0, GRID_COVER);
+                {
+                    let g = &self.albums[index];
+                    font.ellipsize_into(&g.name, 24.0, GRID_COVER, &mut self.draw_name);
+                    self.draw_sub.clear();
+                    match g.extra.first() {
+                        Some(a) => self.draw_sub.push_str(a),
+                        None => { let _ = write!(&mut self.draw_sub, "{} 首", g.count); }
+                    }
+                }
+                font.ellipsize_into(&self.draw_sub, 20.0, GRID_COVER, &mut self.draw_key);
                 finish(&mut self.album_stages[3]);
-                font.draw(c, x, y + GRID_COVER + 34, &name, 24.0, t.text, 245);
-                font.draw(c, x, y + GRID_COVER + 62, &sub, 20.0, t.text2, 225);
+                font.draw(c, x, y + GRID_COVER + 34, &self.draw_name, 24.0, t.text, 245);
+                font.draw(c, x, y + GRID_COVER + 62, &self.draw_key, 20.0, t.text2, 225);
                 finish(&mut self.album_stages[4]);
                 i += 1;
                 col += 1;
@@ -490,10 +514,7 @@ impl LibraryApp {
         let mut i=(self.view_scroll()/GROUP_H).max(0);
         let mut y=top+i*GROUP_H-self.scroll;
         while y<self.view_bottom() && i<n{
-            let g=if album{&self.albums[self.album_view[i as usize]]}else if circle{&self.artists[self.artist_view[i as usize]]}else{&self.tree.rows[i as usize]};
-            let sample=g.sample.clone();
-            let name=g.name.clone();
-            let sub=if album{g.extra.first().map(|s|format!("{} · {} 首",s,g.count)).unwrap_or_else(||format!("{} 首",g.count))}else{format!("{} 首",g.count)};
+            use std::fmt::Write as _;
             let r = Rect {
                 x: 12,
                 y,
@@ -506,16 +527,34 @@ impl LibraryApp {
                 w: 56,
                 h: 56,
             };
+            let tx = art.x + 56 + 16;
+            let name_w = r.x + r.w - 74 - tx;
+            {
+                let g=if album{&self.albums[self.album_view[i as usize]]}else if circle{&self.artists[self.artist_view[i as usize]]}else{&self.tree.rows[i as usize]};
+                self.draw_sample.clear();
+                self.draw_sample.push_str(&g.sample);
+                font.ellipsize_into(&g.name, 25.0, name_w, &mut self.draw_name);
+                self.draw_sub.clear();
+                if album {
+                    if let Some(s) = g.extra.first() {
+                        let _ = write!(&mut self.draw_sub, "{} · {} 首", s, g.count);
+                    } else {
+                        let _ = write!(&mut self.draw_sub, "{} 首", g.count);
+                    }
+                } else {
+                    let _ = write!(&mut self.draw_sub, "{} 首", g.count);
+                }
+            }
+            font.ellipsize_into(&self.draw_sub, 21.0, 302, &mut self.draw_key);
             if circle {
+                let sample = std::mem::take(&mut self.draw_sample);
                 self.thumbnail(c,&sample,art.x-5,art.y-4,64,!album);
+                self.draw_sample = sample;
             }else{
                 symbol(c,"folder",art.x+26,art.y+28,rgb(255,96,32));
             }
-            let tx = art.x + 56 + 16;
-            let name = font.ellipsize(&name, 25.0, r.x + r.w - 74 - tx);
-            font.draw(c, tx, r.y + 38, &name, 25.0, t.text, 245);
-            let sub=font.ellipsize(&sub,21.,302);
-            font.draw(c, tx, r.y + 70, &sub, 21.0, t.text2, 225);
+            font.draw(c, tx, r.y + 38, &self.draw_name, 25.0, t.text, 245);
+            font.draw(c, tx, r.y + 70, &self.draw_key, 21.0, t.text2, 225);
             symbol(c,"right",if self.tab==Tab::Artists{410}else{440},r.y+46,t.text3);
             if i + 1 < n {
                 c.rect(r.x + 24, r.y + r.h - 1, r.w - 48, 1, blend565(t.bg, t.rim, 12));
@@ -541,10 +580,10 @@ impl LibraryApp {
             let n=crate::shell::ART_B as usize;
             c.blit_scaled_rrect(&a.big,n,n,18,r.y+14,62,62,10,255);
         }
-        let title=font.ellipsize(host.playback.title(),24.,236);
-        let artist=font.ellipsize(host.playback.subtitle(),20.,236);
-        font.draw(c,95,r.y+40,&title,24.,t.text,255);
-        font.draw(c,95,r.y+68,&artist,20.,t.text2,255);
+        font.ellipsize_into(host.playback.title(),24.,236,&mut self.draw_name);
+        font.ellipsize_into(host.playback.subtitle(),20.,236,&mut self.draw_sub);
+        font.draw(c,95,r.y+40,&self.draw_name,24.,t.text,255);
+        font.draw(c,95,r.y+68,&self.draw_sub,20.,t.text2,255);
         symbol(c,if host.playback.playing{"pause"}else{"play"},372,r.y+45,t.text);
         symbol(c,"next",438,r.y+45,t.text);
     }
@@ -592,7 +631,10 @@ impl LibraryApp {
             let on=*ch==cur;
             let ink=if held.is_some()&&on{c.rrect(r.x+6,y-cell/2,32,cell.max(12),6,orange);t.bg}
               else if on||held.is_some(){orange}else{t.text2};
-            font.draw_center(c,r.x-2,W-2,y+(base as i32+1)/3,&ch.to_string(),base,ink,255);
+            // 滚动时每帧都会画索引；单字用栈缓冲编码，避免 27 次堆分配
+            // （低优先级工作线程持有分配器锁时，界面线程的 malloc 会被拖住）。
+            let mut one=[0u8;4];
+            font.draw_center(c,r.x-2,W-2,y+(base as i32+1)/3,ch.encode_utf8(&mut one),base,ink,255);
         }
         if let Some(ch)=held{
            let Some(i)=self.index_target(ch)else{return};
