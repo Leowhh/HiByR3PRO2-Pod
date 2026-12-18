@@ -1,13 +1,20 @@
 //! 充电上限：把「充到阈值就停」落成一个可验证的 sysfs 写操作。
 //!
-//! 本机 MP2731 驱动对用户态开放的可写节点只有 `charge_control_limit`(µA)、
-//! `input_current_limited`(µA)、`input_suspend` 与 `sdp_current_max`；恒流值
-//! 与充电电压都是只读，所以上限只能走 `charge_control_limit`。r145 实测：
-//! 写 0 后 `input_current_now` 从 2 A 掉到驱动下限 100 mA，写回 3 A 再恢复
-//! 2 A，期间 USB 供电与 ADB 都没断。不用 `input_suspend`——那会把整段输入
-//! 切掉，系统改吃电池，和在电池页给出的“停止充电”不是一回事。
+//! r145 初版误把 `charge_control_limit=0` 当成停充；实测（debugfs regmap
+//! 对照）它只把 MP2731 的充电电流 ICC 压到驱动下限 320 mA（REG05h=0x80），
+//! REG04h 的 CHG_CONFIG 仍是 01（充电使能），所以电池仍以 320 mA 充电，
+//! 同时输入限流被压到 100 mA（REG00h=0x00），功能不生效。
+//!
+//! 真正能停充的是 `step_charging_enabled=0`：驱动把它翻译成 REG04h 的
+//! CHG_CONFIG=00（充电关闭）；实测写 0 后 REG04h 0x17→0x07、充电芯片状态
+//! Not charging、电池状态 Discharging，写回 1 后恢复 0x17 与正常充电电流。
+//! 因此上限停充走 `ENABLE`，`charge_control_limit` 只用于把旧版本遗留的
+//! 0 恢复成正常 3 A，避免恢复充电后仍被压在 320 mA/100 mA。
 use super::power::{Limiter, TEMP_CUT};
 
+/// 真正的充电使能节点（驱动内部映射到 REG04h CHG_CONFIG 位段）。
+pub const ENABLE: &str = "/sys/class/power_supply/mp2731-charger/step_charging_enabled";
+/// 充电电流上限节点。只用来清理旧版本遗留的 0；不要再拿它当停充开关。
 pub const LIMIT: &str = "/sys/class/power_supply/mp2731-charger/charge_control_limit";
 /// 解除限流写回的值。启动时若能读到非零基线就用读数；读不到才用它，
 /// 它是本机驱动实测的默认上限。
@@ -50,6 +57,24 @@ pub fn read() -> Option<i64> {
     std::fs::read_to_string(LIMIT).ok()?.trim().parse().ok()
 }
 
+fn read_value(path: &str) -> Option<i64> {
+    std::fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+/// 节点读回的实际限充状态：`step_charging_enabled=0` 才是充电关闭。
+pub fn limited_now() -> Option<bool> {
+    read_value(ENABLE).map(|v| v == 0)
+}
+
+fn write_verified(path: &str, target: i64) -> Result<(), String> {
+    std::fs::write(path, format!("{target}\n")).map_err(|e| format!("{path}: {e}"))?;
+    match read_value(path) {
+        Some(v) if v == target => Ok(()),
+        Some(v) => Err(format!("{path} 写入 {target} 读回 {v}")),
+        None => Err(format!("{path} 写入 {target} 后不可读")),
+    }
+}
+
 /// 解除限流要写回的值。节点为 0（上次退出时没释放）或读不到时用默认值。
 pub fn release_value(current: Option<i64>) -> i64 {
     match current {
@@ -59,13 +84,32 @@ pub fn release_value(current: Option<i64>) -> i64 {
 }
 
 /// 真正写节点并读回核对。返回 Err 时调用方保留“上次生效状态”，下一轮重试。
+/// 停充与恢复都以 `ENABLE` 为准；`LIMIT` 只在发现旧版本遗留 0 或需要改写时
+/// 同步恢复，避免只改使能后充电电流仍被压在最低档。
 pub fn set(limit: bool, release_ua: i64) -> Result<(), String> {
-    let target = if limit { 0 } else { release_ua.max(1) };
-    std::fs::write(LIMIT, format!("{target}\n")).map_err(|e| e.to_string())?;
-    match read() {
-        Some(v) if v == target => Ok(()),
-        Some(v) => Err(format!("写入 {target} 读回 {v}")),
-        None => Err(format!("写入 {target} 后节点不可读")),
+    let release = release_ua.max(1);
+    if limit {
+        write_verified(ENABLE, 0)?;
+        // 旧版本把 0 写进 charge_control_limit；停充后顺手恢复到基线，
+        // 下次解除限流时不用再多一步，也避免遗留低电流状态。
+        return match read() {
+            Some(v) if v == release => Ok(()),
+            _ => match write_verified(LIMIT, release) {
+                Ok(()) => Ok(()),
+                Err(e) => Err(format!("已停充，但恢复充电电流上限失败: {e}")),
+            },
+        };
+    }
+    let ccl_err = if read() == Some(release) {
+        None
+    } else {
+        write_verified(LIMIT, release).err()
+    };
+    let enable_err = write_verified(ENABLE, 1).err();
+    match (ccl_err, enable_err) {
+        (_, Some(e)) => Err(format!("恢复充电失败: {e}")),
+        (Some(e), None) => Err(format!("已恢复充电，但充电电流上限恢复失败: {e}")),
+        (None, None) => Ok(()),
     }
 }
 

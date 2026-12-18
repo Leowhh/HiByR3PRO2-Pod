@@ -1479,8 +1479,14 @@ impl Poller {
             let mut limiter = system::power::Limiter::new(system::charge::percent(
                 charge_pct.load(std::sync::atomic::Ordering::Relaxed)));
             let mut pct = charge_pct.load(std::sync::atomic::Ordering::Relaxed);
-            // 节点已经是 0 说明上次进程没来得及释放，按“正在限流”接管。
-            let mut applied = baseline.map(|v| v == 0);
+            // 真实停充状态看 step_charging_enabled（0 为已停充）。旧版本曾把
+            // charge_control_limit 写成 0，那不是停充；发现遗留 0 时置 None，
+            // 让第一轮按实际配置重新写一遍并把电流上限恢复。
+            let mut applied = if baseline == Some(0) {
+                None
+            } else {
+                system::charge::limited_now()
+            };
             let mut pd_sig: Option<(bool, Option<u16>, Option<u16>, Option<u16>)> = None;
             loop {
                 let t = shell::telemetry::start();
@@ -1504,6 +1510,14 @@ impl Poller {
                     pct = now_pct;
                     limiter = system::power::Limiter::new(system::charge::percent(pct));
                     applied = None;
+                }
+                // 每轮读回真实节点，外部或驱动改动后能重新收敛，不只信内存状态。
+                if applied.is_some() {
+                    if let Some(actual) = system::charge::limited_now() {
+                        if applied != Some(actual) {
+                            applied = Some(actual);
+                        }
+                    }
                 }
                 let want = system::charge::decide(
                     system::charge::Sample { plugged, capacity, temp_c }, &mut limiter, applied);
@@ -1762,7 +1776,11 @@ fn spawn_sys_worker(net: Arc<Mutex<NetState>>,state:Arc<media::SharedState>) -> 
                 }
                 SysJob::Ntp => spawn_net(move || {
                     let at = monotonic_us() / 1000;
-                    match system::clock::ntp() {
+                    let result = system::clock::ntp();
+                    // ntpdate 可能已经改了系统时钟（即使后续 RTC 回写失败），
+                    // 事件时间偏移要立刻跟新墙钟对齐。
+                    system::event::resync(monotonic_us() / 1000, realtime_us() / 1000);
+                    match result {
                         Ok(epoch) => {
                             system::event::report(at, system::event::Kind::Clock,
                                 "clock_ntp",
@@ -3421,6 +3439,9 @@ fn main() {
                         system::standby::suspend_radios();
                         match system::standby::suspend() {
                             Ok(slept) => {
+                                // 内核 mem 睡眠期间 CLOCK_MONOTONIC 不累加，醒来后
+                                // 事件墙钟偏移要重新对齐，否则后续日志会落后一个睡眠时长。
+                                system::event::resync(monotonic_us() / 1000, realtime_us() / 1000);
                                 // 醒来：外设恢复放后台，播放器继续跑，屏幕仍熄灭。
                                 system::standby::spawn_recovery();
                                 standby_since = None;
@@ -3554,6 +3575,7 @@ fn main() {
                     match system::clock::set_epoch(epoch) {
                         Ok(()) => {
                             correction=0;
+                            system::event::resync(monotonic_us()/1000, realtime_us()/1000);
                             poller.t_clock=Instant::now();
                             let _=sys_tx.send(SysJob::Clock);
                         }
@@ -3745,18 +3767,39 @@ fn main() {
         // Device data every couple of seconds.
         if poller.refresh(&mut shell, false) {
             dirty = true;
-            // 事件流只读：真有新记录才提示一次。同一状态重复上报只是次数
-            // 增加，不重复弹提示，详情留给 `events.log` 与存储页。
-            if let Some(sink) = system::event::sink() {
-                let fresh = sink.fresh();
-                if fresh != shown_events {
-                    shown_events = fresh;
-                    if let Some(ev) = sink.latest(None) {
-                        // 正常挂载不打扰用户，只有故障与只读才弹提示。
-                        if ev.code != "card_ok" {
-                            shell.show_toast(ev.detail);
-                            dirty = true;
+        }
+        // 事件流只读：真有新记录才提示一次。独立于 poller 是否有显示值变化，
+        // 否则校时/充电失败等后台事件会一直等不到提示。
+        if let Some(sink) = system::event::sink() {
+            let fresh = sink.fresh();
+            if fresh != shown_events {
+                shown_events = fresh;
+                if let Some(ev) = sink.latest(None) {
+                    if matches!(ev.code, "clock_set" | "clock_ntp" | "clock_ntp_fail") {
+                        // 校时/NTP 可能改了系统时钟：清掉旧偏移并立即刷新界面时钟。
+                        if shell.prefs.get("clockOffset") != 0 {
+                            shell.prefs.set("clockOffset", 0);
+                            shell.save_prefs();
                         }
+                        poller.t_clock = Instant::now();
+                        shell.refresh_clock();
+                        dirty = true;
+                    }
+                    // 正常挂载、周期诊断与待机进出不打扰用户；故障/限充/校时给提示。
+                    let quiet = matches!(
+                        ev.code,
+                        "card_ok"
+                            | "card_absent"
+                            | "wake_ready"
+                            | "pd_change"
+                            | "clock_boot"
+                            | "standby_enter"
+                            | "standby_exit"
+                            | "standby_blocked"
+                    );
+                    if !quiet {
+                        shell.show_toast(ev.detail);
+                        dirty = true;
                     }
                 }
             }

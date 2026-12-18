@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-12-10T14:42:46Z",
-  "updated_at": "2026-12-18T08:56:47Z",
+  "updated_at": "2026-12-18T10:21:01Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -82,9 +82,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "9c9c978c0740b1bb2af2f5c7b514b58d92dc17e66bb7b1d3bddd5b81ccf04f19",
-      "size": 83744,
-      "normalized_sha256": "9c9c978c0740b1bb2af2f5c7b514b58d92dc17e66bb7b1d3bddd5b81ccf04f19"
+      "sha256": "eb11546afc5dc9b3eb81863883542fd1a87ffad21ee2429f82c4942ef0dc2e92",
+      "size": 84186,
+      "normalized_sha256": "eb11546afc5dc9b3eb81863883542fd1a87ffad21ee2429f82c4942ef0dc2e92"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -100,9 +100,9 @@
     },
     "docs/DEV-BOARD.md": {
       "role": "index",
-      "sha256": "7e3138bdf88a734e5f5baa46419a3736d394a9b1a2bc0b8b5ad2433dfe1debd0",
-      "size": 40963,
-      "normalized_sha256": "7e3138bdf88a734e5f5baa46419a3736d394a9b1a2bc0b8b5ad2433dfe1debd0"
+      "sha256": "5870506344ab96383da92491e32e69d69a637e0b17cb0e8f9f2e5a7d15bc8324",
+      "size": 44868,
+      "normalized_sha256": "5870506344ab96383da92491e32e69d69a637e0b17cb0e8f9f2e5a7d15bc8324"
     },
     "docs/PRD-播放器-功能与迭代计划.md": {
       "role": "index",
@@ -1768,9 +1768,9 @@
     },
     "r3rust/player/src/main.rs": {
       "role": "index",
-      "sha256": "eee07b65ade7243a9b4aff3f68c269d52756d1a5f8a40980270dd43cd13a8295",
-      "size": 197730,
-      "normalized_sha256": "eee07b65ade7243a9b4aff3f68c269d52756d1a5f8a40980270dd43cd13a8295"
+      "sha256": "9e106a17f4ea1e1f2de176c2cab847081cf126ffe5e053201ac82fad817c3d82",
+      "size": 200078,
+      "normalized_sha256": "9e106a17f4ea1e1f2de176c2cab847081cf126ffe5e053201ac82fad817c3d82"
     },
     "r3rust/player/src/media.rs": {
       "role": "index",
@@ -1984,9 +1984,9 @@
     },
     "r3rust/player/src/shell/apps/settings/catalog.rs": {
       "role": "index",
-      "sha256": "035cc6b9872215e08ca11a0611cf50b1e2846578c149305946b88526d379db87",
-      "size": 34334,
-      "normalized_sha256": "035cc6b9872215e08ca11a0611cf50b1e2846578c149305946b88526d379db87"
+      "sha256": "b46e929771ecbe095f5ee16d5bdb16bc2c419c11e5fff405977e1ca8f6f26c00",
+      "size": 34339,
+      "normalized_sha256": "b46e929771ecbe095f5ee16d5bdb16bc2c419c11e5fff405977e1ca8f6f26c00"
     },
     "r3rust/player/src/shell/apps/settings/lab/draw.rs": {
       "role": "index",
@@ -2182,9 +2182,9 @@
     },
     "r3rust/player/src/system/charge.rs": {
       "role": "index",
-      "sha256": "39f774078e385c03b4305d118c9f046ba95a2de60a312c5cdad127208cd43464",
-      "size": 8062,
-      "normalized_sha256": "39f774078e385c03b4305d118c9f046ba95a2de60a312c5cdad127208cd43464"
+      "sha256": "059ffaeb17a56de1470d5f304856cf6c36b100b5882e1c75f7fb168a362550d0",
+      "size": 10047,
+      "normalized_sha256": "059ffaeb17a56de1470d5f304856cf6c36b100b5882e1c75f7fb168a362550d0"
     },
     "r3rust/player/src/system/clock.rs": {
       "role": "index",
@@ -2194,9 +2194,9 @@
     },
     "r3rust/player/src/system/event.rs": {
       "role": "index",
-      "sha256": "99b28ca5ad976bc2eabd8076c9b5273985c1bbeb4fc15c1ab30988b74e1eef9c",
-      "size": 11740,
-      "normalized_sha256": "99b28ca5ad976bc2eabd8076c9b5273985c1bbeb4fc15c1ab30988b74e1eef9c"
+      "sha256": "0747072a88395281012a3df7ed7691e0bf4d260abd93bdf62dfb5c37fa563203",
+      "size": 13884,
+      "normalized_sha256": "0747072a88395281012a3df7ed7691e0bf4d260abd93bdf62dfb5c37fa563203"
     },
     "r3rust/player/src/system/mod.rs": {
       "role": "index",
@@ -2212,9 +2212,9 @@
     },
     "r3rust/player/src/system/pd.rs": {
       "role": "index",
-      "sha256": "8eff1025bb31b52cd78a19351cbfc61a0b61b26e21a8dbb2a65b1dbe308ebccf",
-      "size": 15596,
-      "normalized_sha256": "8eff1025bb31b52cd78a19351cbfc61a0b61b26e21a8dbb2a65b1dbe308ebccf"
+      "sha256": "ab50aa2a613451d8083773055bbf5fed0e9bc92b75b88da361b58082dffc1b52",
+      "size": 15545,
+      "normalized_sha256": "ab50aa2a613451d8083773055bbf5fed0e9bc92b75b88da361b58082dffc1b52"
     },
     "r3rust/player/src/system/power.rs": {
       "role": "index",

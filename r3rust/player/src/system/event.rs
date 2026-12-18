@@ -130,8 +130,9 @@ impl Log {
 pub struct Sink {
     log: Mutex<Log>,
     file: Mutex<Option<std::fs::File>>,
-    /// 落盘时间换算：单调毫秒 + 偏移 = 墙钟毫秒。
-    offset_ms: i64,
+    /// 落盘时间换算：单调毫秒 + 偏移 = 墙钟毫秒。校时/NTP 改系统时钟后
+    /// 必须重新同步，否则后续事件仍按旧墙钟落盘。
+    offset_ms: Mutex<i64>,
     /// 新记录计数。UI 用它判断有没有该提示的事件，合并进来的重复不加。
     fresh: std::sync::atomic::AtomicU32,
 }
@@ -142,7 +143,7 @@ impl Sink {
         Self {
             log: Mutex::new(Log::new()),
             file: Mutex::new(None),
-            offset_ms: 0,
+            offset_ms: Mutex::new(0),
             fresh: std::sync::atomic::AtomicU32::new(0),
         }
     }
@@ -158,17 +159,25 @@ impl Sink {
         Self {
             log: Mutex::new(Log::new()),
             file: Mutex::new(file),
-            offset_ms: wall_ms as i64 - mono_ms as i64,
+            offset_ms: Mutex::new(wall_ms as i64 - mono_ms as i64),
             fresh: std::sync::atomic::AtomicU32::new(0),
         }
+    }
+
+    /// 系统时钟被手动设置或 NTP 同步后，用同一时刻的单调/墙钟重算偏移。
+    pub fn resync(&self, mono_ms: u64, wall_ms: u64) {
+        let mut offset = self.offset_ms.lock().unwrap_or_else(|e| e.into_inner());
+        *offset = wall_ms as i64 - mono_ms as i64;
     }
 
     /// 记录一条事件。返回 true 表示这是新的一条，false 表示合并进了上一条。
     pub fn report(&self, at: u64, kind: Kind, code: &'static str, detail: impl Into<String>) -> bool {
         let mut log = self.log.lock().unwrap_or_else(|e| e.into_inner());
-        let before = log.len();
         let mut ev = log.push(at, kind, code, detail).clone();
-        let fresh = log.len() != before;
+        // 合并会累加 count；新记录（含环形缓冲已满时挤掉最旧一条的情况）
+        // count 恒为 1。不能用 len 前后比较：满环时 len 不变，会误判成合并
+        // 而停止写盘和通知 UI。
+        let fresh = ev.count == 1;
         drop(log);
         if !fresh {
             return false;
@@ -176,7 +185,8 @@ impl Sink {
         self.fresh.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut file = self.file.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(file) = file.as_mut() {
-            ev.at = (ev.at as i64 + self.offset_ms).max(0) as u64;
+            let offset = *self.offset_ms.lock().unwrap_or_else(|e| e.into_inner());
+            ev.at = (ev.at as i64 + offset).max(0) as u64;
             // 写盘失败只是少一条诊断，不能反过来打断生产者。
             let _ = writeln!(file, "{}", Log::line(&ev));
         }
@@ -217,6 +227,13 @@ pub fn report(at: u64, kind: Kind, code: &'static str, detail: impl Into<String>
     match SINK.get() {
         Some(sink) => sink.report(at, kind, code, detail),
         None => false,
+    }
+}
+
+/// 系统时钟变化后重算墙钟偏移，供后续事件落盘使用。
+pub fn resync(mono_ms: u64, wall_ms: u64) {
+    if let Some(sink) = SINK.get() {
+        sink.resync(mono_ms, wall_ms);
     }
 }
 
@@ -306,6 +323,33 @@ mod tests {
         assert_eq!(lines.len(), 2, "{text}");
         assert_eq!(lines[0], "100000006000 mount card_ro_kernel TF 卡只读 · 内核");
         assert_eq!(lines[1], "100000020000 clock rtc_written");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_full_ring_still_reports_and_notifies_new_events() {
+        let sink = Sink::memory();
+        for i in 0..CAP as u64 + 2 {
+            sink.report(i * 10_000, Kind::Watchdog, "beat_missed", i.to_string());
+        }
+        assert_eq!(sink.len(), CAP);
+        assert_eq!(sink.fresh(), (CAP + 2) as u32);
+        assert!(sink.report((CAP as u64 + 3) * 10_000, Kind::Watchdog, "beat_missed", "last"));
+        assert_eq!(sink.fresh(), (CAP + 3) as u32);
+        assert!(sink.dropped() >= 3);
+    }
+
+    #[test]
+    fn resync_moves_later_events_to_the_new_wall_clock() {
+        let path = std::env::temp_dir().join(format!("r3-events-resync-{}.log", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let name = path.to_string_lossy().into_owned();
+        let sink = Sink::open(&name, 5_000, 100_000_005_000);
+        // 墙钟从 100000005000 跳到 100360005000（+1 小时）。
+        sink.resync(5_000, 100_360_005_000);
+        sink.report(6_000, Kind::Clock, "clock_ntp", "ok");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text.lines().next(), Some("100360006000 clock clock_ntp ok"));
         let _ = std::fs::remove_file(&path);
     }
 }

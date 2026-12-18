@@ -623,7 +623,7 @@ pub(super) fn rows(id: S, h: &Shell) -> Vec<Row> {
             Row::new("睡眠定时","moon",Choice("sleep",SLEEP)),
             note(if v("standby")==1 {"熄屏且无播放两分钟后进入浅待机，按电源键或\n触摸即返回。暂停且未接电时空闲到期提示关机。"}else {"浅待机已关闭。暂停且未接电时空闲到期\n提示关机，睡眠定时只执行一次。"}),
             if crate::system::charge::percent(v("chargeLimit"))==0 {
-                note("充电上限只限制充电，不影响供电与 ADB。")
+                note("充电上限只限制充电，不影响 USB 连接与 ADB。")
             } else {
                 note("充到上限即停，降回上限下 3% 才恢复；拔线\n立即恢复。芯片温度过高也会暂停充电。")
             },

@@ -1,9 +1,10 @@
 //! Type-C 供电协商读取层。只观察，不发起 PD。
 //!
-//! 用户态能做的只有读节点，以及在后续阶段写 `input_current_limit`。内核
-//! tcpm 与 fusb302 具备 PD 能力，但不等于已建立 PD 契约：本机实测
-//! `port0-partner` 没有 `usb_power_delivery/` 子目录，输入被固定在 SDP
-//! 5V/2A。任何节点缺失都降级为 None，不猜值。
+//! 用户态只读节点并展示协商结果。内核 tcpm 与 fusb302 具备 PD 能力，但
+//! 不等于已建立 PD 契约：本机实测 `port0-partner` 没有 `usb_power_delivery/`
+//! 子目录，输入被固定在 SDP 5V/2A。任何节点缺失都降级为 None，不猜值。
+//! 自动写输入限流已在 r145 复核中停用：现有节点写入语义与实测不符，详见
+//! `apply_input_limit`。
 
 pub const PORT: &str = "/sys/class/typec/port0";
 pub const PARTNER: &str = "/sys/class/typec/port0-partner";
@@ -174,27 +175,17 @@ impl Port {
         self.source_current_max_ma.map(|ma| ma.clamp(500, 3_000))
     }
 
-    /// 按协商结果设输入限流并读回核对。单位换算在此完成：节点是 µA。
+    /// 按协商结果设输入限流并读回核对。r145 复核实测：`input_current_limited`
+    /// 虽然可写，但写 1500000 并不会把输入限到 1.5 A，而是把 REG00h 压到 0
+    /// （输入限流 100 mA）、REG05h 压到 0x80（充电 320 mA），等同最低档，
+    /// 写 2000000 才恢复。当前没有已验证可用的输入限流控制节点，所以这里
+    /// 只保留目标计算，不再自动写节点，避免真实 PD 契约下把输入切断；
+    /// PD 摘要与事件仍照常记录。
     pub fn apply_input_limit(&self) -> Result<Option<u16>, String> {
-        let Some(target) = self.input_limit_target_ma() else {
-            return Ok(None);
-        };
-        if self.input_limit_ma == Some(target) {
-            return Ok(None);
-        }
-        std::fs::write(LIMIT, format!("{}\n", target as i64 * 1000))
-            .map_err(|e| format!("{LIMIT}: {e}"))?;
-        let now = read().input_limit_ma;
-        if now == Some(target) {
-            Ok(Some(target))
-        } else {
-            Err(format!("写入 {target} mA 读回 {now:?}"))
-        }
+        let _ = self.input_limit_target_ma();
+        Ok(None)
     }
 }
-
-/// 输入限流的可写节点，单位 µA。
-pub const LIMIT: &str = "/sys/class/power_supply/mp2731-charger/input_current_limited";
 
 #[cfg(test)]
 mod tests {
