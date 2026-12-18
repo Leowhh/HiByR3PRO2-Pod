@@ -214,7 +214,8 @@ pub(super) fn rows(id: S, h: &Shell) -> Vec<Row> {
         DacState::External=>"外部方案",
         DacState::Waiting=>"正在应用",
     };
-    let power=if h.device.bus.intermittent {"充电反复中断"}
+    let power=if h.device.usb_dac {crate::system::power::State::UsbDacNoCharge.label()}
+        else if h.device.bus.intermittent {"充电反复中断"}
         else if h.device.charge_limited {"已限充"} else if h.device.charging {"充电中"} else if h.device.plugged {
         if h.device.battery==100 {"已充满"} else {"已接电源"}
     } else {"电池供电"};

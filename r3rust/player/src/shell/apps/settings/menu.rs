@@ -636,7 +636,11 @@ impl SettingsApp {
     }
     pub(super) fn special_up(&mut self, h: &mut Shell, x: i32, y: i32, now: u64) -> bool {
         if let Some(daily)=self.chart_press.take(){
+            let before = (h.prefs.day, h.prefs.energy_hour);
             usage::select(h,daily,x,!self.adjusting);
+            if before != (h.prefs.day, h.prefs.energy_hour) {
+                h.save_prefs();
+            }
             self.scroll_gesture.cancel();
             self.drag=DragMode::None;
             return true;
@@ -723,7 +727,12 @@ impl SettingsApp {
             }
             Choice(k @ ("usb"|"device"),opts) if id=="USB 工作模式"=>{
                 if (20..460).contains(&x){
-                    self.choose(h,k,(x-20)*opts.len() as i32/440,now);
+                    // 与绘制边界 20+j*440/count 完全一致，边界像素不再落到左一段。
+                    let count=opts.len() as i32;
+                    let mut seg=((x-20)*count/440).clamp(0,count-1);
+                    while seg+1<count && x>=20+(seg+1)*440/count {seg+=1;}
+                    while seg>0 && x<20+seg*440/count {seg-=1;}
+                    self.choose(h,k,seg,now);
                     self.scroll=self.scroll.min(self.menu_max(h));
                 }
             }
@@ -779,13 +788,17 @@ impl SettingsApp {
             }
             Chart if (513..588).contains(&(y-top)) && x>=280 => {
                 h.prefs.energy_share=!h.prefs.energy_share;
+                h.save_prefs();
             }
             Chart=>{}
             Command(cmd) => match cmd {
                 "pickPaper"=>{
-                    if (230..460).contains(&x)&&(8..288).contains(&(y-top)){
-                        let i=((y-top-8)/143)*2+(x-230)/120;
-                        self.choose(h,"paper",[0,3,4,5][i as usize],now);
+                    // 九宫格只在实际绘制的 101×91 缩略图内命中，间隙与空白不误选。
+                    let dy=y-top;
+                    let row=if (16..107).contains(&dy){Some(0)}else if (159..250).contains(&dy){Some(1)}else{None};
+                    let col=if (235..336).contains(&x){Some(0)}else if (355..456).contains(&x){Some(1)}else{None};
+                    if let (Some(row),Some(col))=(row,col){
+                        self.choose(h,"paper",[0,3,4,5][row*2+col],now);
                     }
                 }
                 "previewSaver"=>h.start_saver(now),

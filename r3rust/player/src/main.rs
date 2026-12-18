@@ -1495,6 +1495,7 @@ struct BatterySample {
     plugged: bool,
     capacity: i32,
     charging: bool,
+    usb_dac: bool,
     voltage_mv: i32,
     temp_c: i32,
     /// 这一轮之后充电上限是否在生效。由 `system::charge` 判定，UI 只读结论。
@@ -1643,6 +1644,7 @@ impl Poller {
                 }
                 let plugged=read_i64("/sys/class/power_supply/fusb302-typec-source-power/online")==Some(1);
                 let mut bus=peripherals::bus(plugged);
+                let dac_active = plugged && bus.dac;
                 history.observe(&mut bus,origin.elapsed().as_secs());
                 let capacity=read_i64("/sys/class/power_supply/battery/capacity")
                     .map(|v| v.clamp(0, 100) as i32).unwrap_or(-1);
@@ -1664,8 +1666,14 @@ impl Poller {
                         }
                     }
                 }
-                let mut want = system::charge::decide(
-                    system::charge::Sample { plugged, capacity, temp_c }, &mut limiter, applied);
+                let mut want = if dac_active {
+                    // USB DAC 已枚举：不按充电上限停充，若之前已限充则恢复。
+                    limiter.release();
+                    (applied != Some(false)).then_some(false)
+                } else {
+                    system::charge::decide(
+                        system::charge::Sample { plugged, capacity, temp_c }, &mut limiter, applied)
+                };
                 // 限流档与真实 ENABLE 已一致时 decide 返回 None；但如果
                 // charge_control_limit 因旧版遗留或恢复失败留在错误值（尤其 0
                 // 会把输入压到 100mA），必须按当前目标补一轮恢复，直到读回
@@ -1711,7 +1719,8 @@ impl Poller {
                         system::event::Kind::Power, "pd_limit_fail", e);
                 }
                 let sample = BatterySample {
-                    plugged, bus, capacity, limited: applied == Some(true), pd,
+                    plugged, bus, capacity, limited: !dac_active && applied == Some(true),
+                    usb_dac: dac_active, pd,
                     charging: read_trim("/sys/class/power_supply/battery/status")
                         .is_some_and(|s| s == "Charging"),
                     voltage_mv: read_i64("/sys/class/power_supply/battery/voltage_now")
@@ -1779,6 +1788,7 @@ impl Poller {
             sh.device.charging = sample.charging;
             sh.device.plugged = sample.plugged || sample.charging;
             sh.device.charge_limited = sample.limited;
+            sh.device.usb_dac = sample.usb_dac;
             sh.device.pd_line = sample.pd.summary();
             sh.device.pd_ok = sample.pd.pd();
         }

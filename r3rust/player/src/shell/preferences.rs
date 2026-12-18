@@ -301,6 +301,11 @@ impl Preferences {
         for (ts, p, c) in &self.history {
             let _ = writeln!(s, "@{ts}={}", p + if *c { 101 } else { 0 });
         }
+        // 电量统计页的查看方式/选中日期/小时筛选需要跨重启保留。
+        // '+' 前缀旧版本会忽略，不破坏 prefs1 兼容性。
+        let _ = writeln!(s, "+day={}", self.day as i32);
+        let _ = writeln!(s, "+hour={}", self.energy_hour.map_or(-1, |h| h as i32));
+        let _ = writeln!(s, "+share={}", i32::from(self.energy_share));
         s
     }
     pub fn decode(s: &str) -> Option<Self> {
@@ -332,6 +337,13 @@ impl Preferences {
                 if (0..=201).contains(&v) && a.history.len() < 192 {
                     let hour = ts.parse().ok()?;
                     if (0..8760000).contains(&hour){a.sample(hour,v%101,v>100);}
+                }
+            } else if let Some(key) = k.strip_prefix('+') {
+                match key {
+                    "day" => a.day = v.clamp(0, 7) as usize,
+                    "hour" => a.energy_hour = (0..=23).contains(&v).then_some(v),
+                    "share" => a.energy_share = v != 0,
+                    _ => {}
                 }
             } else if k.len() <= 48 && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
                 if k=="gain" {continue;} // r121 stored a nonfunctional demo flag
@@ -684,6 +696,20 @@ fn activity_and_charge_flags_roundtrip_without_losing_newer_hours(){
     let saved=Preferences::decode(&p.encode()).unwrap();
     assert_eq!(saved.history,[(198,71,false),(200,86,true)]);
     assert_eq!(saved.activity.totals(8,None),Some([0,0,50123,0]));
+}
+
+#[test]
+fn energy_view_selection_survives_restart() {
+    let mut p = Preferences::default();
+    p.day = 3;
+    p.energy_hour = Some(12);
+    p.energy_share = true;
+    let saved = Preferences::decode(&p.encode()).unwrap();
+    assert_eq!((saved.day, saved.energy_hour, saved.energy_share), (3, Some(12), true));
+    p.energy_hour = None;
+    p.energy_share = false;
+    let saved = Preferences::decode(&p.encode()).unwrap();
+    assert_eq!((saved.energy_hour, saved.energy_share), (None, false));
 }
 
 #[cfg(test)]

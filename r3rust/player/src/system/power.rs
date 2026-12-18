@@ -128,7 +128,6 @@ impl Limiter {
 
 /// 纯转换函数：同一组输入永远得到同一状态，便于宿主逐条验证。
 pub fn next(prev: State, input: &Inputs, limiter: &mut Limiter) -> State {
-    let armed = limiter.tick(input.capacity, input.temp_c);
     match input.online {
         // 明确拔线：释放限流，回到放电。
         Some(false) => {
@@ -138,9 +137,13 @@ pub fn next(prev: State, input: &Inputs, limiter: &mut Limiter) -> State {
         // 节点缺失时不翻转，保留上一结论。
         None => prev,
         Some(true) => {
+            // USB DAC 已枚举时禁用充电上限判断，并释放已 armed 的限流，
+            // 不存在节点时不采样也不误触发。
             if input.dac {
+                limiter.release();
                 return State::UsbDacNoCharge;
             }
+            let armed = limiter.tick(input.capacity, input.temp_c);
             if armed {
                 return State::ChargeLimited;
             }
@@ -232,6 +235,13 @@ mod tests {
             ..Inputs::default()
         };
         assert_eq!(next(State::Charging, &dac, &mut lim), State::UsbDacNoCharge);
+        // 之前已触发限流的设备切到 USB DAC 后必须释放限流且不再进入限流态。
+        let mut hot = Limiter::new(80);
+        let high = Inputs { capacity: 90, status: Status::Charging, dac: true, ..dac };
+        assert_eq!(next(State::Charging, &high, &mut hot), State::UsbDacNoCharge);
+        assert!(!hot.armed());
+        let high_charge = Inputs { dac: false, ..high };
+        assert_eq!(next(State::Charging, &high_charge, &mut Limiter::new(80)), State::ChargeLimited);
         assert!(State::UsbDacNoCharge.plugged());
         assert!(!State::Discharging.plugged());
         assert_eq!(State::ChargeLimited.label(), "已限充");

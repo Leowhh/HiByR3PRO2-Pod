@@ -19,7 +19,7 @@ enum Page {
 const STEP: i32 = 69;
 const MID: i32 = 386;
 const CITY: i32 = 78;
-const MAX: i32 = 47 * CITY - 438;
+const MAX: i32 = 48 * CITY - (686 - 120);
 pub struct ClockApp {
     page: Page,
     settings: bool,
@@ -248,12 +248,6 @@ impl ClockApp {
                 344..432 => self.open(h, Page::Zones),
                 432..510 => self.open(h, Page::Edit(0)),
                 510..588 => self.open(h, Page::Edit(3)),
-                602..676 if x < 240 => {
-                    h.prefs.set("clockOffset", 0);
-                    h.refresh_clock();
-                    h.save_prefs();
-                    h.show_toast("已恢复系统时间".into());
-                }
                 602..676 => {
                     // 需要已连 Wi-Fi；没有网络时只记一条失败事件，不改时间。
                     h.push_action(Action::NtpSync);
@@ -539,11 +533,9 @@ impl ClockApp {
                 }
             }
         }
-        // 两个按钮各占一半：左边恢复系统时间，右边按需网络校时。
-        c.rrect(18, 604, 214, 68, 20, t.surf);
-        f.draw_center(c, 18, 232, 647, "恢复系统时间", 22., h.accent(), 255);
-        c.rrect(248, 604, 214, 68, 20, t.surf);
-        f.draw_center(c, 248, 462, 647, "网络校时", 22., t.text, 255);
+        // 系统时钟已支持直接修改，旧的“恢复系统时间”按钮已无意义，只保留网络校时。
+        c.rrect(21, 604, 438, 68, 20, t.surf);
+        f.draw_center(c, 21, 459, 647, "网络校时", 22., t.text, 255);
     }
     fn draw_zones(&self, h: &Shell, c: &mut Canvas, f: &mut Text) {
         let t = h.th;
@@ -943,9 +935,10 @@ mod tests {
         assert!(actions
             .iter()
             .any(|a| matches!(a, Action::SetClock(t) if *t > 1_700_000_000)));
+        // 旧的“恢复系统时间”按钮已移除，底部整条按钮都是网络校时：
+        // 只排任务，不在这里改时间，也不清系统时钟。
         tap(&mut h, 202, 640, 400);
-        assert_eq!(h.prefs.get("clockOffset"), 0);
-        // 右下角是网络校时：只排一个任务，不在这里改时间。
+        assert!(h.actions().iter().any(|a| matches!(a, Action::NtpSync)));
         tap(&mut h, 350, 640, 500);
         assert!(h.actions().iter().any(|a| matches!(a, Action::NtpSync)));
     }

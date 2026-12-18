@@ -330,6 +330,8 @@ pub struct Device {
     pub charging: bool,
     /// 充电上限正在生效（已停充），由 `system::charge` 的写入结果决定。
     pub charge_limited: bool,
+    /// USB DAC 已枚举，按“不充电”供电状态处理并禁用充电上限。
+    pub usb_dac: bool,
     /// Type-C 协商一行摘要与是否建立了 PD 契约。
     pub pd_line: String,
     pub pd_ok: bool,
@@ -376,6 +378,7 @@ impl Default for Device {
             battery: 100,
             charging: false,
             charge_limited: false,
+            usb_dac: false,
             pd_line: "未接入".into(),
             pd_ok: false,
             voltage_mv: -1,
