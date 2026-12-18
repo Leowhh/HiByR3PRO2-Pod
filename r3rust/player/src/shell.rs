@@ -755,10 +755,16 @@ pub struct Shell {
     pub(crate) diag_prof: bool,
     /// 上次预热桌面缓存的时刻（ms），限制失败重试的频率。
     home_warm_at: u64,
+    /// 上次绘制桌面快照时的字形代次；只有字形发生变化才重画含占位的快照。
+    home_retry_gen: Option<u64>,
+    /// 当前桌面快照里是否含占位字形，待字形代次变化后重建。
+    home_snap_pending: bool,
     last_input: u64,
     snap: Option<Vec<u16>>,
     snap_route: Option<Route>,
     snap_cache: Vec<(Route, Vec<u16>)>,
+    /// 因含占位字形而跳过的 APP 快照及其字形代次。
+    snap_retry: Vec<(Route, u64)>,
     /// 压力回收节流：避免后台预热与封面解码反复创建/释放同一份快照。
     last_mem_trim: Option<std::time::Instant>,
     /// /proc/meminfo 最多每秒读取一次，避免空闲主循环反复打开文件。
@@ -959,10 +965,13 @@ impl Shell {
             diag_capture_count: 0,
             diag_prof: std::env::var_os("R3_PROF").is_some(),
             home_warm_at: 0,
+            home_retry_gen: None,
+            home_snap_pending: false,
             last_input: 0,
             snap: None,
             snap_route: None,
             snap_cache: Vec::new(),
+            snap_retry: Vec::new(),
             last_mem_trim: None,
             next_mem_check: None,
             mem_available_kb: None,
@@ -1861,14 +1870,12 @@ impl Shell {
         // 会直接吞掉三个扫描周期。锁屏期间画的是不可见缓存，不影响用户画面。
         // 桌面缓存没建好（开机内存紧张）时按 1.5s 重试，让解锁后第一帧不再
         // 现场重画整页。
-        let warm_due = self.home_snap.is_none()
-            || (!self.home_deck_ready() && self.now.saturating_sub(self.home_warm_at) >= 1_500);
+        let warm_due = self.home_snapshot_retry_due(text);
         if warm_due && self.lock_anim.is_none() && !self.in_motion()
             && self.sheet_p == 0 && self.modal_p == 0 && !self.input.active()
             && self.power.is_none() && self.saver_since.is_none()
             && self.mem_available_kb.is_none_or(|kb| kb >= 9 * 1024)
         {
-            self.home_warm_at = self.now;
             self.render_home_snapshot(text);
         }
         // Cover replacement invalidates the library image. Warm it once while
@@ -3453,7 +3460,7 @@ impl Shell {
             self.detail=Some(d);
         } else if let Some(s) = self.surface {
             // 转场底下的桌面是静止的：每次转场只渲染一次。
-            if self.home_snap.is_none() {
+            if self.home_snapshot_retry_due(font) {
                 self.render_home_snapshot(font);
             }
             if let Some(hs) = self.home_dim_snap.as_ref().or(self.home_snap.as_ref()) {

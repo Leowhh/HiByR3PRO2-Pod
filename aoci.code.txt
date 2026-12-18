@@ -193,7 +193,7 @@ peripherals.rs[IH5T]: F:后台读写板载指示灯预设并采集 USB 总线状
 phase.rs[KP6T]: F:从同步显示返回估算扫描相位及下次调度时点 | R:code:r3rust/player/src/main.rs | A:Phase::presented,Phase::reset,Phase::next | S:16234微秒周期仅适用校准模式，预测值不用作帧率证据
 playback.rs[AB7M]: F:串行处理媒体命令、切源、暂停、进度更新和跳转确认 | R:code:r3rust/player/src/media.rs,code:r3rust/player/src/audio.rs | A:PlaybackService | S:播放代次须最后发布，避免旧曲结束标记引发误切歌；跳转目标帧用 SeekRequest.frame_at 换算，保留 CUE 小数秒
 rate.rs[KB6M]: F:实现流式 WSOLA 保调变速与暂停包络 | R:code:r3rust/player/src/audio.rs | A:Rate::process,Rate::finish,Rate::reset,Envelope | S:双声道共用拼接点，原速旁路
-shell.rs[AU8L]: F:管理应用路由、转场、全局覆盖层、播放状态与元数据、设备状态字段与恢复，后台采样内存余量并导出诊断快照 | R:code:r3rust/player/src/shell/app.rs,code:r3rust/player/src/shell/apps/mod.rs,code:r3rust/player/src/shell/preferences.rs,code:r3rust/player/src/media.rs | A:Shell::new,Shell::draw,Shell::needs_frame,Shell::start_memory_watch,Shell::refresh_mem_available,Shell::diag_flags_display | S:临时文件不能覆盖索引曲目的断点，CUE 按毫秒定位并刷新当前曲目元数据；卡只读原因只展示，判定在 system::mounts；charge_limited/usb_dac/pd_line 只承载采样结论；diag_flags 只读关键状态；内存余量由 nice15 后台每秒读 /proc/meminfo 写入缓存，界面只取缓存；stop_playback 清恢复态与 seek，取消关闭保留底部锚点
+shell.rs[AU8L]: F:管理应用路由、转场、全局覆盖层、播放状态与元数据、设备状态字段与恢复，按字形代次限制快照重建并导出诊断快照 | R:code:r3rust/player/src/shell/app.rs,code:r3rust/player/src/shell/apps/mod.rs,code:r3rust/player/src/shell/preferences.rs,code:r3rust/player/src/media.rs | A:Shell::new,Shell::draw,Shell::needs_frame,Shell::start_memory_watch,Shell::refresh_mem_available,Shell::diag_flags_display | S:临时文件不覆盖断点，CUE 按毫秒定位并刷新曲目元数据；卡只读原因只展示，判定在 system::mounts；charge_limited/usb_dac/pd_line 只承载采样结论；diag_flags 只读关键状态；内存余量由 nice15 后台线程缓存；stop_playback 清恢复态与 seek，取消关闭保留底部锚点；快照占位保留，仅按字形代次与间隔重建，禁止逐帧重画
 studio.rs[DB6M]: F:为音频编辑、预览和 DSP 共享频段模型、调校参数与增益计算 | R:code:r3rust/player/src/eq.rs,code:r3rust/player/src/shell/apps/settings/lab/mod.rs | A:Band,MAX,FREQ | S:频率用赫兹，增益为十分之一分贝，Q 为百分之一，最多30段
 text_codec.rs[KL5T]: F:为本地文本解析提供 UTF16 字节序识别、UTF8 和 GBK 解码 | R:code:r3rust/player/src/gbk.rs | A:decode | S:-
 theme.rs[CU5M]: F:提供 Shell 深浅主题色、设计参数及矢量图标基础绘制 | R:code:r3rust/player/src/canvas.rs | A:Theme,icon,tint | S:-
@@ -210,7 +210,7 @@ app.rs[CU6M]: F:定义 Shell 应用的绘制、导航、手势取消和共享资
 artwork.rs[KU5T]: F:为构建期和运行时共用的占位封面生成整数像素及样式 | R:code:r3rust/player/build.rs,code:r3rust/player/src/shell/chrome.rs | A:render_style | S:预制尺寸仅作优化，非方形和未覆盖样式回退标量绘制
 board.rs[DH6M]: F:解释板级 USB 角色与预设 LED 模式并维护充电状态展示 | R:code:r3rust/player/src/peripherals.rs | A:UsbRole::detect,PATTERNS,LED_PATH | S:灯效使用原厂模式编号，不能直接写控制器寄存器
 card_guard.rs[RR7S]: F:按本机卡标识决定只读保护并检查目录枚举异常 | R:code:r3rust/player/src/card_scan.rs | A:read_only | S:恢复记录中的路径绝不可用作扫描黑名单，CID 只影响挂载模式
-chrome.rs[CU6L]: F:提供系统栏、设备状态、共享控件、占位封面资源展开与状态栏零堆分配格式化 | R:code:r3rust/player/src/shell.rs,code:r3rust/player/src/shell/artwork.rs | A:- | S:播放标记以是否已加载媒体为先决条件，生成索引来自构建输出；状态栏时钟/电量/音量格式化到栈缓冲不每帧分配，LO 用静态串；桌面/页面快照遇占位字形不固化并回收缓冲
+chrome.rs[CU6L]: F:提供系统栏、设备状态、共享控件、占位封面资源展开与状态栏零堆分配格式化 | R:code:r3rust/player/src/shell.rs,code:r3rust/player/src/shell/artwork.rs | A:- | S:播放标记以是否已加载媒体为先决条件，生成索引来自构建输出；状态栏时钟/电量/音量格式化到栈缓冲不每帧分配，LO 用静态串；桌面快照含占位也保留，重建受字形代次与 150ms 门限约束，页面快照跳过时记录代次避免逐帧重画
 energy.rs[DD6S]: F:按本地小时累积亮屏与播放组合的四类活动时间 | R:code:r3rust/player/src/shell/apps/settings/usage.rs | A:Activity::tick | S:墙钟只选时间桶，耗时使用单调时钟，不估算功率也不填补手工改时造成的空档
 preferences.rs[PD7L]: F:管理系统偏好、快捷控制、歌单、歌词偏移、定时和统计持久化 | R:code:r3rust/player/src/shell.rs,code:r3rust/player/src/shell/energy.rs | A:QUICK,Preferences,encode_offsets | S:逐曲歌词偏移单独存为 lyrics1，避免 r126 因未知行拒绝整个 lists1；standby 与 led 等开关类偏好缺省为 1，未写盘时按开启处理；恢复备份同步亮度并写回偏好；电量统计视图/日期/小时以 +day/+hour/+share 行持久化
 resume_tests.rs[TB6L]: F:回归断点恢复、分轨、输出切换、控制中心绘制和转场行为 | R:code:r3rust/player/src/shell.rs,code:r3rust/player/src/font.rs | A:- | S:控制中心缓存绘制用例未忽略，默认宿主测试也需可用字体；CUE 跳转断言保留毫秒目标
@@ -228,7 +228,7 @@ home.rs[AU7L]: F:管理六格分页桌面、快捷方式、组件位置、编辑
 icons.rs[KU5M]: F:按材质绘制预制桌面图块、图形、动态表盘和壁纸 | R:code:r3rust/player/assets/blur.565,code:r3rust/player/assets/lake.565 | A:sky,star,symbol,tile | S:壁纸按小端像素解包并分别懒加载
 lock.rs[DU5S]: F:绘制锁屏播放状态并处理屏保与传输操作 | R:code:r3rust/player/src/shell.rs | A:Shell::start_saver | S:传输控制不触发解锁
 mod.rs[FU4T]: F:声明内置时钟、桌面、文件管理、音乐、设置及工具应用模块 | R:code:r3rust/player/src/shell.rs | A:clock,home,shelf,library,player,settings | S:-
-pager.rs[KP7L]: F:按屏幕时序插值真实触点并合成桌面左右滑动图块，缓存桌面位图与补字重试 | R:code:r3rust/player/src/shell/apps/home.rs,code:r3rust/player/src/shell/apps/icons.rs | A:Deck | S:壁纸固定，平移已绘制行后再画实时表针；缺字形只重画媒体卡、数值带、图标标题与静态标签，不能让 retry_text 退回整层重建；补字标记按 pending_hits 差值判定，补完即清 retry_text/retry_fields；大卡片遇占位字形不写 media stamp，Deck::ready 要求无重试标志
+pager.rs[KP7L]: F:按屏幕时序插值真实触点并合成桌面左右滑动图块，缓存桌面位图与补字重试 | R:code:r3rust/player/src/shell/apps/home.rs,code:r3rust/player/src/shell/apps/icons.rs | A:Deck | S:壁纸固定，平移已绘制行后再画实时表针；缺字形只重画媒体卡、数值带、图标标题与静态标签，不能让 retry_text 退回整层重建；补字标记按 pending_hits 差值判定，补完即清 retry_text/retry_fields；大卡片遇占位字形不写 media stamp，Deck::ready 要求无重试标志；缺字重画按字形代次变化立即重试，否则限流 120ms
 player.rs[AU7L]: F:管理全屏播放器、传输手势、进度、收藏、队列和异步歌词信息 | R:code:r3rust/player/src/shell/apps/player_cover.rs,code:r3rust/player/src/shell/apps/player_panels.rs,code:r3rust/player/src/shell/apps/player_sheet.rs,code:r3rust/player/src/shell/apps/player_words.rs | A:PlayerApp | S:打开与下滑关闭的转场由宿主管理，歌词与信息读取绑定当前曲目
 player_cover.rs[DU5L]: F:处理播放页封面条带、工具模式与封面区域交互 | R:code:r3rust/player/src/shell/apps/player.rs | A:- | S:封面中心距357设备像素
 player_panels.rs[DU6L]: F:实现播放器内面板动作与队列编辑拖动 | R:code:r3rust/player/src/shell/apps/player.rs | A:- | S:拖动过程中不重启解码，松手后才提交位置
@@ -270,7 +270,7 @@ mod.rs[AU7L]: F:管理半屏系统键盘、拼音候选、按压反馈与输入�
 pinyin.rs[KL6L]: F:实现全拼简拼候选、分词、隔音符和汉字反查，后台维护曲库用户词索引 | R:code:r3rust/player/src/shell/input/dict.rs,code:r3rust/player/src/shell/input/mod.rs | A:candidates,auto_separate,initial_mask,syllable | S:词表必须按全拼升序以支持二分前缀，后台待处理曲库以最新快照替换，保留混合文字和多读音的匹配能力
 
 ===/<repository>/docs/===
-DEV-BOARD.md[SQ6S]: F:跟踪 r145 系统底座的阶段划分、验收口径与提交前检查，记录 P0–P5 的交付、限制、待机唤醒缺陷、桌面文字修复、列表滑动卡屏修复、触摸中断冻结自恢复与四轮复核修复 | R:code:docs/hardware/frames-r144.md,code:r3rust/player/src/system/standby.rs,code:r3rust/player/src/system/charge.rs,code:r3rust/player/src/system/event.rs,code:r3rust/player/src/ui_sync.rs,code:r3rust/player/src/font.rs,code:r3rust/player/src/shell/apps/library/mod.rs | A:- | S:只有实测达标才标通过，取证与限制分开；充电上限走 step_charging_enabled 映射，旧 LIMIT=0 清理且与基线不符即恢复；PD 写限流停用；校时/唤醒 resync；浅待机前清 jzfb；wlan0 未 down 或有定时挂起不睡 mem；触摸冻结探针+重绑自恢复；时钟仅留网络校时，统计视图持久化，USB DAC 不充电
+DEV-BOARD.md[SQ6S]: F:跟踪 r145 系统底座的阶段划分、验收口径与提交前检查，记录 P0–P5 交付、限制、待机唤醒、桌面文字、滑动卡屏、触摸冻结自恢复与五轮复核修复 | R:code:docs/hardware/frames-r144.md,code:r3rust/player/src/system/standby.rs,code:r3rust/player/src/system/charge.rs,code:r3rust/player/src/system/event.rs,code:r3rust/player/src/ui_sync.rs,code:r3rust/player/src/font.rs,code:r3rust/player/src/shell/apps/library/mod.rs | A:- | S:只有实测达标才标通过，取证与限制分开；充电走 step_charging_enabled，旧 LIMIT=0 清理且与基线不符即恢复，PD 写限流停用；校时/唤醒 resync；浅待机前清 jzfb；wlan0 未 down 或有定时挂起不睡 mem；触摸探针+重绑自恢复；时钟仅网络校时，统计视图持久化，USB DAC 不充电；快照仅按字形代次重建
 README.md[SG5T]: F:按开发任务组织运行指南、原型、硬件报告与历史记录 | R:code:docs/DEV-BOARD.md | A:- | S:历史结论按原批次保存
 
 ===/<repository>/r3rust/player/r3eq/===

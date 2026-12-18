@@ -275,6 +275,8 @@ pub(super) struct Deck {
     // can already have changed even though its animation is not finished.
     pub(super) painted_left: Option<i32>,
     retry_text: bool,
+    retry_gen: Option<u64>,
+    retry_at: u64,
 }
 
 fn buffer(b: &mut Vec<u16>) -> bool {
@@ -604,10 +606,19 @@ impl Deck {
     ) -> bool {
         let busy = a.press.is_some() || a.slide.is_some() || a.overlay.is_some();
         let paper = h.prefs.get("paper");
-        if self.key.is_none() || !busy {
+        let fgen = f.generation();
+        // 缺字待补时不要每帧重画卡片与文字；字形代次变化（后台字形到达）
+        // 立即重试，否则最多每 120ms 重试一次。
+        let retry_wait = (self.retry_text || self.retry_fields)
+            && self.retry_at != 0
+            && h.now < self.retry_at
+            && self.retry_gen == Some(fgen);
+        if !retry_wait && (self.key.is_none() || !busy) {
             let (layout, key) = Self::signatures(a, h);
             if self.key == Some(key) && !self.retry_text && !self.retry_fields {
                 self.refresh_at = None;
+                self.retry_gen = None;
+                self.retry_at = 0;
             } else if self.refresh_at.is_none()
                 && self.key.is_some()
                 && self.layout == Some(layout)
@@ -632,6 +643,8 @@ impl Deck {
                 let pending = f.pending_hits() != hits;
                 self.retry_text = pending;
                 self.retry_fields = pending;
+                self.retry_gen = pending.then(|| f.generation());
+                self.retry_at = if pending { h.now.saturating_add(120) } else { 0 };
                 self.key = Some(key);
             } else if self.key.is_none() || self.refresh_at.is_none() {
                 // 整层重建要 40-80ms。R3_PROF 下打出触发原因，避免在解锁路径上
@@ -684,6 +697,8 @@ impl Deck {
                 let pending = f.pending_hits() != hits;
                 self.retry_text = pending;
                 self.retry_fields = pending;
+                self.retry_gen = pending.then(|| f.generation());
+                self.retry_at = if pending { h.now.saturating_add(120) } else { 0 };
                 #[cfg(test)]
                 {
                     self.builds += 1;
@@ -1466,7 +1481,7 @@ mod tests {
         a.grid_frame(&mut h, &mut c, &mut f, 2);
         assert!(a.deck.retry_fields && f.take_pending_touched());
         f.set_glyph_budget(u32::MAX);
-        for t in 3..=5 {
+        for t in [130, 200, 300] {
             a.grid_frame(&mut h, &mut c, &mut f, t);
             f.take_pending_touched();
         }
@@ -1492,10 +1507,10 @@ mod tests {
         // No background job and no external generation change. Rendering
         // the same incomplete screen must retry the visible labels.
         f.set_glyph_budget(u32::MAX);
-        a.grid_frame(&mut h, &mut c, &mut f, 16);
+        a.grid_frame(&mut h, &mut c, &mut f, 200);
         assert!(f.generation() > initial);
         f.take_pending_touched();
-        a.grid_frame(&mut h, &mut c, &mut f, 32);
+        a.grid_frame(&mut h, &mut c, &mut f, 320);
         assert!(!a.deck.retry_text);
         assert_eq!(a.deck.key, Some(Deck::state(&a, &h, &f)));
     }

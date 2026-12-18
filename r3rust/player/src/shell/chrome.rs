@@ -27,6 +27,7 @@ impl Shell {
 
     pub(crate) fn render_home_snapshot(&mut self, font: &mut Text) {
         let t_snap = std::time::Instant::now();
+        self.home_warm_at = self.now;
         let mut buf = self.take_home_buffer(false);
         let now = self.now;
         let hits = font.pending_hits();
@@ -34,24 +35,41 @@ impl Shell {
             let mut cv = Canvas::new(&mut buf, W as usize, W, H);
             self.with_app(Route::Home, |app, host| app.draw(host, &mut cv, font, now));
         }
-        // 字形还没补齐的桌面不能固化进转场快照；保留 None 让空闲预热
-        // 在字形到达后重画，否则快照上的占位缺字会一直保留到切页。
-        if font.pending_hits() != hits {
-            self.home_spares[0] = Some(buf);
-            if let Some(old_dim) = self.home_dim_snap.take() {
-                self.home_spares[1] = Some(old_dim);
-            }
-            self.home_snap = None;
-            return;
-        }
+        // 快照即使暂时含占位字形也先保留，避免转场每帧现场重画桌面；
+        // 记录本次字形代次，等缺字补齐后只重建一次。
+        let pending = font.pending_hits() != hits;
         let mut dim = self.take_home_buffer(true);
         dim.copy_from_slice(&buf);
         crate::canvas::shade_blocks(&mut dim,191);
         self.home_snap = Some(buf);
         self.home_dim_snap = Some(dim);
+        self.home_snap_pending = pending;
+        self.home_retry_gen = Some(font.generation());
         if std::env::var_os("R3_PROF").is_some() {
-            eprintln!("home_snap rendered in {}us", t_snap.elapsed().as_micros());
+            eprintln!(
+                "home_snap rendered in {}us pending={pending}",
+                t_snap.elapsed().as_micros()
+            );
         }
+    }
+
+    /// 只有快照缺失、或占位字形对应的字形代次已经变化时才重建，
+    /// 不能用“快照仍为 None/未就绪”做逐帧重画条件。
+    pub(crate) fn home_snapshot_retry_due(&self, font: &Text) -> bool {
+        if self.home_snap.is_none() {
+            return self.home_retry_gen.is_none()
+                || self.now.saturating_sub(self.home_warm_at) >= 150;
+        }
+        self.home_snap_pending
+            && self.home_retry_gen != Some(font.generation())
+            && self.now.saturating_sub(self.home_warm_at) >= 150
+    }
+
+    pub(crate) fn snapshot_retry_due(&self, route: Route, font: &Text) -> bool {
+        !self
+            .snap_retry
+            .iter()
+            .any(|(r, gen)| *r == route && *gen == font.generation())
     }
 
     fn draw_surface(&mut self, c: &mut Canvas, font: &mut Text, s: Surface) {
@@ -137,15 +155,25 @@ impl Shell {
         if self.snap_cache.iter().any(|(r, _)| *r == route) {
             return;
         }
+        if !self.snapshot_retry_due(route, font) {
+            return;
+        }
         let t_snap = std::time::Instant::now();
         let mut buf = vec![0u16; (W * H) as usize];
         let hits = font.pending_hits();
         self.draw_snapshot_into(route, font, &mut buf);
-        // 含占位缺字的快照若压入缓存就再也不会重建；跳过本次缓存，
-        // 首次真正进入时在字形补齐后按需重绘。
+        // 含占位缺字的快照若压入缓存就再也不会重建；跳过本次缓存并记住
+        // 字形代次，等缺字补齐后重试，不能每帧重画整页。
         if font.pending_hits() != hits {
+            let gen = font.generation();
+            if let Some(entry) = self.snap_retry.iter_mut().find(|(r, _)| *r == route) {
+                entry.1 = gen;
+            } else {
+                self.snap_retry.push((route, gen));
+            }
             return;
         }
+        self.snap_retry.retain(|(r, _)| *r != route);
         self.snap_cache.push((route, buf));
         if std::env::var_os("R3_PROF").is_some() {
             eprintln!("snap {:?} cached in {}us", route, t_snap.elapsed().as_micros());
