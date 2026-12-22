@@ -1,7 +1,5 @@
 // Optional prewarm on an idle player. Does not open audio, modify the library or write to the card.
-#[path="../gbk.rs"] mod gbk;
-#[path="../text_codec.rs"] mod text_codec;
-#[path="../metadata.rs"] mod metadata;
+use r3player::metadata;
 use std::io::BufRead;
 fn main()->std::io::Result<()>{
     unsafe {libc::nice(17);}

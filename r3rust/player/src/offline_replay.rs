@@ -1,6 +1,7 @@
 //! Exercise the actual scene planner, routing, hit tests, search and drawing.
 //! The clock is synthetic. These tests cannot measure evdev or pan latency.
-use super::*;
+use crate::{canvas::Canvas, font::Text, runtime::{parse_cached, MUSIC_ROOT}, shell::{Route, Shell, H, W}};
+use std::time::{Duration, Instant};
 
 #[test]
 #[ignore = "needs the stable QA fixture, sh, R3_FONT, R3_UX_GLYPH_ASYNC=0"]

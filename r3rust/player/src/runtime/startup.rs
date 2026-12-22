@@ -3,11 +3,11 @@
 use crate::canvas::Pixel;
 use crate::canvas::{rgb, Canvas};
 use crate::shell::{preferences::Preferences, timepiece};
-use crate::{Fb, Text, H, W};
+use super::{Fb, Text, H, W};
 use std::time::{Duration, Instant};
 
-const WORD: &[u8; 300 * 60] = include_bytes!("../assets/lyra.mask");
-const MODEL: &[u8; 108 * 24] = include_bytes!("../assets/r3proii.mask");
+const WORD: &[u8; 300 * 60] = include_bytes!("../../assets/boot/lyra.mask");
+const MODEL: &[u8; 108 * 24] = include_bytes!("../../assets/boot/r3proii.mask");
 
 pub fn dark(p: &Preferences, manual: bool, utc: i64) -> bool {
     if p.get("autoTheme") != 1 {

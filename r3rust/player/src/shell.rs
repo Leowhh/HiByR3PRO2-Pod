@@ -73,44 +73,24 @@ pub fn start_memory_watch() {
     });
 }
 
-// 本文件同时被主程序和预览工具（src/bin/render.rs 用 #[path] 引入）当作模块编译，
-// 所以子模块路径写死成相对 src/ 的形式，两边解析结果才一致。
-#[path = "shell/card_guard.rs"]
 pub(crate) mod card_guard;
-#[path = "shell/board.rs"]
 pub(crate) mod board;
-#[path="shell/selection.rs"]
 pub(crate) mod selection;
-#[path="shell/energy.rs"]
 pub(crate) mod energy;
-#[path = "shell/zones.rs"]
 pub(crate) mod zones;
-#[path="shell/timepiece.rs"]
 pub(crate) mod timepiece;
-#[path = "shell/writer.rs"]
 pub(crate) mod writer;
-#[path = "shell/telemetry.rs"]
 pub(crate) mod telemetry;
-#[path="shell/seek_pages.rs"]
 pub(crate) mod seek_pages;
 #[cfg(test)]
-#[path = "shell/resume_tests.rs"]
 mod resume_tests;
-#[path = "shell/artwork.rs"]
 mod artwork;
-#[path = "shell/app.rs"]
 mod app;
-#[path = "shell/switcher.rs"]
 mod switcher;
-#[path = "shell/thumbnails.rs"]
 mod thumbnails;
-#[path = "shell/backdrop.rs"]
 mod backdrop;
-#[path="shell/preferences.rs"]
 pub(crate) mod preferences;
-#[path = "shell/apps/mod.rs"]
 mod apps;
-#[path = "shell/input/mod.rs"]
 pub(crate) mod input;
 
 include!("shell/chrome.rs");

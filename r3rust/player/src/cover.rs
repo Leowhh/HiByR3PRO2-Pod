@@ -6,7 +6,6 @@ use std::fs::File;
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::sync::{Arc, Mutex};
 
-#[path = "cover/cache.rs"]
 pub(crate) mod cache;
 
 #[derive(Clone)]

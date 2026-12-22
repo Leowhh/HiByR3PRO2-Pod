@@ -161,10 +161,10 @@ impl ButtonFeedback {
     }
     fn draw(&self, c: &mut Canvas, hit: Hit, on: bool, x: i32, y: i32, col: Pixel) {
         let img: &[u8; 36 * 36] = match (hit, on) {
-            (Hit::Favorite, true) => include_bytes!("../../../assets/heartOn.mask"),
-            (Hit::Favorite, false) => include_bytes!("../../../assets/heart.mask"),
-            (_, true) => include_bytes!("../../../assets/pause.mask"),
-            (_, false) => include_bytes!("../../../assets/play.mask"),
+            (Hit::Favorite, true) => include_bytes!("../../../assets/icons/heartOn.mask"),
+            (Hit::Favorite, false) => include_bytes!("../../../assets/icons/heart.mask"),
+            (_, true) => include_bytes!("../../../assets/icons/pause.mask"),
+            (_, false) => include_bytes!("../../../assets/icons/play.mask"),
         };
         let shrink = self.shrink(hit, 4 * 256);
         if shrink == 0 {

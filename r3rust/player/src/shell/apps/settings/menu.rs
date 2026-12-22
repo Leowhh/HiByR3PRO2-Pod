@@ -41,9 +41,9 @@ pub(super) fn slot(n: usize, y: i32) -> Rect {
 fn jack(c: &mut Canvas, x: i32, y: i32, bal: bool) {
     use crate::canvas::ART_BYTES;
     let tile: &[u8; 80 * 80 * (ART_BYTES + 1)] = if bal {
-        include_bytes!("../../../../assets/jack44.tile")
+        include_bytes!("../../../../assets/icons/jack44.tile")
     } else {
-        include_bytes!("../../../../assets/jack35.tile")
+        include_bytes!("../../../../assets/icons/jack35.tile")
     };
     c.blend_tile(tile, 80, 0, x - 40, y - 40);
 }
@@ -376,7 +376,7 @@ impl SettingsApp {
             if r.icon=="modelHero"{
                 // Use the boot lettering at native resolution. The same mask
                 // is linked into the host preview, which has no Fb or startup.
-                const LYRA: &[u8; 300 * 60] = include_bytes!("../../../../assets/lyra.mask");
+                const LYRA: &[u8; 300 * 60] = include_bytes!("../../../../assets/boot/lyra.mask");
                 c.blend_mask(LYRA, 300, 60, (W - 300) / 2, top + 20, t.text, 255);
                 f.draw_center(c, 0, W, top + 116, &r.value, 26., t.text2, 255);
                 symbol(c, "right", 433, top + 61, t.text3);

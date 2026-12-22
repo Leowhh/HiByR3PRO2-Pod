@@ -14,7 +14,7 @@
 (
   cd r3rust/player
   export R3_FONT=../out/preview-font.ttf R3_UX_GLYPH_ASYNC=0
-  cargo test --locked --bin r3player -- --test-threads=1
+  cargo test --locked --lib -- --test-threads=1
 )
 ```
 
@@ -28,11 +28,11 @@ docker run --rm -it -v "$PWD/r3rust:/in" -w /in/player alpine:3.24 sh
 # 容器内
 apk add --no-cache cargo rust build-base alsa-lib-dev
 export R3_FONT=../out/preview-font.ttf R3_UX_GLYPH_ASYNC=0
-cargo test --locked --bin r3player -- --test-threads=1
-cargo test --locked --bin r3player touch::tests -- --test-threads=1
+cargo test --locked --lib -- --test-threads=1
+cargo test --locked --lib touch::tests -- --test-threads=1
 ```
 
-遇到 `cannot find -lasound` 时检查 Linux 的 ALSA 开发库。`--bin r3player` 可避免把离线工具也当作播放器测试。r141 默认测试通过 324 项，另有 24 项需扩展测试环境。
+遇到 `cannot find -lasound` 时检查 Linux 的 ALSA 开发库。`--lib` 可避免把离线工具也当作播放器测试。r141 默认测试通过 324 项，另有 24 项需扩展测试环境。
 
 ## 2. 查看原生界面
 
@@ -56,7 +56,7 @@ R3_FONT=../out/preview-font.ttf R3_UX_GLYPH_ASYNC=0 \
   R3_COVER_TEST_SAMPLES=../out/r95/samples R3_COVER_FUZZ=1 \
   R3_PREVIEW_SAMPLES=../out/r121/build/probes \
   CARGO_PROFILE_TEST_OPT_LEVEL=1 CARGO_PROFILE_TEST_DEBUG=0 \
-  cargo test --locked --bin r3player -- --include-ignored --test-threads=1
+  cargo test --locked --lib -- --include-ignored --test-threads=1
 ```
 
 ## 3. 生成设备程序

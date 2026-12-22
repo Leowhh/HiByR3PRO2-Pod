@@ -15,14 +15,14 @@ const fn texture<const N: usize>(bytes: &[u8]) -> [Pixel; N] {
     pixels
 }
 pub fn sky() -> &'static [Pixel] {
-    static LAKE: [Pixel; 480 * 720] = texture(include_bytes!("../../../assets/lake.rgb"));
+    static LAKE: [Pixel; 480 * 720] = texture(include_bytes!("../../../assets/wallpapers/lake.rgb"));
     &LAKE
 }
 
 // A half-resolution widget texture only. It has no wallpaper ID or sleeve.
 pub(crate) fn draw_glass(c: &mut Canvas, sx: i32, sy: i32, x: i32, y: i32,
                          w: i32, h: i32, radius: i32, alpha: u32) {
-    static GLASS: [Pixel; 240 * 360] = texture(include_bytes!("../../../assets/glass.rgb"));
+    static GLASS: [Pixel; 240 * 360] = texture(include_bytes!("../../../assets/wallpapers/glass.rgb"));
     let cw = ((w + 1) / 2).clamp(1, 240);
     let ch = ((h + 1) / 2).clamp(1, 360);
     c.blit_crop_rrect(&GLASS, 240, (sx / 2).clamp(0, 240 - cw), (sy / 2).clamp(0, 360 - ch),
@@ -49,7 +49,7 @@ pub fn star(c: &mut Canvas, x: i32, y: i32, col: Pixel) {
 pub fn symbol(c: &mut Canvas, name: &str, x: i32, y: i32, col: Pixel) {
     macro_rules! mask {
         ($n:literal,$s:literal) => {{
-            let data: &[u8; $s * $s] = include_bytes!(concat!("../../../assets/", $n, ".mask"));
+            let data: &[u8; $s * $s] = include_bytes!(concat!("../../../assets/icons/", $n, ".mask"));
             c.blend_mask(data, $s, $s, x - $s / 2, y - $s / 2, col, 255)
         }};
     }
@@ -137,11 +137,11 @@ fn tile_data(id: u8, material: i32) -> &'static AppTile {
     macro_rules! asset {
         ($n:literal) => {
             if material == 0 {
-                include_bytes!(concat!("../../../assets/", $n, ".tile"))
+                include_bytes!(concat!("../../../assets/icons/", $n, ".tile"))
             } else if material==1 {
-                include_bytes!(concat!("../../../assets/", $n, "-clear.tile"))
+                include_bytes!(concat!("../../../assets/icons/", $n, "-clear.tile"))
             } else {
-                include_bytes!(concat!("../../../assets/", $n, "-flat.tile"))
+                include_bytes!(concat!("../../../assets/icons/", $n, "-flat.tile"))
             }
         };
     }
@@ -164,11 +164,11 @@ fn tile_data(id: u8, material: i32) -> &'static AppTile {
 // from the SVG. No first-use resampling or per-material cache on the device.
 fn exact_tile(id: u8, material: i32, size: i32) -> Option<(&'static [u8], usize)> {
     const BADGES: &[u8; 3 * 5 * 34 * 34 * (ART_BYTES + 1)] =
-        include_bytes!("../../../assets/icons-34.tile");
+        include_bytes!("../../../assets/icons/icons-34.tile");
     const PREVIEWS: &[u8; 3 * 4 * 47 * 47 * (ART_BYTES + 1)] =
-        include_bytes!("../../../assets/icons-47.tile");
+        include_bytes!("../../../assets/icons/icons-47.tile");
     const BOOKS: &[u8; 3 * 172 * 172 * (ART_BYTES + 1)] =
-        include_bytes!("../../../assets/icons-172.tile");
+        include_bytes!("../../../assets/icons/icons-172.tile");
     let m = match material { 0 => 0, 1 => 1, _ => 2 };
     match (size, id) {
         (120, _) => Some((tile_data(id, material), 0)),
@@ -283,8 +283,8 @@ fn exact_tiles_keep_their_face_alpha_and_live_hands_on_clipped_pages() {
 
 #[test]
 fn lake_and_music_use_original_channels_and_alpha() {
-    let lake = include_bytes!("../../../assets/lake.rgb");
-    let music = include_bytes!("../../../assets/music.tile");
+    let lake = include_bytes!("../../../assets/wallpapers/lake.rgb");
+    let music = include_bytes!("../../../assets/icons/music.tile");
     let tile = tile_data(1, 0);
     for (i, p) in lake.chunks_exact(3).enumerate() {
         assert_eq!(sky()[i], rgb(p[0] as u32, p[1] as u32, p[2] as u32));

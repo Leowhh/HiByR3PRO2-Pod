@@ -261,7 +261,7 @@ mod tests {
     }
     #[test]
     fn report_loss_or_overlapping_fingers_cannot_complete_a_pair() {
-        use crate::{EV_SYN, EV_ABS, ABS_MT_TRACKING_ID};
+        use super::super::{EV_SYN, EV_ABS, ABS_MT_TRACKING_ID};
         let mut d = dark();
         assert_eq!(tap(&mut d, 0, 100, 100), Ignore);
         d.observe_dark(EV_SYN, 3, 0);

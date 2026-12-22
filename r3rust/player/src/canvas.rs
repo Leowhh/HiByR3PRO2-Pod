@@ -4,7 +4,6 @@
 //! canvas and to an optional clip rectangle, which the transition code uses
 //! to draw app content inside a shrinking/growing container.
 
-#[path = "canvas/window.rs"]
 mod window;
 pub(crate) use window::{blend_span, mix as filter_pixel, WindowPreview};
 

@@ -132,10 +132,12 @@ async function main() {
   }
   const check = process.argv.includes('--check');
   for (const [name, data] of files) {
-    const dest = path.join(out, name);
+    const folder = name === 'local-art.rgb' ? 'covers' : name.endsWith('.rgb') ? 'wallpapers' : 'icons';
+    const dest = path.join(out, folder, name);
     if (check) {
       if (!fs.readFileSync(dest).equals(data)) throw Error('Resource drift: ' + name);
     } else {
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
       if (!fs.existsSync(dest) || !fs.readFileSync(dest).equals(data)) fs.writeFileSync(dest, data);
     }
   }

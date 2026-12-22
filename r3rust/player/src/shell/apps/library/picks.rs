@@ -15,7 +15,7 @@ const PLAY_Y: i32 = 560;
 
 // Same repeat glyph as the player, sampled at 14 logical pixels once at build time.
 const REPEAT: [u8; 21 * 21] = {
-    let src = include_bytes!("../../../../assets/repeat.mask");
+    let src = include_bytes!("../../../../assets/icons/repeat.mask");
     let mut dst = [0; 21 * 21];
     let mut i = 0;
     while i < dst.len() {

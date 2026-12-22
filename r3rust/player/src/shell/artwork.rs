@@ -8,7 +8,7 @@ const CELL: i32 = 336;
 const EDGE: usize = CELL as usize;
 const BYTES: usize = EDGE * EDGE * ART_BYTES;
 const COUNT: usize = PAPER_IDS.len();
-static LOCAL: &[u8; BYTES * COUNT] = include_bytes!("../../assets/local-art.rgb");
+static LOCAL: &[u8; BYTES * COUNT] = include_bytes!("../../assets/covers/local-art.rgb");
 
 // Sample the plum sky and turntable directly, even before a track is loaded.
 pub(crate) const FOLLOW_PALETTE: (Pixel, Pixel) = {
@@ -68,7 +68,7 @@ pub(crate) fn render_default(paper: i32, w: i32, h: i32) -> Vec<Pixel> {
 mod tests {
     #[test]
     fn each_sleeve_keeps_native_precision_down_to_the_preview() {
-        let master = include_bytes!("../../assets/local-art.rgb");
+        let master = include_bytes!("../../assets/covers/local-art.rgb");
         for (slot, id) in [0, 2, 3, 4, 5].into_iter().enumerate() {
             let large = super::render_default(id, 336, 336);
             for (i, &pixel) in large.iter().enumerate() {
