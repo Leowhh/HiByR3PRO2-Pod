@@ -1,21 +1,22 @@
+use super::*;
+
 // Screen drawing for the shell, split by app. Every size here is chosen for
 // the real panel: 480x720 at ~300 ppi behaves like a phone screen, so body
 // text is ~26-32 px and controls are >= 80 px tall.
 //
-// Included into `shell.rs` with `include!`, so these files share that
-// module's imports and privacy.
+
 
 // 空闲预热按字形进度合并。后台队列被清空、工作线程断开或同步
 // 预算恢复都可能没有代次变化，允许在队列静止后额外试一次。
 #[derive(Clone, Copy)]
-struct SnapshotRetry {
-    generation: u64,
-    after: u64,
-    retried: bool,
+pub(super) struct SnapshotRetry {
+    pub(super) generation: u64,
+    pub(super) after: u64,
+    pub(super) retried: bool,
 }
 
 impl SnapshotRetry {
-    fn pending(previous: Option<Self>, font: &Text, now: u64) -> Self {
+    pub(super) fn pending(previous: Option<Self>, font: &Text, now: u64) -> Self {
         let generation = font.generation();
         Self {
             generation,
@@ -24,7 +25,7 @@ impl SnapshotRetry {
         }
     }
 
-    fn due(self, font: &Text, now: u64) -> bool {
+    pub(super) fn due(self, font: &Text, now: u64) -> bool {
         now >= self.after && (font.generation() != self.generation
             || (!self.retried && !font.async_waiting()))
     }
@@ -34,7 +35,7 @@ impl Shell {
     // Captures from the display already contain system chrome. Restore the
     // narrow background strips from adjacent plain rows before compositing
     // an overlay, otherwise the time and home pill appear a second time.
-    fn clear_frozen_chrome(c:&mut Canvas, frame:&[Pixel], dx:i32, dy:i32) {
+    pub(super) fn clear_frozen_chrome(c:&mut Canvas, frame:&[Pixel], dx:i32, dy:i32) {
         let w=W as usize;
         let top=(STATUS_H-4) as usize;
         for y in 0..top {
@@ -79,7 +80,7 @@ impl Shell {
         }
     }
 
-    fn draw_surface(&mut self, c: &mut Canvas, font: &mut Text, s: Surface) {
+    pub(super) fn draw_surface(&mut self, c: &mut Canvas, font: &mut Text, s: Surface) {
         let p = s.p.clamp(0, 1024);
         let r = s.window();
         let linked = backdrop::tile(s.rect);
@@ -112,9 +113,9 @@ impl Shell {
         }
     }
 
-    pub(super) fn rendering_snapshot(&self) -> bool { self.rendering_snapshot }
+    pub(crate) fn rendering_snapshot(&self) -> bool { self.rendering_snapshot }
 
-    fn draw_snapshot_into(&mut self, route: Route, font: &mut Text, buf: &mut [Pixel]) {
+    pub(super) fn draw_snapshot_into(&mut self, route: Route, font: &mut Text, buf: &mut [Pixel]) {
         let mut cv = Canvas::new(buf, W as usize, W, H);
         // Fresh instances open on the root menu or the Songs tab. Both
         // paint every row, even with an empty library or pending search.
@@ -131,7 +132,7 @@ impl Shell {
         self.route = prev;
     }
 
-    fn render_snapshot(&mut self, route: Route, font: &mut Text) {
+    pub(super) fn render_snapshot(&mut self, route: Route, font: &mut Text) {
         self.return_window();
         let t_snap = std::time::Instant::now();
         let mut buf = self
@@ -147,12 +148,12 @@ impl Shell {
         }
     }
 
-    fn take_cached_snapshot(&mut self, route: Route) -> Option<Vec<Pixel>> {
+    pub(super) fn take_cached_snapshot(&mut self, route: Route) -> Option<Vec<Pixel>> {
         let pos = self.snap_cache.iter().position(|(r, _)| *r == route)?;
         Some(self.snap_cache.swap_remove(pos).1)
     }
 
-    fn cache_snapshot(&mut self, route: Route, font: &mut Text) {
+    pub(super) fn cache_snapshot(&mut self, route: Route, font: &mut Text) {
         // Only the three startup pages own warm slots. A settled capture is
         // newer than the startup page and must survive a subsequent idle pass.
         if !matches!(route, Route::Library | Route::Settings | Route::Clock)
@@ -182,7 +183,7 @@ impl Shell {
         }
     }
 
-    fn activate_snapshot(&mut self, route: Route) -> bool {
+    pub(super) fn activate_snapshot(&mut self, route: Route) -> bool {
         self.return_window();
         if self.snap_route == Some(route) && self.snap.is_some() {
             return true;
@@ -197,7 +198,7 @@ impl Shell {
 
     // ---- status bar ------------------------------------------------------
 
-    fn on_wallpaper(&self)->bool{
+    pub(super) fn on_wallpaper(&self)->bool{
         self.route==Route::Home && self.modal_p==0 && self.sheet_p==0 &&
             self.slot(Route::Home).and_then(|i|self.apps[i].as_ref()).is_some_and(|a|a.on_wallpaper())
     }
@@ -237,7 +238,7 @@ impl Shell {
         std::str::from_utf8(&buf[..i]).unwrap_or("")
     }
 
-    fn indicators(&self,c:&mut Canvas,font:&mut Text,y:i32,locked:bool){
+    pub(super) fn indicators(&self,c:&mut Canvas,font:&mut Text,y:i32,locked:bool){
         use apps::icons::symbol;
         let photo=locked || self.switcher.over_wallpaper()
             || self.surface.is_some_and(|s| s.window().y >= STATUS_H/2)
@@ -278,7 +279,7 @@ impl Shell {
         if self.device.wifi_up {symbol(c,"wifi",x-30,y+22,ink);}
     }
 
-    fn draw_hud(&mut self, c: &mut Canvas, font: &mut Text, kind: HudKind, _now: u64) {
+    pub(super) fn draw_hud(&mut self, c: &mut Canvas, font: &mut Text, kind: HudKind, _now: u64) {
         if self.device.line && matches!(kind,HudKind::Volume){return;}
         if self.route == Route::NowPlaying {
             return;
@@ -304,7 +305,7 @@ impl Shell {
     }
 
     /// 底部文本提示：胶囊底 + 浅色文字，居中，自动随内容变宽。
-    fn draw_toast(&mut self, c: &mut Canvas, font: &mut Text, text: &str) {
+    pub(super) fn draw_toast(&mut self, c: &mut Canvas, font: &mut Text, text: &str) {
         let t = self.th;
         let size = 20.0;
         let tw = font.width(text, size);
@@ -317,12 +318,12 @@ impl Shell {
     }
 
     // ---- 播放器抽屉与封面（宿主部分） -------------------------------------
-    fn mini_source_visible(&self) -> bool {
+    pub(super) fn mini_source_visible(&self) -> bool {
         self.modal_from == Route::Library && !self.tracks.is_empty() && self.playback.is_loaded()
             && self.apps.iter().flatten().any(|a| a.id() == Route::Library && a.can_morph())
     }
 
-    fn player_top(&self) -> i32 {
+    pub(super) fn player_top(&self) -> i32 {
         if self.shared_track == Some(true) && self.modal_p > 0 {
             // The mini bar is already present at p=0, so move from its top
             // edge. Leave room for the cover before it crosses the lyrics.
@@ -432,11 +433,11 @@ impl Shell {
 
 // ---- free helpers --------------------------------------------------------
 
-fn section_label(c: &mut Canvas, font: &mut Text, t: Theme, s: &str, y: i32) {
+pub(super) fn section_label(c: &mut Canvas, font: &mut Text, t: Theme, s: &str, y: i32) {
     font.draw(c, MARGIN, y, s, 24.0, t.text2, 200);
 }
 
-fn draw_slider_card(
+pub(super) fn draw_slider_card(
     c: &mut Canvas,
     font: &mut Text,
     t: Theme,
@@ -498,7 +499,7 @@ fn draw_chip(c: &mut Canvas, font: &mut Text, t: Theme, r: Rect, ic: Icon, label
     );
 }
 
-fn draw_switch(c: &mut Canvas, t: Theme, r: Rect, on: bool) {
+pub(super) fn draw_switch(c: &mut Canvas, t: Theme, r: Rect, on: bool) {
     let bg = if on {
         t.accent
     } else if t.dark {
@@ -533,7 +534,7 @@ pub(crate) fn page_header(c: &mut Canvas, font: &mut Text, t: Theme, title: &str
     }
 }
 
-fn folder_name(path: &str) -> String {
+pub(super) fn folder_name(path: &str) -> String {
     let s = std::path::Path::new(path)
         .parent()
         .and_then(|p| p.file_name())
@@ -542,11 +543,11 @@ fn folder_name(path: &str) -> String {
     s.replace(".-.", " · ").replace('_', " ")
 }
 
-fn fmt_time(sec: u32) -> String {
+pub(super) fn fmt_time(sec: u32) -> String {
     format!("{}:{:02}", sec / 60, sec % 60)
 }
 
-fn fmt_size(n: u64) -> String {
+pub(super) fn fmt_size(n: u64) -> String {
     let mut v = n as f64;
     let mut unit = "B";
     for u in ["KB", "MB", "GB", "TB"] {
@@ -597,8 +598,8 @@ pub fn gen_art(paper: i32, w: i32, h: i32) -> Vec<Pixel> {
     artwork::render_default(paper, w, h)
 }
 
-fn sin_q_pub(deg: i32) -> i32 {
-    const S: [i32; 91] = [
+pub(super) fn sin_q_pub(deg: i32) -> i32 {
+    pub(super) const S: [i32; 91] = [
         0, 18, 36, 54, 71, 89, 107, 125, 143, 160, 178, 195, 213, 230, 248, 265, 282, 299, 316,
         333, 350, 367, 384, 400, 416, 433, 449, 465, 481, 496, 512, 527, 543, 558, 573, 587, 602,
         616, 630, 644, 658, 672, 685, 698, 711, 724, 737, 749, 761, 773, 784, 796, 807, 818, 828,
@@ -619,7 +620,7 @@ fn sin_q_pub(deg: i32) -> i32 {
     sign * S[d as usize]
 }
 
-fn cos_q_pub(deg: i32) -> i32 {
+pub(super) fn cos_q_pub(deg: i32) -> i32 {
     sin_q_pub(deg + 90)
 }
 

@@ -1,17 +1,19 @@
+use super::*;
+
 // 238 logical px between centers in the reference strip.
-const PITCH: i32 = 357;
+pub(super) const PITCH: i32 = 357;
 #[derive(Default)]
-struct CoverTools {
-    open: bool,
-    modes: bool,
-    amount: i32,
-    fade: Option<Tween>,
+pub(super) struct CoverTools {
+    pub(super) open: bool,
+    pub(super) modes: bool,
+    pub(super) amount: i32,
+    pub(super) fade: Option<Tween>,
 }
 impl CoverTools {
-    fn active(&self) -> bool {
+    pub(super) fn active(&self) -> bool {
         self.open || self.amount != 0 || self.fade.is_some()
     }
-    fn show(&mut self, open: bool, now: u64) {
+    pub(super) fn show(&mut self, open: bool, now: u64) {
         if self.open == open {
             return;
         }
@@ -25,10 +27,10 @@ impl CoverTools {
             curve: ease_out,
         });
     }
-    fn hide(&mut self, now: u64) {
+    pub(super) fn hide(&mut self, now: u64) {
         self.show(false, now)
     }
-    fn tick(&mut self, now: u64) {
+    pub(super) fn tick(&mut self, now: u64) {
         if let Some(t) = self.fade {
             self.amount = t.value(now);
             if t.done(now) {
@@ -49,17 +51,17 @@ fn sleeve_bounds(offset: i32) -> (i32, i32, i32, u32) {
     )
 }
 impl PlayerApp {
-    fn cover_id(h: &Shell) -> (u64, Option<usize>) {
+    pub(super) fn cover_id(h: &Shell) -> (u64, Option<usize>) {
         (h.tracks_revision, h.playback.track_index())
     }
-    fn reset_cover(&mut self) {
+    pub(super) fn reset_cover(&mut self) {
         self.swipe = 0;
         self.cover_return = None;
         self.cover_owner = None;
         self.departing = None;
         self.departing_px = None;
     }
-    fn check_cover_owner(&mut self, h: &Shell) {
+    pub(super) fn check_cover_owner(&mut self, h: &Shell) {
         if self.cover_owner.is_some_and(|id| id != Self::cover_id(h)) {
             // Hardware next, automatic advance or rescan supersedes the drag.
             // Its eventual UP must not skip another track.
@@ -71,7 +73,7 @@ impl PlayerApp {
             self.reset_cover();
         }
     }
-    fn settle_cover(&mut self, h: &mut Shell, dir: i32, speed: i32, now: u64) {
+    pub(super) fn settle_cover(&mut self, h: &mut Shell, dir: i32, speed: i32, now: u64) {
         let old = h.playback.track_index();
         if dir != 0 {
             self.tools = CoverTools::default();
@@ -100,7 +102,7 @@ impl PlayerApp {
             self.cover_return = Some(Release::glide(self.swipe, 0, speed, now));
         }
     }
-    fn cover_tap(&mut self, h: &mut Shell, x: i32, y: i32, now: u64) {
+    pub(super) fn cover_tap(&mut self, h: &mut Shell, x: i32, y: i32, now: u64) {
         let col = (x - ART_X).clamp(0, ART_S - 1);
         if !(ART_X..ART_X + ART_S).contains(&x) {
             if !h.shuffle
@@ -142,7 +144,7 @@ impl PlayerApp {
     }
     // A row texture is useful only at mini-bar size. Never enlarge it to
     // fill the carousel, even for one frame while the decoder catches up.
-    fn current_thumb(h: &Shell) -> Option<(&[Pixel], usize)> {
+    pub(super) fn current_thumb(h: &Shell) -> Option<(&[Pixel], usize)> {
         let key = h.playback.art_key()?;
         if h.player_cover_pixels(key).is_some() { return None; }
         h.slot(Route::Library)
@@ -150,7 +152,7 @@ impl PlayerApp {
             .and_then(|app| app.cached_art(key))
             .or_else(|| h.thumbnails.cached(h.tracks_revision, key))
     }
-    fn draw_carousel(&mut self, h: &mut Shell, c: &mut Canvas, f: &mut Text, dy: i32, alpha: u32) {
+    pub(super) fn draw_carousel(&mut self, h: &mut Shell, c: &mut Canvas, f: &mut Text, dy: i32, alpha: u32) {
         let wide = h.prefs.get("layout") == 1;
         // Share a single native fallback across missing neighbors and the
         // center, releasing it as soon as all exposed sleeves are ready.
@@ -310,16 +312,16 @@ impl PlayerApp {
 
 // Store 1/20-pixel units so fine adjustments survive slow single-pixel moves.
 #[derive(Default)]
-struct PrecisionSeek {
-    y0: i32,
-    last_x: i32,
-    base: i32,
-    origin: i32,
-    units: i32,
-    divisor: i32,
+pub(super) struct PrecisionSeek {
+    pub(super) y0: i32,
+    pub(super) last_x: i32,
+    pub(super) base: i32,
+    pub(super) origin: i32,
+    pub(super) units: i32,
+    pub(super) divisor: i32,
 }
 impl PrecisionSeek {
-    fn at(x: i32, y: i32) -> Self {
+    pub(super) fn at(x: i32, y: i32) -> Self {
         let r = scrub_rect();
         let units = (x - r.x).clamp(0, r.w) * 20;
         Self {
@@ -331,7 +333,7 @@ impl PrecisionSeek {
             divisor: 1,
         }
     }
-    fn update(&mut self, x: i32, y: i32) {
+    pub(super) fn update(&mut self, x: i32, y: i32) {
         let up = self.y0 - y;
         let divisor = if up > 153 {
             20
@@ -348,14 +350,14 @@ impl PrecisionSeek {
         self.last_x = x;
         self.units = (self.base + (x - self.origin) * (20 / divisor)).clamp(0, scrub_rect().w * 20);
     }
-    fn fraction(&self) -> i32 {
+    pub(super) fn fraction(&self) -> i32 {
         let n = scrub_rect().w * 20;
         (self.units * 1024 + n / 2) / n
     }
-    fn position(&self, total: u32) -> u32 {
+    pub(super) fn position(&self, total: u32) -> u32 {
         (total as u64 * self.units as u64 / (scrub_rect().w * 20) as u64) as u32
     }
-    fn draw(&self, c: &mut Canvas, f: &mut Text, dy: i32, sec: u32) {
+    pub(super) fn draw(&self, c: &mut Canvas, f: &mut Text, dy: i32, sec: u32) {
         c.rrect_alpha(113, dy + 201, 254, 130, 26, rgb(18, 18, 21), 230);
         let title = if self.divisor == 5 {
             "精细定位  ·  1/5 速"

@@ -1,3 +1,5 @@
+use super::*;
+
 impl Shell {
     fn quick_rect(i: usize, y: i32) -> Rect {
         if i < 2 {
@@ -16,7 +18,7 @@ impl Shell {
             }
         }
     }
-    fn sheet_hit(&mut self, x: i32, y: i32, _now: u64, _down: bool) -> bool {
+    pub(super) fn sheet_hit(&mut self, x: i32, y: i32, _now: u64, _down: bool) -> bool {
         let top = self.sheet_rect().y;
         let mut chip = |i, rect: Rect| {
             if !rect.contains(x, y) {
@@ -98,7 +100,7 @@ impl Shell {
         }
         false
     }
-    fn wheel_angle(x: i32, y: i32) -> Option<i32> {
+    pub(super) fn wheel_angle(x: i32, y: i32) -> Option<i32> {
         let (dx, dy) = (x - 240, y - 408);
         if !(75 * 75..=205 * 205).contains(&(dx * dx + dy * dy)) {
             return None;
@@ -112,7 +114,7 @@ impl Shell {
             (true, false) => 360 - t,
         })
     }
-    fn wheel_move(&mut self, x: i32, y: i32) {
+    pub(super) fn wheel_move(&mut self, x: i32, y: i32) {
         if self.device.line {self.prefs.wheel_delta=0;self.prefs.wheel_angle=None;return;}
         let a = Self::wheel_angle(x, y - self.sheet_rect().y);
         if let (Some(old), Some(new)) = (self.prefs.wheel_angle, a) {
@@ -126,7 +128,7 @@ impl Shell {
         }
         self.prefs.wheel_angle = a
     }
-    fn quick_fire(&mut self, i: usize, x: i32, y: i32, now: u64) {
+    pub(super) fn quick_fire(&mut self, i: usize, x: i32, y: i32, now: u64) {
         let held = now.saturating_sub(self.t_down) >= 460;
         match i {
             5 => self.jump(Route::Settings, if held { 20 } else { 0 }, now),
@@ -213,7 +215,7 @@ impl Shell {
             }
         }
     }
-    fn draw_slider_value(&self, c: &mut Canvas, f: &mut Text, y: i32, n: i32) {
+    pub(super) fn draw_slider_value(&self, c: &mut Canvas, f: &mut Text, y: i32, n: i32) {
         f.draw_right(c, 447, y - 38, &n.to_string(), 23., self.th.text2, 255);
         let v = n.clamp(0, 100) * 420 / 100;
         c.rrect(30, y - 5, 420, 10, 5, self.th.surf3);
@@ -223,18 +225,18 @@ impl Shell {
         c.circle_aa(30 + v, y, 16, crate::canvas::WHITE)
     }
 
-    fn panel_color(&self) -> Pixel {
+    pub(super) fn panel_color(&self) -> Pixel {
         if self.th.dark { rgb(31,32,38) } else { rgb(233,234,241) }
     }
 
-    fn sheet_shade(&self) -> u32 {
+    pub(super) fn sheet_shade(&self) -> u32 {
         (self.sheet_p * 105 / 1024).clamp(0,135) as u32
     }
 
     // Full-screen framebuffer reads are slow on X1600. The dim and the
     // nearly opaque glass are channel-separable. Tabulate the *two* rounded
     // blends, preserving every RGB888 bit and the original rounded corners.
-    fn paint_sheet_base(&self, c: &mut Canvas, buf: &[Pixel], hide_chrome: bool) {
+    pub(super) fn paint_sheet_base(&self, c: &mut Canvas, buf: &[Pixel], hide_chrome: bool) {
         let panel = self.panel_color();
         let k = 255 - self.sheet_shade();
         let top = self.sheet_rect().y - 39;
@@ -283,7 +285,7 @@ impl Shell {
         c.clear_clip();
     }
 
-    fn draw_sheet_overlay(&mut self, c: &mut Canvas, f: &mut Text,
+    pub(super) fn draw_sheet_overlay(&mut self, c: &mut Canvas, f: &mut Text,
         mut strip: Option<(i32, &mut Vec<Pixel>)>, base_painted: bool) {
         use apps::{home::bold, icons::symbol};
         let t = self.th;

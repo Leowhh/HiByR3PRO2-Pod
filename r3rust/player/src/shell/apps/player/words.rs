@@ -1,11 +1,13 @@
+use super::*;
+
 const PLAIN: u32 = u32::MAX;
-const LINE_MS: u64 = 220;
-struct LyricLight {
-    from: u32,
-    fade: Tween,
-    amount: u32,
+pub(super) const LINE_MS: u64 = 220;
+pub(super) struct LyricLight {
+    pub(super) from: u32,
+    pub(super) fade: Tween,
+    pub(super) amount: u32,
 }
-fn words(text: &str) -> Lines {
+pub(super) fn words(text: &str) -> Lines {
     let mut lines = parse_lrc(text);
     if lines.is_empty() {
         return text
@@ -36,27 +38,27 @@ fn words(text: &str) -> Lines {
     lines
 }
 impl PlayerApp {
-    fn line_light(&self, ms: u32) -> u32 {
+    pub(super) fn line_light(&self, ms: u32) -> u32 {
         if self.lyr.get(self.lyr_cur as usize).is_some_and(|l| l.0 == ms) {
             self.lyr_light.as_ref().map_or(255, |l| l.amount)
         } else {
             self.lyr_light.as_ref().filter(|l| l.from == ms).map_or(0, |l| 255 - l.amount)
         }
     }
-    fn plain(&self) -> bool {
+    pub(super) fn plain(&self) -> bool {
         self.lyr.first().is_some_and(|line| line.0 == PLAIN)
     }
-    fn full(&self, h: &Shell) -> bool {
+    pub(super) fn full(&self, h: &Shell) -> bool {
         self.panel == Panel::Lyrics && !self.lyr.is_empty() && h.prefs.get("fullLyrics") == 1
     }
-    fn lyric_geometry(&self, h: &Shell) -> (i32, i32, i32) {
+    pub(super) fn lyric_geometry(&self, h: &Shell) -> (i32, i32, i32) {
         if self.full(h) {
             (94, 684, 99)
         } else {
             (121, FOOT, LYR_LINE)
         }
     }
-    fn offset_ms(&self, h: &Shell) -> i32 {
+    pub(super) fn offset_ms(&self, h: &Shell) -> i32 {
         self.lyric_key
             .as_ref()
             .and_then(|k| h.collection.lyric_steps.get(k))
@@ -64,7 +66,7 @@ impl PlayerApp {
             .unwrap_or(0) as i32
             * 500
     }
-    fn offset_change(&mut self, h: &mut Shell, step: i8, now: u64) {
+    pub(super) fn offset_change(&mut self, h: &mut Shell, step: i8, now: u64) {
         let Some(key) = self.lyric_key.clone() else {
             return;
         };
@@ -88,7 +90,7 @@ impl PlayerApp {
         self.lyr_manual = 0;
         self.sync_lyrics(h, now)
     }
-    fn full_lyrics(&mut self, h: &mut Shell, on: bool, now: u64) {
+    pub(super) fn full_lyrics(&mut self, h: &mut Shell, on: bool, now: u64) {
         let old = self.lyric_geometry(h).2;
         h.prefs.set("fullLyrics", i32::from(on));
         h.save_prefs();
@@ -96,7 +98,7 @@ impl PlayerApp {
         self.scroll = (self.scroll * line / old).clamp(0, self.max_scroll(h));
         self.resync(h, now)
     }
-    fn lyric_tap(&mut self, h: &mut Shell, x: i32, y: i32, now: u64) -> bool {
+    pub(super) fn lyric_tap(&mut self, h: &mut Shell, x: i32, y: i32, now: u64) -> bool {
         let (head, end, line) = self.lyric_geometry(h);
         let full = self.full(h);
         if full && y < head {
@@ -151,7 +153,7 @@ impl PlayerApp {
         }
         true
     }
-    fn draw_words(&self, h: &Shell, c: &mut Canvas, f: &mut Text, top: i32) {
+    pub(super) fn draw_words(&self, h: &Shell, c: &mut Canvas, f: &mut Text, top: i32) {
         let t = h.th;
         let (head, end, line) = self.lyric_geometry(h);
         let big = self.full(h);

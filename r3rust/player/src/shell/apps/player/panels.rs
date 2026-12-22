@@ -1,11 +1,13 @@
+use super::*;
+
 // In-player actions. Queue positions are only committed on release; moving
 // the lifted row must never restart the decoder or change the active track.
-const QUEUE_TOP: i32 = 180;
-const QROW: i32 = 90;
-const INFO_TOP: i32 = 118;
-const INFO_HEADER: i32 = 218;
+pub(super) const QUEUE_TOP: i32 = 180;
+pub(super) const QROW: i32 = 90;
+pub(super) const INFO_TOP: i32 = 118;
+pub(super) const INFO_HEADER: i32 = 218;
 #[derive(Clone, Copy, Default, PartialEq)]
-enum Options {
+pub(super) enum Options {
     #[default]
     None,
     Queue,
@@ -15,7 +17,7 @@ enum Options {
     NoLines,
 }
 impl Options {
-    fn items(self) -> &'static [(&'static str, &'static str)] {
+    pub(super) fn items(self) -> &'static [(&'static str, &'static str)] {
         match self {
             Self::Queue => &[
                 ("调整队列顺序", "drag"),
@@ -40,33 +42,33 @@ impl Options {
             Self::None => &[],
         }
     }
-    fn top(self) -> i32 {
+    pub(super) fn top(self) -> i32 {
         H - 28 - 82 * self.items().len() as i32 - 92
     }
 }
 #[derive(Clone, Copy)]
-struct Lift {
-    from: usize,
-    to: usize,
-    grab: i32,
-    y: i32,
-    id: usize,
-    count: usize,
-    revision: u64,
-    at: u64,
+pub(super) struct Lift {
+    pub(super) from: usize,
+    pub(super) to: usize,
+    pub(super) grab: i32,
+    pub(super) y: i32,
+    pub(super) id: usize,
+    pub(super) count: usize,
+    pub(super) revision: u64,
+    pub(super) at: u64,
 }
 #[derive(Default)]
-struct PanelTools {
-    options: Options,
-    down: Option<(i32, i32)>,
-    edit: bool,
-    lift: Option<Lift>,
+pub(super) struct PanelTools {
+    pub(super) options: Options,
+    pub(super) down: Option<(i32, i32)>,
+    pub(super) edit: bool,
+    pub(super) lift: Option<Lift>,
     // Cache the cursor; finding a song in a large queue on every frame is costly.
-    position: Option<(usize, usize)>,
-    slide: Option<Tween>,
+    pub(super) position: Option<(usize, usize)>,
+    pub(super) slide: Option<Tween>,
 }
 impl PlayerApp {
-    fn show_options(&mut self, options: Options, now: u64) {
+    pub(super) fn show_options(&mut self, options: Options, now: u64) {
         self.panel_tools.options = options;
         self.panel_tools.down = None;
         self.panel_tools.slide = Some(Tween {
@@ -78,7 +80,7 @@ impl PlayerApp {
         });
         self.gesture.cancel();
     }
-    fn draw_options(&self, h: &Shell, c: &mut Canvas, f: &mut Text, dy: i32, now: u64) {
+    pub(super) fn draw_options(&self, h: &Shell, c: &mut Canvas, f: &mut Text, dy: i32, now: u64) {
         let opt = self.panel_tools.options;
         if opt == Options::None {
             return;
@@ -131,7 +133,7 @@ impl PlayerApp {
             f.draw(c, 104, y + 47, label, 27., col, 255)
         }
     }
-    fn options_up(&mut self, h: &mut Shell, x: i32, y: i32, now: u64) {
+    pub(super) fn options_up(&mut self, h: &mut Shell, x: i32, y: i32, now: u64) {
         let Some((sx, sy)) = self.panel_tools.down.take() else {
             return;
         };
@@ -195,7 +197,7 @@ impl PlayerApp {
             _ => (),
         }
     }
-    fn queue_pos(&mut self, h: &Shell) -> Option<usize> {
+    pub(super) fn queue_pos(&mut self, h: &Shell) -> Option<usize> {
         let id = h.playback.track_index().unwrap_or(h.sel);
         if let Some((song, index)) = self.panel_tools.position {
             if id == song && h.queue.get(index) == Some(&id) {
@@ -206,11 +208,11 @@ impl PlayerApp {
         self.panel_tools.position = Some((id, index));
         Some(index)
     }
-    fn locate_queue(&mut self, h: &Shell) {
+    pub(super) fn locate_queue(&mut self, h: &Shell) {
         let pos = self.queue_pos(h).unwrap_or(0) as i32;
         self.scroll = (pos * QROW + QROW / 2 - (FOOT - QUEUE_TOP) / 2).clamp(0, self.max_scroll(h));
     }
-    fn lift_down(&mut self, h: &Shell, x: i32, y: i32, now: u64) -> bool {
+    pub(super) fn lift_down(&mut self, h: &Shell, x: i32, y: i32, now: u64) -> bool {
         if !self.panel_tools.edit || x < 386 || !(QUEUE_TOP..FOOT).contains(&y) {
             return false;
         }
@@ -235,7 +237,7 @@ impl PlayerApp {
         });
         true
     }
-    fn lift_update(&mut self, h: &Shell, y: i32, now: u64) {
+    pub(super) fn lift_update(&mut self, h: &Shell, y: i32, now: u64) {
         let max = self.max_scroll(h);
         let Some(l) = &mut self.panel_tools.lift else {
             return;
@@ -255,7 +257,7 @@ impl PlayerApp {
         l.to = ((self.scroll + y - l.grab - QUEUE_TOP + QROW / 2) / QROW)
             .clamp(0, l.count as i32 - 1) as usize;
     }
-    fn drop_queue(&mut self, h: &mut Shell, y: i32, now: u64) {
+    pub(super) fn drop_queue(&mut self, h: &mut Shell, y: i32, now: u64) {
         self.lift_update(h, y, now);
         if let Some(l) = self.panel_tools.lift.take() {
             if l.from != l.to {
@@ -268,7 +270,7 @@ impl PlayerApp {
             }
         }
     }
-    fn tap_queue(&mut self, h: &mut Shell, x: i32, y: i32, now: u64) {
+    pub(super) fn tap_queue(&mut self, h: &mut Shell, x: i32, y: i32, now: u64) {
         if y < 115 {
             if x < 88 && !self.panel_tools.edit {
                 self.close_panel(now)
@@ -321,7 +323,7 @@ impl PlayerApp {
             }
         }
     }
-    fn draw_queue(&mut self, h: &mut Shell, c: &mut Canvas, f: &mut Text, top: i32) {
+    pub(super) fn draw_queue(&mut self, h: &mut Shell, c: &mut Canvas, f: &mut Text, top: i32) {
         let t = h.th;
         let hot = accent(t.dark);
         let edit = self.panel_tools.edit;

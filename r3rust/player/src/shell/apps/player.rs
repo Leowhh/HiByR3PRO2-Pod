@@ -11,10 +11,14 @@ use crate::shell::{
 };
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 
-include!("player_cover.rs");
-include!("player_sheet.rs");
-include!("player_panels.rs");
-include!("player_words.rs");
+mod cover;
+use cover::*;
+mod sheet;
+use sheet::*;
+mod panels;
+use panels::*;
+mod words;
+use words::*;
 const ART_X: i32 = 74;
 const ART_Y: i32 = 100;
 const ART_S: i32 = 332;

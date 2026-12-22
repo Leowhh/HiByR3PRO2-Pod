@@ -1,5 +1,7 @@
+use super::*;
+
 #[derive(Default, PartialEq, Clone, Copy)]
-enum SongPage {
+pub(super) enum SongPage {
     #[default]
     Closed,
     Main,
@@ -9,37 +11,37 @@ enum SongPage {
     Sleep,
 }
 #[derive(Default)]
-struct SongSheet {
-    page: SongPage,
-    offset: i32,
-    anim: Option<Release>,
-    down: Option<(i32, i32, i32)>,
-    dragged: bool,
+pub(super) struct SongSheet {
+    pub(super) page: SongPage,
+    pub(super) offset: i32,
+    pub(super) anim: Option<Release>,
+    pub(super) down: Option<(i32, i32, i32)>,
+    pub(super) dragged: bool,
 }
 const SONG_TRAVEL: i32 = 468;
-const SPEEDS: [&str; 8] = ["0.5×", "0.75×", "0.9×", "1×", "1.1×", "1.25×", "1.5×", "2×"];
+pub(super) const SPEEDS: [&str; 8] = ["0.5×", "0.75×", "0.9×", "1×", "1.1×", "1.25×", "1.5×", "2×"];
 const TIMER: [u64; 8] = [0, 5, 10, 15, 30, 45, 60, 90];
 impl SongSheet {
-    fn active(&self) -> bool {
+    pub(super) fn active(&self) -> bool {
         self.page != SongPage::Closed
     }
-    fn show(&mut self, now: u64) {
+    pub(super) fn show(&mut self, now: u64) {
         self.page = SongPage::Main;
         self.offset = SONG_TRAVEL;
         self.slide(0, now)
     }
-    fn slide(&mut self, to: i32, now: u64) {
+    pub(super) fn slide(&mut self, to: i32, now: u64) {
         self.settle(to, 0, now)
     }
-    fn settle(&mut self, to: i32, speed: i32, now: u64) {
+    pub(super) fn settle(&mut self, to: i32, speed: i32, now: u64) {
         self.anim = Some(Release::panel(self.offset, to, speed, now));
     }
-    fn grab(&mut self, x: i32, y: i32) {
+    pub(super) fn grab(&mut self, x: i32, y: i32) {
         self.down = Some((x, y, self.offset));
         self.dragged = false;
         self.anim = None;
     }
-    fn tick(&mut self, now: u64) {
+    pub(super) fn tick(&mut self, now: u64) {
         if let Some(t) = self.anim {
             self.offset = t.value(now);
             if t.done(now) {
@@ -51,7 +53,7 @@ impl SongSheet {
             }
         }
     }
-    fn move_to(&mut self, x: i32, y: i32) {
+    pub(super) fn move_to(&mut self, x: i32, y: i32) {
         if let Some((sx, sy, v)) = self.down {
             self.dragged |= (x - sx).abs() > 16 || (y - sy).abs() > 16;
             self.offset = (v + y - sy).clamp(0, SONG_TRAVEL)
@@ -60,7 +62,7 @@ impl SongSheet {
     // Actions trail the header slightly as the sheet rises. Keep one
     // continuous function for drawing, reverse drags and tap hit-testing.
     fn action_shift(offset: i32) -> i32 { offset * 24 / SONG_TRAVEL }
-    fn options(&self, h: &Shell) -> (&'static str, &'static [&'static str], i32) {
+    pub(super) fn options(&self, h: &Shell) -> (&'static str, &'static [&'static str], i32) {
         match self.page {
             SongPage::Order => (
                 "播放顺序",
@@ -89,7 +91,7 @@ impl SongSheet {
             _ => ("", &[], -1),
         }
     }
-    fn draw(&self, h: &Shell, c: &mut Canvas, f: &mut Text, dy: i32) {
+    pub(super) fn draw(&self, h: &Shell, c: &mut Canvas, f: &mut Text, dy: i32) {
         if !self.active() {
             return;
         }
@@ -232,7 +234,7 @@ impl SongSheet {
     }
 }
 impl PlayerApp {
-    fn sheet_up(&mut self, h: &mut Shell, x: i32, y: i32, now: u64) {
+    pub(super) fn sheet_up(&mut self, h: &mut Shell, x: i32, y: i32, now: u64) {
         use SongPage::*;
         self.sheet.move_to(x, y);
         let Some((_, sy, start)) = self.sheet.down.take() else {

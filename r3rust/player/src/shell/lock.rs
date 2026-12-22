@@ -1,3 +1,5 @@
+use super::*;
+
 // Draw the same local media as the launcher. Transport taps do not unlock.
 impl Shell {
     pub fn start_saver(&mut self,now:u64){
@@ -5,7 +7,7 @@ impl Shell {
             self.saver_since=Some(now);
         }
     }
-    fn draw_saver(&mut self,c:&mut Canvas,f:&mut Text,elapsed:u64){
+    pub(super) fn draw_saver(&mut self,c:&mut Canvas,f:&mut Text,elapsed:u64){
         c.fill(0);
         let style=self.prefs.get("saver");
         if style==3 && !self.prefs.photos.is_empty() && self.device.card_ok {
