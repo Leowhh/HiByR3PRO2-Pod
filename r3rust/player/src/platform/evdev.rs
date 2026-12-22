@@ -1,7 +1,5 @@
 //! Linux input ABI and event timestamps in the presentation clock domain.
 
-
-
 pub(crate) const EV_SYN: u16 = 0;
 pub(crate) const EV_KEY: u16 = 1;
 pub(crate) const EV_ABS: u16 = 3;
@@ -42,19 +40,31 @@ fn event_time_to_mono_us(event_us: u64, mono_now: u64) -> Option<u64> {
     map_event_time(event_us, mono_now, realtime_us)
 }
 
-pub(crate) fn map_event_time(event_us: u64, mono_now: u64, real: impl FnOnce() -> u64) -> Option<u64> {
-    if event_us == 0 { return None; }
+pub(crate) fn map_event_time(
+    event_us: u64,
+    mono_now: u64,
+    real: impl FnOnce() -> u64,
+) -> Option<u64> {
+    if event_us == 0 {
+        return None;
+    }
     if let Some(age) = mono_now.checked_sub(event_us) {
-        if age <= 60_000_000 { return Some(event_us); }
+        if age <= 60_000_000 {
+            return Some(event_us);
+        }
     }
     let age = real().checked_sub(event_us)?;
-    if age > 60_000_000 { return None; }
+    if age > 60_000_000 {
+        return None;
+    }
     mono_now.checked_sub(age)
 }
 
 impl InputEvent {
     pub(crate) fn mono_time(&self, now: u64) -> Option<u64> {
-        if self.tv_sec < 0 || !(0..1_000_000).contains(&self.tv_usec) { return None; }
+        if self.tv_sec < 0 || !(0..1_000_000).contains(&self.tv_usec) {
+            return None;
+        }
         event_time_to_mono_us(self.tv_sec as u64 * 1_000_000 + self.tv_usec as u64, now)
     }
 }

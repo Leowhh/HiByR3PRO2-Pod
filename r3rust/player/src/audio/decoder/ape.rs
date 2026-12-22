@@ -1,11 +1,11 @@
 // Local Monkey's Audio. Keep at most one compressed frame. Decode small
 // blocks so pause, seek and source changes do not wait for a whole frame.
-use super::*;
+use super::super::*;
 use ape_decoder::{decoder::Blocks, ApeDecoder};
 use std::io::BufReader;
 type Decoder = ApeDecoder<BufReader<File>>;
 
-pub(super) fn open(path: &str) -> Option<Decoder> {
+pub(in crate::audio) fn open(path: &str) -> Option<Decoder> {
     let mut reader = BufReader::new(File::open(path).ok()?);
     let mut sig = [0; 4];
     reader.read_exact(&mut sig).ok()?;
@@ -28,7 +28,7 @@ pub(super) fn open(path: &str) -> Option<Decoder> {
     }
     Some(d)
 }
-pub(super) fn start(path: &str) -> Option<Arc<Shared>> {
+pub(in crate::audio) fn start(path: &str) -> Option<Arc<Shared>> {
     let decoder = open(path)?;
     let i = decoder.info();
     eprintln!(
@@ -111,7 +111,7 @@ enum Step {
     Write,
     End,
 }
-pub(super) fn sample24(b: &[u8]) -> i32 {
+pub(in crate::audio) fn sample24(b: &[u8]) -> i32 {
     i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8
 }
 fn run(mut d: Decoder, st: &Shared) -> Result<(), String> {
@@ -135,11 +135,10 @@ fn run(mut d: Decoder, st: &Shared) -> Result<(), String> {
         st.output_error("PCM open failed".into());
         return Ok(());
     };
-    let mut output=pcm;let pcm=&mut output;
+    let mut output = pcm;
+    let pcm = &mut output;
     let mut eqc = EqChain::new(out_rate, ch as usize);
-    eqc.rg = rg;
-    eqc.caps = caps;
-    eqc.stale = true;
+    eqc.set_replay_gain(rg, caps);
     let mut cursor = Cursor::default();
     let mut out = Vec::with_capacity(6144);
     let mut wide = Vec::with_capacity(2048);
@@ -181,7 +180,11 @@ fn run(mut d: Decoder, st: &Shared) -> Result<(), String> {
     };
     unsafe {
         if result.is_ok() && st.finished.load(Ordering::Acquire) == 0 {
-            if eqc.flush_rate(pcm,st){pcm.finish(true);}else{pcm.finish(false);}
+            if eqc.flush_rate(pcm, st) {
+                pcm.finish(true);
+            } else {
+                pcm.finish(false);
+            }
         } else {
             pcm.finish(false);
         }

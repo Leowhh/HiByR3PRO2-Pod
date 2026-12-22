@@ -1,7 +1,5 @@
 //! Read-only board attributes and command output.
 
-
-
 pub(crate) fn read_trim(p: &str) -> Option<String> {
     std::fs::read_to_string(p)
         .ok()
@@ -23,4 +21,3 @@ pub(crate) fn background_priority() {
         libc::setpriority(libc::PRIO_PROCESS, 0, 15);
     }
 }
-

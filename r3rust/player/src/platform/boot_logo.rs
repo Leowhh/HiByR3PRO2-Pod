@@ -1,7 +1,7 @@
 //! The R3 Pro II S11jpeg_display_shell runs before userdata mounts.
 //! Only the *second* eraseblock of "ota" is the OEM theme slot.
 //! Never use a NAND writer that can skip a bad block into a different slot.
-use crate::shell::writer::LatestWriter;
+use crate::services::writer::LatestWriter;
 use std::io;
 
 const BLOCK: usize = 0x20000;

@@ -3,7 +3,7 @@
 mod audio;
 mod cover;
 mod cue;
-pub(crate) mod eq;
+pub(crate) use audio::dsp::eq;
 mod gbk;
 mod media;
 pub mod metadata;
@@ -19,13 +19,13 @@ mod graphics;
 pub(crate) use graphics::{canvas, font, motion, theme};
 
 mod services;
-pub(crate) 
+
 mod runtime;
-pub use runtime::run;
 pub(crate) use platform::io::{read_i64, read_trim};
-pub(crate) use runtime::diagnostics::{monotonic_us, ui_diag};
 #[cfg(target_arch = "mips")]
 pub(crate) use runtime::diagnostics::thread_cpu_us;
+pub(crate) use runtime::diagnostics::{monotonic_us, ui_diag};
+pub use runtime::run;
 
 // The scene driver uses the same private UI contracts as the device, without
 // exporting Shell internals or compiling the renderer into the MIPS player.

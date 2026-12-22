@@ -76,11 +76,11 @@ pub fn start_memory_watch() {
 pub(crate) mod card_guard;
 pub(crate) mod board;
 pub(crate) mod selection;
-pub(crate) mod energy;
+pub(crate) use crate::services::energy;
 pub(crate) mod zones;
 pub(crate) mod timepiece;
-pub(crate) mod writer;
-pub(crate) mod telemetry;
+pub(crate) use crate::services::writer;
+pub(crate) use crate::services::telemetry;
 pub(crate) mod seek_pages;
 #[cfg(test)]
 mod resume_tests;
@@ -120,8 +120,7 @@ use apps::settings::SettingsApp;
 use apps::clock::ClockApp;
 use apps::tools::{AboutApp, BatteryApp, ConnectApp, StorageApp};
 
-pub const W: i32 = 480;
-pub const H: i32 = 720;
+pub use crate::graphics::{H, W};
 pub(crate) const ROOT_TITLE_SIZE: u8 = 44;
 
 /// 主页指示条（home indicator）的 y。
@@ -268,46 +267,7 @@ fn split_name(stem: &str) -> (String, String) {
     (String::new(), s.trim().to_string())
 }
 
-/// 扫描到的一个 Wi-Fi 热点。`saved_id` 是 wpa_supplicant 里的网络编号。
-#[derive(Clone, PartialEq)]
-pub struct WifiAp {
-    pub ssid: String,
-    pub signal: i32,
-    pub secure: bool,
-    pub saved: bool,
-    pub saved_id: String,
-}
-
-/// 蓝牙设备（已配对或扫描发现）。
-#[derive(Clone, PartialEq)]
-pub struct BtDevice {
-    pub mac: String,
-    pub name: String,
-    pub paired: bool,
-    pub connected: bool,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum DacState { Idle, Waiting, Matched, Sent, Failed, Unreadable, External }
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum Jacks { #[default] Unknown, Empty, Phones, Balanced, Both }
-impl Jacks {
-    pub fn detect(phones:Option<i64>, bal:Option<i64>)->Self{
-        match (phones,bal) {
-            (Some(0),Some(0))=>Self::Empty,
-            (Some(1|2),Some(0))=>Self::Phones,
-            (Some(0),Some(1))=>Self::Balanced,
-            (Some(1|2),Some(1))=>Self::Both,
-            _=>Self::Unknown
-        }
-    }
-    pub fn label(self)->&'static str {
-        match self {
-            Self::Unknown=>"检测中", Self::Empty=>"未插入耳机",
-            Self::Phones=>"3.5 mm · PO", Self::Balanced=>"4.4 mm · BAL", Self::Both=>"4.4 mm · BAL"
-        }
-    }
-}
+pub use crate::platform::board::{BtDevice, DacState, Jacks, WifiAp};
 
 #[derive(Clone, PartialEq)]
 pub struct Device {

@@ -13,8 +13,12 @@ impl Shell {
                 queue
             };
             self.play_track(i);
-            if self.prefs.get("after")==1{return}
-            if self.prefs.get("after")==2{self.with_app(Route::NowPlaying,|a,h|a.shortcut(h,13,now));}
+            if self.prefs.get("after") == 1 {
+                return;
+            }
+            if self.prefs.get("after") == 2 {
+                self.with_app(Route::NowPlaying, |a, h| a.shortcut(h, 13, now));
+            }
             self.modal_p = 0;
             self.open_modal(now);
         }
@@ -29,12 +33,10 @@ impl Shell {
 
     /// 当前曲目在队列中的位置；找不到时退化为 `sel`。
     pub(super) fn queue_pos(&self, cur: usize) -> usize {
-        self.queue.iter().position(|&g| g == cur).unwrap_or_else(|| {
-            self.queue
-                .iter()
-                .position(|&g| g == self.sel)
-                .unwrap_or(0)
-        })
+        self.queue
+            .iter()
+            .position(|&g| g == cur)
+            .unwrap_or_else(|| self.queue.iter().position(|&g| g == self.sel).unwrap_or(0))
     }
 
     /// 按队列位置取全局曲目下标。
@@ -48,7 +50,9 @@ impl Shell {
 
     /// APP 里的按压变成了下拉：交给宿主按抽屉手势处理。
     pub(crate) fn begin_player_drag(&mut self, y0: i32, _now: u64) {
-        if !self.player_can_collapse() { return; }
+        if !self.player_can_collapse() {
+            return;
+        }
         self.drag = Drag::Modal {
             y0,
             p0: self.modal_p,
@@ -75,7 +79,7 @@ impl Shell {
             return false;
         };
         let was_pending = self.seek_hold.is_some();
-        let old_flags=self.playback.path_flags;
+        let old_flags = self.playback.path_flags;
         let old_playing = self.playback.playing;
         let old_error = self.err_seq_seen;
         let gen = state.generation();
@@ -87,14 +91,17 @@ impl Shell {
         // 在用户按播放前保留 apply_saved 写入的断点，否则 poll_playback 会
         // 在扫描完成后的第一帧把 pos 覆盖成 0，并由 persist_tick 写回磁盘。
         let keep_resume = self.restored;
-        self.playback.path_flags=if stale || keep_resume || !state.is_playing() {0}
-            else {state.path_flags.load(Ordering::Acquire)};
+        self.playback.path_flags = if stale || keep_resume || !state.is_playing() {
+            0
+        } else {
+            state.path_flags.load(Ordering::Acquire)
+        };
         if !stale {
             // 在读取 state.pos 之前取得回执。对应的 Release 在播放服务提交
             // 新进度之后，因而不会有一帧先读到旧位置、再读到新回执而回跳。
-            if self.seek_hold.as_ref().is_some_and(|(_, t0, request)|
-                (self.sync_seek && request.published()) || t0.elapsed().as_millis() >= 2_000)
-            {
+            if self.seek_hold.as_ref().is_some_and(|(_, t0, request)| {
+                (self.sync_seek && request.published()) || t0.elapsed().as_millis() >= 2_000
+            }) {
                 self.seek_hold = None;
             }
             self.await_gen = None;
@@ -122,9 +129,9 @@ impl Shell {
                         };
                         self.playback.pos = (self.playback.pos as u64)
                             .saturating_sub(start)
-                            .min(u32::MAX as u64) as u32;
-                        self.playback.total =
-                            end.saturating_sub(start).min(u32::MAX as u64) as u32;
+                            .min(u32::MAX as u64)
+                            as u32;
+                        self.playback.total = end.saturating_sub(start).min(u32::MAX as u64) as u32;
                     }
                 }
             }
@@ -151,13 +158,16 @@ impl Shell {
         }
         let changed = if !stale && gen != self.pb_gen {
             self.pb_gen = gen;
-            let mut media=state.media();
+            let mut media = state.media();
             // An in-flight decoder can report the pre-scan index. The optimistic
             // selection already contains the correct CUE identity after remapping.
-            if let (Some(old),Some(new))=(self.playback.media.as_ref(),media.as_mut()){
-                if let (Some(i),Some(j))=(old.track_index(),new.track_index()){
-                    if i!=j && old.art_key==new.art_key && self.tracks.get(i).is_some_and(|t|t.path==old.art_key){
-                        Arc::make_mut(new).id=MediaId::Track(i);
+            if let (Some(old), Some(new)) = (self.playback.media.as_ref(), media.as_mut()) {
+                if let (Some(i), Some(j)) = (old.track_index(), new.track_index()) {
+                    if i != j
+                        && old.art_key == new.art_key
+                        && self.tracks.get(i).is_some_and(|t| t.path == old.art_key)
+                    {
+                        Arc::make_mut(new).id = MediaId::Track(i);
                     }
                 }
             }
@@ -176,7 +186,8 @@ impl Shell {
             if state.total.load(Ordering::Relaxed) > 0 {
                 self.pending_seek = None;
                 self.seek_sec(sec);
-            } else if state.is_ended() || !state.error().is_empty()
+            } else if state.is_ended()
+                || !state.error().is_empty()
                 || t0.elapsed().as_millis() > 30_000
             {
                 self.pending_seek = None;
@@ -185,11 +196,7 @@ impl Shell {
         // CUE 分轨：播到本轨终点就按"播完"处理，交给自动续播切下一首。
         // 提前 200ms 判定，避免把下一轨的开头也放出来。
         if self.playback.playing && !stale {
-            if let Some(tr) = self
-                .playback
-                .track_index()
-                .and_then(|i| self.tracks.get(i))
-            {
+            if let Some(tr) = self.playback.track_index().and_then(|i| self.tracks.get(i)) {
                 if tr.end_ms > 0 {
                     let rate = self.playback.rate.max(1) as u64;
                     // playback.pos 已相对本轨，加上起点还原成文件内的绝对毫秒。
@@ -200,14 +207,20 @@ impl Shell {
                 }
             }
         }
-        changed || (was_pending && self.seek_hold.is_none())
-            || old_flags!=self.playback.path_flags || old_playing != self.playback.playing || old_error != self.err_seq_seen
+        changed
+            || (was_pending && self.seek_hold.is_none())
+            || old_flags != self.playback.path_flags
+            || old_playing != self.playback.playing
+            || old_error != self.err_seq_seen
     }
     pub(super) fn submit(&mut self, cmd: Command) {
         if let Some(api) = &self.pb_api {
             // The playback worker publishes set_media exactly once for each
             // of these commands. Ignore intermediate EOF and seek state.
-            if matches!(cmd, Command::Play { .. } | Command::Select(_) | Command::Stop) {
+            if matches!(
+                cmd,
+                Command::Play { .. } | Command::Select(_) | Command::Stop
+            ) {
                 self.await_gen = Some(self.await_gen.unwrap_or(self.pb_gen).wrapping_add(1));
             }
             api.submit(cmd);
@@ -215,7 +228,8 @@ impl Shell {
     }
 
     pub(super) fn output_blocked(&self) -> bool {
-        self.device.wireless.is_none() && (self.device.jacks == Jacks::Empty || self.device.route_failed)
+        self.device.wireless.is_none()
+            && (self.device.jacks == Jacks::Empty || self.device.route_failed)
     }
 
     fn output_hint(&mut self) {
@@ -236,7 +250,7 @@ impl Shell {
         self.playback.pos = 0;
         self.playback.total = 0;
         self.playback.rate = 0;
-        self.playback.path_flags=0;
+        self.playback.path_flags = 0;
         self.playback.bits = 0;
         self.playback.channels = 0;
         self.pending_seek = None;
@@ -257,7 +271,9 @@ impl Shell {
             self.output_hint();
             return;
         }
-        if !resuming { self.reset_track_options(); }
+        if !resuming {
+            self.reset_track_options();
+        }
         self.session_started = true;
         // 换曲后旧的 seek 目标失效，别让进度条钉在上一首的位置。
         self.seek_hold = None;
@@ -328,16 +344,20 @@ impl Shell {
     fn reset_track_options(&mut self) {
         self.prefs.sleep_end = false;
         self.play_next = None;
-        self.prefs.ab=None;self.prefs.audition=None;
+        self.prefs.ab = None;
+        self.prefs.audition = None;
     }
 
     fn start_source(&mut self, source: Box<dyn MediaSource>, meta: MediaMeta) {
-        self.session_started=true;
-        self.restored=false;
-        self.resume_sec=0;
-        self.pending_seek=None;
-        self.seek_hold=None;
-        if self.output_blocked() && matches!(meta.id,MediaId::Uri(_)) && matches!(meta.kind,MediaKind::Local) {
+        self.session_started = true;
+        self.restored = false;
+        self.resume_sec = 0;
+        self.pending_seek = None;
+        self.seek_hold = None;
+        if self.output_blocked()
+            && matches!(meta.id, MediaId::Uri(_))
+            && matches!(meta.kind, MediaKind::Local)
+        {
             self.select_paused(meta);
             return;
         }
@@ -349,11 +369,11 @@ impl Shell {
         self.submit(Command::Play { source, meta });
     }
 
-    pub(super) fn direct_file(&self)->Option<&str> {
-        let m=self.playback.media.as_ref()?;
-        match (&m.id,&m.kind) {
-            (MediaId::Uri(path),MediaKind::Local)=>Some(path.as_str()),
-            _=>None,
+    pub(super) fn direct_file(&self) -> Option<&str> {
+        let m = self.playback.media.as_ref()?;
+        match (&m.id, &m.kind) {
+            (MediaId::Uri(path), MediaKind::Local) => Some(path.as_str()),
+            _ => None,
         }
     }
 
@@ -363,13 +383,17 @@ impl Shell {
             return;
         }
         if self.playback.ended || self.restored {
-            if let Some(path)=self.direct_file() {
-                let source=Box::new(FileSource::new(path));
-                if let Some(meta)=self.playback.media.as_deref().cloned(){
+            if let Some(path) = self.direct_file() {
+                let source = Box::new(FileSource::new(path));
+                if let Some(meta) = self.playback.media.as_deref().cloned() {
                     let sec = self.resume_sec;
-                    if !self.restored { self.reset_track_options(); }
-                    self.start_source(source,meta);
-                    if sec > 0 { self.pending_seek=Some((sec, std::time::Instant::now())); }
+                    if !self.restored {
+                        self.reset_track_options();
+                    }
+                    self.start_source(source, meta);
+                    if sec > 0 {
+                        self.pending_seek = Some((sec, std::time::Instant::now()));
+                    }
                 }
                 return;
             }
@@ -388,8 +412,7 @@ impl Shell {
                 if sec > 0 {
                     // 持久化的是文件绝对秒数；分轨要换算回本轨内秒数。
                     let off = self.cue_offset_sec();
-                    self.pending_seek =
-                        Some((sec.saturating_sub(off), std::time::Instant::now()));
+                    self.pending_seek = Some((sec.saturating_sub(off), std::time::Instant::now()));
                 }
             }
             return;
@@ -418,8 +441,10 @@ impl Shell {
 
     // Restore the timeline without opening PCM. Once playback starts only
     // the actual decoder may update these values.
-    pub(crate) fn restore_wave_timing(&mut self, rate:u32, bits:u32, channels:u32, frames:u64) {
-        if !self.restored || rate == 0 || frames == 0 {return}
+    pub(crate) fn restore_wave_timing(&mut self, rate: u32, bits: u32, channels: u32, frames: u64) {
+        if !self.restored || rate == 0 || frames == 0 {
+            return;
+        }
         let sec = self.resume_sec.saturating_sub(self.cue_offset_sec());
         let pb = &mut self.playback;
         pb.total = frames.min(u32::MAX as u64) as u32;
@@ -443,9 +468,14 @@ impl Shell {
                 return;
             }
             let request = SeekRequest::new_ms(
-                sec.saturating_mul(1000).saturating_add(self.cue_offset_ms())
+                sec.saturating_mul(1000)
+                    .saturating_add(self.cue_offset_ms()),
             );
-            self.seek_hold = Some((self.playback.pos, std::time::Instant::now(), request.clone()));
+            self.seek_hold = Some((
+                self.playback.pos,
+                std::time::Instant::now(),
+                request.clone(),
+            ));
             self.submit(Command::Seek(request));
         }
     }
@@ -465,33 +495,55 @@ impl Shell {
 
     /// 本地曲库的上一首/下一首（流媒体 APP 自己管理播放列表）。
     /// 随机播放时跳到队列里另一首随机曲目。
-    pub(super) fn enqueue(&mut self, i:usize, next:bool) {
-        let Some(cur)=self.playback.track_index().filter(|n|*n<self.tracks.len()) else {
-            self.show_toast("请先播放曲库中的歌曲".into());return;
+    pub(super) fn enqueue(&mut self, i: usize, next: bool) {
+        let Some(cur) = self
+            .playback
+            .track_index()
+            .filter(|n| *n < self.tracks.len())
+        else {
+            self.show_toast("请先播放曲库中的歌曲".into());
+            return;
         };
-        if i>=self.tracks.len() || i==cur {self.show_toast("已是当前歌曲".into());return}
+        if i >= self.tracks.len() || i == cur {
+            self.show_toast("已是当前歌曲".into());
+            return;
+        }
         self.ensure_queue();
-        self.queue.retain(|&id|id!=i);
-        if !self.queue.contains(&cur){self.queue.insert(0,cur);}
+        self.queue.retain(|&id| id != i);
+        if !self.queue.contains(&cur) {
+            self.queue.insert(0, cur);
+        }
         if next {
-            let at=self.queue_pos(cur)+1;
-            self.queue.insert(at,i);
-            self.play_next=Some(i);
+            let at = self.queue_pos(cur) + 1;
+            self.queue.insert(at, i);
+            self.play_next = Some(i);
         } else {
-            if self.play_next==Some(i){self.play_next=None;}
+            if self.play_next == Some(i) {
+                self.play_next = None;
+            }
             self.queue.push(i);
         }
         self.persist_now();
-        self.show_toast(if next{"已设为下一首"}else{"已移至队尾"}.into());
+        self.show_toast(
+            if next {
+                "已设为下一首"
+            } else {
+                "已移至队尾"
+            }
+            .into(),
+        );
     }
 
     pub(crate) fn next_track(&mut self) {
-        if self.direct_file().is_some() {self.show_toast("当前为单文件播放".into());return;}
+        if self.direct_file().is_some() {
+            self.show_toast("当前为单文件播放".into());
+            return;
+        }
         self.ensure_queue();
         if self.queue.is_empty() {
             return;
         }
-        if let Some(i)=self.play_next.take().filter(|i|self.queue.contains(i)){
+        if let Some(i) = self.play_next.take().filter(|i| self.queue.contains(i)) {
             self.play_track(i);
             return;
         }
@@ -514,7 +566,10 @@ impl Shell {
     }
 
     pub(crate) fn prev_track(&mut self) {
-        if self.direct_file().is_some() {self.show_toast("当前为单文件播放".into());return;}
+        if self.direct_file().is_some() {
+            self.show_toast("当前为单文件播放".into());
+            return;
+        }
         self.ensure_queue();
         if self.queue.is_empty() {
             return;
@@ -540,7 +595,7 @@ impl Shell {
     pub(crate) fn track_ended(&mut self) {
         if self.output_blocked() {
             // A disconnect racing the last buffer must not consume "play next".
-            self.playback.playing=false;
+            self.playback.playing = false;
             return;
         }
         if self.prefs.sleep_end {
@@ -548,7 +603,9 @@ impl Shell {
             return;
         }
         if self.direct_file().is_some() {
-            if self.repeat==Repeat::One && self.playback.total>0 {self.toggle_play();}
+            if self.repeat == Repeat::One && self.playback.total > 0 {
+                self.toggle_play();
+            }
             return;
         }
         eprintln!(
@@ -577,7 +634,7 @@ impl Shell {
         if self.queue.is_empty() {
             return;
         }
-        if let Some(i)=self.play_next.take().filter(|i|self.queue.contains(i)){
+        if let Some(i) = self.play_next.take().filter(|i| self.queue.contains(i)) {
             self.play_track(i);
             return;
         }
@@ -626,7 +683,11 @@ impl Shell {
 
     fn keep_playback_position(&mut self) {
         let rate = self.playback.rate.max(1);
-        let rel = self.pending_seek.take().map(|p| p.0).unwrap_or(self.playback.pos / rate);
+        let rel = self
+            .pending_seek
+            .take()
+            .map(|p| p.0)
+            .unwrap_or(self.playback.pos / rate);
         self.resume_sec = rel.saturating_add(self.cue_offset_sec());
         self.playback.pos = rel.saturating_mul(rate);
         self.seek_hold = None;
@@ -639,9 +700,13 @@ impl Shell {
     /// 仅在后台明确划掉「正在播放」时调用。Select 在播放线程关闭解码和
     /// 输出，保留曲目供桌面、锁屏和实体键手动续播，界面不等待音频收尾。
     pub(super) fn stop_from_player_card(&mut self) {
-        if self.restored { return; }
+        if self.restored {
+            return;
+        }
         let Some(meta) = self.playback.media.as_deref().cloned() else {
-            if self.playback.playing { self.stop_playback(); }
+            if self.playback.playing {
+                self.stop_playback();
+            }
             return;
         };
         self.prefs.sleep_end = false;
@@ -655,7 +720,8 @@ impl Shell {
     /// 停止播放并清空快照（拔卡时用）。
     pub(crate) fn stop_playback(&mut self) {
         self.prefs.sleep_end = false;
-        self.prefs.ab=None;self.prefs.audition=None;
+        self.prefs.ab = None;
+        self.prefs.audition = None;
         self.submit(Command::Stop);
         self.playback = Snapshot::default();
         // 曲目被删除/拔卡后，旧的恢复态与断点秒数已失效；否则下次点

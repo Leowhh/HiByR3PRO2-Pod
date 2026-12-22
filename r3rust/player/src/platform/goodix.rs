@@ -44,20 +44,37 @@ struct I2cRdwrIoctlData {
 /// 仅当亮屏空闲且无触摸中断一段时间后调用，不参与热路径。
 fn goodix_product_id() -> Option<[u8; 4]> {
     const I2C_RDWR: libc::c_ulong = 0x0707;
-    let fd = unsafe {
-        libc::open(b"/dev/i2c-1\0".as_ptr() as _, libc::O_RDWR)
-    };
-    if fd < 0 { return None; }
+    let fd = unsafe { libc::open(b"/dev/i2c-1\0".as_ptr() as _, libc::O_RDWR) };
+    if fd < 0 {
+        return None;
+    }
     let mut addr = [0x81u8, 0x40];
     let mut out = [0u8; 4];
     let mut msgs = [
-        I2cMsg { addr: 0x14, flags: 0, len: 2, buf: addr.as_mut_ptr() },
-        I2cMsg { addr: 0x14, flags: 1, len: 4, buf: out.as_mut_ptr() },
+        I2cMsg {
+            addr: 0x14,
+            flags: 0,
+            len: 2,
+            buf: addr.as_mut_ptr(),
+        },
+        I2cMsg {
+            addr: 0x14,
+            flags: 1,
+            len: 4,
+            buf: out.as_mut_ptr(),
+        },
     ];
-    let mut data = I2cRdwrIoctlData { msgs: msgs.as_mut_ptr(), nmsgs: 2 };
+    let mut data = I2cRdwrIoctlData {
+        msgs: msgs.as_mut_ptr(),
+        nmsgs: 2,
+    };
     let r = unsafe { libc::ioctl(fd, I2C_RDWR as _, &mut data) };
-    unsafe { libc::close(fd); }
-    if r < 0 { return None; }
+    unsafe {
+        libc::close(fd);
+    }
+    if r < 0 {
+        return None;
+    }
     Some(out)
 }
 
@@ -65,7 +82,9 @@ fn goodix_product_id() -> Option<[u8; 4]> {
 /// 屏蔽但保留 INT 低电平，仅靠 /proc/interrupts 只能看到“计数不动”。
 pub(crate) fn ensure_gpio_debugfs() -> bool {
     let gpio = "/sys/kernel/debug/gpio";
-    if Path::new(gpio).exists() { return true; }
+    if Path::new(gpio).exists() {
+        return true;
+    }
     let _ = std::fs::create_dir_all("/sys/kernel/debug");
     unsafe {
         libc::mount(
@@ -85,7 +104,9 @@ pub(crate) fn goodix_int_low() -> Option<bool> {
     let l = s.lines().find(|l| l.contains("GTP INT"))?;
     let mut it = l.split_whitespace();
     while let Some(w) = it.next() {
-        if w == "in" { return Some(it.next() == Some("lo")); }
+        if w == "in" {
+            return Some(it.next() == Some("lo"));
+        }
     }
     None
 }
@@ -113,51 +134,55 @@ pub(crate) static TOUCH_REQ: AtomicU8 = AtomicU8::new(TOUCH_REQ_NONE);
 /// 避免界面热路径反复分配和做系统调用。只在亮屏、面板运行且触摸节点有效时
 /// 工作；发现 INT 低电平卡住或控制器不应答就通知界面线程复位。
 pub(crate) fn spawn_touch_monitor(gpio_debug: bool) {
-    let _ = std::thread::Builder::new().name("touch-mon".into()).spawn(move || {
-        unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 15); }
-        let mut baseline = true;
-        let mut last_count = 0u32;
-        let mut last_irq = Instant::now();
-        let mut alive_next = Instant::now();
-        loop {
-            if !TOUCH_MON_ACTIVE.load(Ordering::Relaxed) {
-                baseline = true;
-                std::thread::sleep(Duration::from_millis(100));
-                continue;
+    let _ = std::thread::Builder::new()
+        .name("touch-mon".into())
+        .spawn(move || {
+            unsafe {
+                libc::setpriority(libc::PRIO_PROCESS, 0, 15);
             }
-            if baseline {
-                last_count = goodix_irqs();
-                last_irq = Instant::now();
-                alive_next = last_irq + TOUCH_PROBE_PERIOD;
-                baseline = false;
-            }
-            std::thread::sleep(Duration::from_millis(250));
-            if !TOUCH_MON_ACTIVE.load(Ordering::Relaxed) {
-                baseline = true;
-                continue;
-            }
-            let count = goodix_irqs();
-            if count != last_count {
-                last_count = count;
-                last_irq = Instant::now();
-                alive_next = last_irq + TOUCH_PROBE_PERIOD;
-                continue;
-            }
-            let idle = last_irq.elapsed();
-            if gpio_debug && idle >= TOUCH_LOW_CONFIRM && goodix_int_low() == Some(true) {
-                TOUCH_REQ.store(TOUCH_REQ_LOW, Ordering::Relaxed);
-                baseline = true;
-                continue;
-            }
-            if idle >= TOUCH_PROBE_PERIOD && Instant::now() >= alive_next {
-                alive_next = Instant::now() + TOUCH_PROBE_PERIOD;
-                let alive = goodix_product_id()
-                    .is_some_and(|id| id != [0; 4] && id != [0xff; 4]);
-                if !alive {
-                    TOUCH_REQ.store(TOUCH_REQ_DEAD, Ordering::Relaxed);
+            let mut baseline = true;
+            let mut last_count = 0u32;
+            let mut last_irq = Instant::now();
+            let mut alive_next = Instant::now();
+            loop {
+                if !TOUCH_MON_ACTIVE.load(Ordering::Relaxed) {
                     baseline = true;
+                    std::thread::sleep(Duration::from_millis(100));
+                    continue;
+                }
+                if baseline {
+                    last_count = goodix_irqs();
+                    last_irq = Instant::now();
+                    alive_next = last_irq + TOUCH_PROBE_PERIOD;
+                    baseline = false;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+                if !TOUCH_MON_ACTIVE.load(Ordering::Relaxed) {
+                    baseline = true;
+                    continue;
+                }
+                let count = goodix_irqs();
+                if count != last_count {
+                    last_count = count;
+                    last_irq = Instant::now();
+                    alive_next = last_irq + TOUCH_PROBE_PERIOD;
+                    continue;
+                }
+                let idle = last_irq.elapsed();
+                if gpio_debug && idle >= TOUCH_LOW_CONFIRM && goodix_int_low() == Some(true) {
+                    TOUCH_REQ.store(TOUCH_REQ_LOW, Ordering::Relaxed);
+                    baseline = true;
+                    continue;
+                }
+                if idle >= TOUCH_PROBE_PERIOD && Instant::now() >= alive_next {
+                    alive_next = Instant::now() + TOUCH_PROBE_PERIOD;
+                    let alive =
+                        goodix_product_id().is_some_and(|id| id != [0; 4] && id != [0xff; 4]);
+                    if !alive {
+                        TOUCH_REQ.store(TOUCH_REQ_DEAD, Ordering::Relaxed);
+                        baseline = true;
+                    }
                 }
             }
-        }
-    });
+        });
 }

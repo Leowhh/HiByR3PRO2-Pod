@@ -1,7 +1,7 @@
 //! One low-priority reader, one complete envelope per source/segment.
 //! No seeking the playing stream and no UI-thread file operations.
 use super::*;
-use crate::media::{MediaId, MediaKind, BINS};
+use crate::media::BINS;
 use std::time::Instant;
 type Bars = [u8; BINS];
 
@@ -12,22 +12,32 @@ static RESUME_US: AtomicU32 = AtomicU32::new(0);
 const QUIET_US: u32 = 900_000;
 
 pub(super) fn defer_reads() {
-    RESUME_US.store((crate::monotonic_us() as u32).wrapping_add(QUIET_US), Ordering::Relaxed);
+    RESUME_US.store(
+        (crate::monotonic_us() as u32).wrapping_add(QUIET_US),
+        Ordering::Relaxed,
+    );
 }
 
 fn remaining(deadline: u32, now: u32) -> u32 {
     let left = deadline.wrapping_sub(now);
-    if deadline != 0 && left <= QUIET_US { left } else { 0 }
+    if deadline != 0 && left <= QUIET_US {
+        left
+    } else {
+        0
+    }
 }
 
 fn wait_for_stream(stale: &dyn Fn() -> bool) -> Option<()> {
     loop {
-        if stale() { return None; }
+        if stale() {
+            return None;
+        }
         let deadline = RESUME_US.load(Ordering::Relaxed);
         let left = remaining(deadline, crate::monotonic_us() as u32);
         if left == 0 {
             if deadline != 0 {
-                let _ = RESUME_US.compare_exchange(deadline, 0, Ordering::Relaxed, Ordering::Relaxed);
+                let _ =
+                    RESUME_US.compare_exchange(deadline, 0, Ordering::Relaxed, Ordering::Relaxed);
             }
             return Some(());
         }
@@ -44,12 +54,12 @@ fn preview_deadline_expires_across_clock_wrap() {
 }
 
 #[derive(Clone, Copy)]
-struct Preview {
-    bars: Bars,
-    rate: u32,
-    bits: u32,
-    channels: u32,
-    frames: u64,
+pub(crate) struct Preview {
+    pub(crate) bars: Bars,
+    pub(crate) rate: u32,
+    pub(crate) bits: u32,
+    pub(crate) channels: u32,
+    pub(crate) frames: u64,
 }
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct Key {
@@ -130,22 +140,8 @@ impl Worker {
             current: None,
         })
     }
-    pub fn poll(&mut self, h: &mut crate::shell::Shell) -> bool {
-        let src = h
-            .playback
-            .media
-            .as_ref()
-            .filter(|m| m.kind == MediaKind::Local)
-            .and_then(|m| match &m.id {
-                MediaId::Track(i) => h
-                    .tracks
-                    .get(*i)
-                    .filter(|t| t.path == m.art_key)
-                    .map(|t| (t.path.as_str(), t.start_ms, t.end_ms)),
-                MediaId::Uri(path) => Some((path.as_str(), 0, 0)),
-            });
-        let revision = h.tracks_revision;
-        let mut dirty = false;
+    /// Returns true when the previous envelope must be discarded.
+    pub(crate) fn select(&mut self, src: Option<(&str, u32, u32)>, revision: u64) -> bool {
         if self
             .current
             .as_ref()
@@ -153,7 +149,7 @@ impl Worker {
             != src.map(|(p, s, e)| (p, s, e, revision))
         {
             let id = self.seq.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-            dirty = h.waveform.take().is_some();
+
             self.current = src.map(|(p, start, end)| Key {
                 path: p.into(),
                 start,
@@ -165,15 +161,19 @@ impl Worker {
                     self.current = None;
                 }
             }
+            true
+        } else {
+            false
         }
+    }
+
+    pub(crate) fn take_ready(&self) -> Option<Preview> {
         while let Ok((id, bars)) = self.rx.try_recv() {
             if id == self.seq.load(Ordering::Relaxed) {
-                h.restore_wave_timing(bars.rate, bars.bits, bars.channels, bars.frames);
-                h.waveform = Some(bars.bars);
-                dirty = true
+                return Some(bars);
             }
         }
-        dirty
+        None
     }
 }
 // Reuse the audio decoder's exact seek table when present. A weak reference
@@ -228,28 +228,49 @@ fn scan(k: &Key, stale: &dyn Fn() -> bool) -> Option<Preview> {
     f.read_exact(&mut head).ok()?;
     let (rate, bits, channels, frames);
     match &head[..4] {
-        b"MAC "=>{
+        b"MAC " => {
             // Probe one short PCM window per independent frame. Never decode
             // from the beginning of the song to reach a later bin.
-            let mut d=ape::open(&k.path)?;
-            let a=d.info();
-            let total=a.total_samples;
-            let stride=a.blocks_per_frame as u64;
-            let (lo,hi)=k.bounds(a.sample_rate,total)?;
-            (rate,bits,channels,frames)=(a.sample_rate,a.bits_per_sample as u32,a.channels as u32,hi-lo);
-            let mut pcm=Vec::with_capacity(3072);
-            let mut prior=None;
-            for (n,v) in bars.iter_mut().enumerate(){
-                if stale(){return None}
-                let pos=midpoint(lo,hi,n);
-                let frame=(pos/stride)as u32;
-                if let Some((ix,prev))=prior{if frame==ix{*v=prev;continue}}
-                let mut s=d.begin_preview(frame).ok()?;
-                let count=d.next_blocks(&mut s,&mut pcm,512).ok()?;
-                if count==0{return None}
-                *v=if bits==24{level(pcm.chunks_exact(3).map(ape::sample24),24)}
-                else{level(pcm.chunks_exact(2).map(|b|i16::from_le_bytes([b[0],b[1]])as i32),16)};
-                prior=Some((frame,*v));
+            let mut d = ape::open(&k.path)?;
+            let a = d.info();
+            let total = a.total_samples;
+            let stride = a.blocks_per_frame as u64;
+            let (lo, hi) = k.bounds(a.sample_rate, total)?;
+            (rate, bits, channels, frames) = (
+                a.sample_rate,
+                a.bits_per_sample as u32,
+                a.channels as u32,
+                hi - lo,
+            );
+            let mut pcm = Vec::with_capacity(3072);
+            let mut prior = None;
+            for (n, v) in bars.iter_mut().enumerate() {
+                if stale() {
+                    return None;
+                }
+                let pos = midpoint(lo, hi, n);
+                let frame = (pos / stride) as u32;
+                if let Some((ix, prev)) = prior {
+                    if frame == ix {
+                        *v = prev;
+                        continue;
+                    }
+                }
+                let mut s = d.begin_preview(frame).ok()?;
+                let count = d.next_blocks(&mut s, &mut pcm, 512).ok()?;
+                if count == 0 {
+                    return None;
+                }
+                *v = if bits == 24 {
+                    level(pcm.chunks_exact(3).map(ape::sample24), 24)
+                } else {
+                    level(
+                        pcm.chunks_exact(2)
+                            .map(|b| i16::from_le_bytes([b[0], b[1]]) as i32),
+                        16,
+                    )
+                };
+                prior = Some((frame, *v));
             }
         }
         b"RIFF" => {
@@ -289,7 +310,9 @@ fn scan(k: &Key, stale: &dyn Fn() -> bool) -> Option<Preview> {
             #[cfg(target_os = "linux")]
             if rate > 48000 {
                 use std::os::fd::AsRawFd;
-                unsafe { libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_RANDOM); }
+                unsafe {
+                    libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_RANDOM);
+                }
             }
             let total = stream & 0xfffffffff;
             let (lo, hi) = k.bounds(rate, total)?;
@@ -332,7 +355,9 @@ fn scan(k: &Key, stale: &dyn Fn() -> bool) -> Option<Preview> {
                 if stale() {
                     return None;
                 }
-                if rate > 48000 { wait_for_stream(stale)?; }
+                if rate > 48000 {
+                    wait_for_stream(stale)?;
+                }
                 let target = midpoint(lo, hi, i);
                 let j = points.partition_point(|p| p.0 <= target);
                 let ((a, b), (c, d)) = (points[j - 1], points[j]);
@@ -608,5 +633,46 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod handoff_tests {
+    use super::*;
+
+    #[test]
+    fn changing_segment_or_revision_invalidates_pending_waveform() {
+        let (tx, requests) = crate::ui_sync::channel(2);
+        let (responses, rx) = crate::ui_sync::channel(2);
+        let mut worker = Worker {
+            tx,
+            rx,
+            seq: Arc::new(AtomicU32::new(0)),
+            current: None,
+        };
+        let first = Some(("album.flac", 0, 5000));
+        let second = Some(("album.flac", 5000, 9000));
+        assert!(worker.select(first, 10));
+        let (old, _) = requests.recv().ok().unwrap();
+        assert!(!worker.select(first, 10));
+        assert!(worker.select(second, 10));
+        let (current, key) = requests.recv().ok().unwrap();
+        assert_eq!(key.start, 5000);
+        let reply = Preview {
+            bars: [1; BINS],
+            rate: 44100,
+            bits: 16,
+            channels: 2,
+            frames: 100,
+        };
+        assert!(responses.send((old, reply)).is_ok());
+        assert!(worker.take_ready().is_none());
+        assert!(responses.send((current, reply)).is_ok());
+        assert_eq!(worker.take_ready().unwrap().frames, 100);
+        assert!(worker.select(second, 11));
+        assert!(responses.send((current, reply)).is_ok());
+        assert!(worker.take_ready().is_none());
+        assert!(worker.select(None, 11));
+        assert!(!worker.select(None, 11));
     }
 }

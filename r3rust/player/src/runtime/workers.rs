@@ -1,13 +1,13 @@
 //! Coalesced board commands and network operations off the event thread.
 
-use crate::{audio, media, system};
+use crate::platform::evdev::realtime_us;
 use crate::platform::{dac, peripherals};
+use crate::runtime::diagnostics::monotonic_us;
 use crate::shell::{Route, WifiAp};
+use crate::{audio, media, system};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use crate::platform::evdev::realtime_us;
-use crate::runtime::diagnostics::monotonic_us;
 
 // ---- system settings -----------------------------------------------------
 
@@ -42,14 +42,22 @@ pub(super) fn init_mixer(volume: i32) {
 #[derive(Clone)]
 pub(super) enum SysJob {
     Dac,
-    Line(bool,u32),
+    Line(bool, u32),
     Lamp(u8),
     /// 界面心跳。界面线程只发序号和状态，读 /proc/uptime 与写盘都在工作线程。
-    Beat { seq: u32, route: Route, playing: bool },
+    Beat {
+        seq: u32,
+        route: Route,
+        playing: bool,
+    },
     Wifi(bool),
     WifiScan,
     WifiSelect(String),
-    WifiConnect { ssid: String, psk: String, open: bool },
+    WifiConnect {
+        ssid: String,
+        psk: String,
+        open: bool,
+    },
     /// 系统时钟已经由界面线程设好，这里只回写 RTC 并留证据。
     Clock,
     /// 按需网络校时。失败只记事件，不改时间。
@@ -67,7 +75,10 @@ pub(super) struct NetState {
 
 use crate::platform::io::background_priority;
 
-pub(super) fn spawn_sys_worker(net: Arc<Mutex<NetState>>,state:Arc<media::SharedState>) -> std::sync::mpsc::Sender<SysJob> {
+pub(super) fn spawn_sys_worker(
+    net: Arc<Mutex<NetState>>,
+    state: Arc<media::SharedState>,
+) -> std::sync::mpsc::Sender<SysJob> {
     let (tx, rx) = std::sync::mpsc::channel::<SysJob>();
     std::thread::spawn(move || {
         background_priority();
@@ -77,21 +88,26 @@ pub(super) fn spawn_sys_worker(net: Arc<Mutex<NetState>>,state:Arc<media::Shared
         // Only read its cached states here, without polling the DAC bus.
         let mut probe = Instant::now();
         loop {
-            if Instant::now()>=probe {
+            if Instant::now() >= probe {
                 dac::poll_socket();
-                probe=Instant::now()+Duration::from_millis(if dac::socket().1{1000}else{125});
+                probe = Instant::now()
+                    + Duration::from_millis(if dac::socket().1 { 1000 } else { 125 });
             }
-            let job=match rx.recv_timeout(probe.saturating_duration_since(Instant::now())){
-                Ok(job)=>job,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout)=>continue,
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected)=>break,
+            let job = match rx.recv_timeout(probe.saturating_duration_since(Instant::now())) {
+                Ok(job) => job,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             };
             let n = net.clone();
             match job {
-                SysJob::Line(on,key)=>dac::choose_line(on,key,&state),
+                SysJob::Line(on, key) => dac::choose_line(on, key, &state),
                 SysJob::Dac => dac::apply(false),
                 SysJob::Lamp(v) => peripherals::lamp(v),
-                SysJob::Beat { seq, route, playing } => {
+                SysJob::Beat {
+                    seq,
+                    route,
+                    playing,
+                } => {
                     let state = format!("{route:?}{}", if playing { "+play" } else { "" });
                     let uptime = std::fs::read_to_string("/proc/uptime").unwrap_or_default();
                     let beat = system::watchdog::Beat {
@@ -120,13 +136,20 @@ pub(super) fn spawn_sys_worker(net: Arc<Mutex<NetState>>,state:Arc<media::Shared
                     let at = monotonic_us() / 1000;
                     match system::clock::to_rtc() {
                         Ok(()) => {
-                            system::event::report(at, system::event::Kind::Clock,
+                            system::event::report(
+                                at,
+                                system::event::Kind::Clock,
                                 "clock_set",
-                                format!("{} · RTC 已回写", system::clock::stamp(now)));
+                                format!("{} · RTC 已回写", system::clock::stamp(now)),
+                            );
                         }
                         Err(e) => {
-                            system::event::report(at, system::event::Kind::Clock,
-                                "clock_rtc_fail", e);
+                            system::event::report(
+                                at,
+                                system::event::Kind::Clock,
+                                "clock_rtc_fail",
+                                e,
+                            );
                         }
                     }
                 }
@@ -138,18 +161,28 @@ pub(super) fn spawn_sys_worker(net: Arc<Mutex<NetState>>,state:Arc<media::Shared
                     system::event::resync(monotonic_us() / 1000, realtime_us() / 1000);
                     match result {
                         Ok(epoch) => {
-                            system::event::report(at, system::event::Kind::Clock,
+                            system::event::report(
+                                at,
+                                system::event::Kind::Clock,
                                 "clock_ntp",
-                                format!("{} · RTC 已回写", system::clock::stamp(epoch)));
+                                format!("{} · RTC 已回写", system::clock::stamp(epoch)),
+                            );
                         }
                         Err(system::clock::NtpError::RtcFailed { epoch, msg }) => {
-                            system::event::report(at, system::event::Kind::Clock,
+                            system::event::report(
+                                at,
+                                system::event::Kind::Clock,
                                 "clock_ntp_rtc_fail",
-                                format!("{} · {msg}", system::clock::stamp(epoch)));
+                                format!("{} · {msg}", system::clock::stamp(epoch)),
+                            );
                         }
                         Err(system::clock::NtpError::Failed(e)) => {
-                            system::event::report(at, system::event::Kind::Clock,
-                                "clock_ntp_fail", e);
+                            system::event::report(
+                                at,
+                                system::event::Kind::Clock,
+                                "clock_ntp_fail",
+                                e,
+                            );
                         }
                     }
                 }),

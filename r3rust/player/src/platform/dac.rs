@@ -1,6 +1,16 @@
 //! Local PCM DAC controls. Only DAC workers and the PCM prefill thread may
 //! call ALSA. The UI publishes a compact request and reads its matched result.
-use crate::shell::{preferences::Preferences, DacState, Jacks};
+use super::board::{DacState, Jacks};
+#[cfg(test)]
+use crate::services::preferences::Preferences;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Settings {
+    pub nos: bool,
+    pub filter: i32,
+    pub limit: i32,
+    pub dual_po: bool,
+}
 use std::sync::{
     atomic::{AtomicU8, Ordering::*},
     Mutex,
@@ -15,23 +25,23 @@ static LOCK: Mutex<()> = Mutex::new(());
 static PCM_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static DUAL_PO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-fn encode(p: &Preferences) -> u8 {
+fn encode(p: &Settings) -> u8 {
     // A saved DSD transport is only a plan. Board DAC routing is driven by
     // the live audio endpoint, never by the "port" selection in that plan.
-    if p.get("nos") == 1 {
+    if p.nos {
         NOS
     } else {
-        match p.get("filter") {
+        match p.filter {
             n @ 0..=3 => n as u8,
             _ => 0,
         }
     }
 }
-fn live_request(p:&Preferences,external:bool)->u8{if external{SKIP}else{encode(p)}}
-pub fn publish(p: &Preferences,external:bool) -> bool {
+fn live_request(p:&Settings,external:bool)->u8{if external{SKIP}else{encode(p)}}
+pub fn publish(p: &Settings,external:bool) -> bool {
     // A reduced safety limit always overrides any pending ramp.
-    LIMIT.store(attenuation(0, p.get("limit")), Release);
-    let prefer = p.get("dualPo") == 1;
+    LIMIT.store(attenuation(0, p.limit), Release);
+    let prefer = p.dual_po;
     let changed = DUAL_PO.swap(prefer, AcqRel) != prefer;
     let v = live_request(p,external);
     if WANT.swap(v, AcqRel) == v {
@@ -756,7 +766,7 @@ mod tests {
             let p = Preferences::decode(&format!("prefs1\nfilter={v}\n")).unwrap();
             let target = if v == 4 { 0 } else { v };
             assert_eq!(p.get("filter"), target);
-            assert_eq!(i32::from(encode(&p)), target);
+            assert_eq!(i32::from(encode(&p.dac_settings())), target);
         }
     }
     #[test]
@@ -923,12 +933,12 @@ mod tests {
     #[test]
     fn nos_and_migration_restore_without_activating_external_profiles() {
         let mut p = Preferences::default();
-        assert_eq!(encode(&p), 2);
+        assert_eq!(encode(&p.dac_settings()), 2);
         p.set("filter", 4);
-        assert_eq!(encode(&p), 0);
+        assert_eq!(encode(&p.dac_settings()), 0);
         p.set("filter", 3);
         p.set("nos", 1);
-        assert_eq!(encode(&p), NOS);
+        assert_eq!(encode(&p.dac_settings()), NOS);
         let mut log = Vec::new();
         for v in [NOS, 3] {
             program(v, None, |c, n| {
@@ -942,14 +952,14 @@ mod tests {
             [(c"NOS_EN", 1), (c"Digital Filter", 3), (c"NOS_EN", 0)]
         );
         p.set("nos", 0);
-        assert_eq!(encode(&p), 3);
+        assert_eq!(encode(&p.dac_settings()), 3);
         for n in 3..=5 {
             p.set("port", n);
-            assert_eq!(live_request(&p,false),3);
-            assert_eq!(live_request(&p,true),SKIP);
+            assert_eq!(live_request(&p.dac_settings(),false),3);
+            assert_eq!(live_request(&p.dac_settings(),true),SKIP);
             p.set("nos",1);
-            assert_eq!(live_request(&p,false),NOS);
-            assert_eq!(live_request(&p,true),SKIP);
+            assert_eq!(live_request(&p.dac_settings(),false),NOS);
+            assert_eq!(live_request(&p.dac_settings(),true),SKIP);
             p.set("nos",0);
         }
     }

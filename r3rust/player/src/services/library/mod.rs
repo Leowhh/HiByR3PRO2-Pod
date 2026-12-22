@@ -1,14 +1,14 @@
 //! Track identity, card sessions, cached indexes and cancellable background scanning.
 
-use crate::{cover, metadata, shell, system};
+use crate::platform::io::background_priority;
+use crate::runtime::diagnostics::monotonic_us;
 use crate::shell::Track;
+use crate::{cover, metadata, shell, system};
 use std::ffi::CString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use crate::runtime::diagnostics::monotonic_us;
-use crate::platform::io::background_priority;
 
 mod card_scan;
 pub(crate) use card_scan::collect as inspect_card;
@@ -22,30 +22,29 @@ pub(crate) const CARD_CHECK: Duration = Duration::from_secs(2);
 
 // Only the card worker waits. Input handling, playback and card removal
 // checks never block on metadata work. The hint expires even on a lost UP.
-pub(crate) static LAST_PAGE_MS: std::sync::atomic::AtomicU32=std::sync::atomic::AtomicU32::new(0);
-fn recently_swiping(last:u32, now:u32)->bool {
-    last!=0 && now.wrapping_sub(last)<100
+pub(crate) static LAST_PAGE_MS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+fn recently_swiping(last: u32, now: u32) -> bool {
+    last != 0 && now.wrapping_sub(last) < 100
 }
-pub(crate) fn defer_card_work()->bool {
-    let last=LAST_PAGE_MS.load(Ordering::Relaxed);
-    last!=0 && recently_swiping(last,(monotonic_us()/1000)as u32)
+pub(crate) fn defer_card_work() -> bool {
+    let last = LAST_PAGE_MS.load(Ordering::Relaxed);
+    last != 0 && recently_swiping(last, (monotonic_us() / 1000) as u32)
 }
-fn scan_yield(job:&shell::selection::Scan) {
+fn scan_yield(job: &shell::selection::Scan) {
     while defer_card_work() && !job.cancelled() {
         std::thread::sleep(Duration::from_millis(16));
     }
 }
 #[test]
 fn scan_pause_expires_across_wrap_and_never_delays_startup() {
-    assert!(!recently_swiping(0,10));
-    assert!(recently_swiping(10,109));
-    assert!(!recently_swiping(10,110));
-    assert!(recently_swiping(u32::MAX-20,12));
-    assert!(!recently_swiping(u32::MAX-20,80));
+    assert!(!recently_swiping(0, 10));
+    assert!(recently_swiping(10, 109));
+    assert!(!recently_swiping(10, 110));
+    assert!(recently_swiping(u32::MAX - 20, 12));
+    assert!(!recently_swiping(u32::MAX - 20, 80));
 }
 
 // ---- library -------------------------------------------------------------
-
 
 // Temporary per scan/load. Limit the directory even for cards with mostly
 // unique metadata. Clearing only affects future sharing, never a live label.
@@ -54,7 +53,12 @@ struct TrackLabels(std::collections::HashSet<Arc<str>>);
 
 impl TrackLabels {
     fn share(&mut self, track: &mut Track) {
-        for value in [&mut track.ext, &mut track.artist, &mut track.album, &mut track.album_artist] {
+        for value in [
+            &mut track.ext,
+            &mut track.artist,
+            &mut track.album,
+            &mut track.album_artist,
+        ] {
             if let Some(shared) = self.0.get(value.as_ref()) {
                 *value = Arc::clone(shared);
             } else {
@@ -69,18 +73,25 @@ impl TrackLabels {
 }
 
 fn scan_tracks(root: &str) -> (Vec<Track>, bool) {
-    scan_with(root,&shell::selection::Scan::default())
+    scan_with(root, &shell::selection::Scan::default())
 }
-pub(crate) fn scan_with(root:&str,job:&shell::selection::Scan)->(Vec<Track>,bool){
-    let Some(mut files) = card_scan::collect_in(Path::new(root),job) else {return (Vec::new(),false)};
-    job.total.store(files.iter().filter(|(_,cue,_)|!*cue).count(),Ordering::Relaxed);
+pub(crate) fn scan_with(root: &str, job: &shell::selection::Scan) -> (Vec<Track>, bool) {
+    let Some(mut files) = card_scan::collect_in(Path::new(root), job) else {
+        return (Vec::new(), false);
+    };
+    job.total.store(
+        files.iter().filter(|(_, cue, _)| !*cue).count(),
+        Ordering::Relaxed,
+    );
     let root_readable = true;
     files.sort_by(|a, b| a.0.cmp(&b.0));
     // 先展开 CUE：一个整轨文件按时间拆成多条虚拟曲目，原整轨不再单独出现。
     let mut consumed: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
     let mut out: Vec<Track> = Vec::new();
-    for (p, is_cue,_) in &files {
-        if job.cancelled(){return (Vec::new(),false)}
+    for (p, is_cue, _) in &files {
+        if job.cancelled() {
+            return (Vec::new(), false);
+        }
         if !*is_cue {
             continue;
         }
@@ -92,8 +103,12 @@ pub(crate) fn scan_with(root:&str,job:&shell::selection::Scan)->(Vec<Track>,bool
         };
         // Resolve the spelling actually returned by the card (FAT ignores case).
         // A cue must refer to an audio file in this scan, including ignore rules.
-        let Some(audio)=card_scan::indexed_path(Path::new(root), &files, &audio) else {continue};
-        if !consumed.insert(audio.clone()){continue}
+        let Some(audio) = card_scan::indexed_path(Path::new(root), &files, &audio) else {
+            continue;
+        };
+        if !consumed.insert(audio.clone()) {
+            continue;
+        }
         let path = audio.to_string_lossy().to_string();
         for (k, t) in sheet.tracks.into_iter().enumerate() {
             // 有些 CUE 不写 TITLE，退化成“第 N 轨”，避免整张专辑一堆同名文件。
@@ -102,59 +117,91 @@ pub(crate) fn scan_with(root:&str,job:&shell::selection::Scan)->(Vec<Track>,bool
             } else {
                 t.title
             };
-            let mut tr=Track::from_cue(
-                &path,
-                &title,
-                &t.artist,
-                t.start_ms,
-                t.end_ms,
-            );
-            tr.album=sheet.album.as_str().into();tr.album_artist=sheet.album_artist.as_str().into();tr.number=(k+1)as u16;
+            let mut tr = Track::from_cue(&path, &title, &t.artist, t.start_ms, t.end_ms);
+            tr.album = sheet.album.as_str().into();
+            tr.album_artist = sheet.album_artist.as_str().into();
+            tr.number = (k + 1) as u16;
             out.push(tr);
         }
     }
     scan_yield(job);
-    let mut tags=metadata::load_with_yield(metadata::CACHE,||scan_yield(job));
-    let mut misses=0;
-    let mut keys=std::collections::HashSet::new();
-    for (idx,(p,is_cue,stamp)) in files.into_iter().enumerate() {
-        if idx%32==0 {scan_yield(job);}
-        if job.cancelled(){return (Vec::new(),false)}
-        if is_cue{continue}
-        let path=p.to_string_lossy();
-        let key=metadata::hash(&path);
-        keys.insert(key);
-        if job.full || tags.get(&key).is_none_or(|v|v.0!=stamp){
-            tags.remove(&key);
-            if let Some(t)=metadata::read(&path){tags.insert(key,(stamp,t));}
-            misses+=1;
-            job.refreshed.store(misses,Ordering::Relaxed);
-            if misses%64==0 {std::thread::sleep(Duration::from_millis(4))}
+    let mut tags = metadata::load_with_yield(metadata::CACHE, || scan_yield(job));
+    let mut misses = 0;
+    let mut keys = std::collections::HashSet::new();
+    for (idx, (p, is_cue, stamp)) in files.into_iter().enumerate() {
+        if idx % 32 == 0 {
+            scan_yield(job);
         }
-        if !consumed.contains(&p){out.push(Track::from_path(&path));}
-        job.done.fetch_add(1,Ordering::Relaxed);
+        if job.cancelled() {
+            return (Vec::new(), false);
+        }
+        if is_cue {
+            continue;
+        }
+        let path = p.to_string_lossy();
+        let key = metadata::hash(&path);
+        keys.insert(key);
+        if job.full || tags.get(&key).is_none_or(|v| v.0 != stamp) {
+            tags.remove(&key);
+            if let Some(t) = metadata::read(&path) {
+                tags.insert(key, (stamp, t));
+            }
+            misses += 1;
+            job.refreshed.store(misses, Ordering::Relaxed);
+            if misses % 64 == 0 {
+                std::thread::sleep(Duration::from_millis(4))
+            }
+        }
+        if !consumed.contains(&p) {
+            out.push(Track::from_path(&path));
+        }
+        job.done.fetch_add(1, Ordering::Relaxed);
     }
     scan_yield(job);
-    let old=tags.len();
-    if job.cancelled(){return (Vec::new(),false)}
-    if job.folders.is_empty(){tags.retain(|k,_|keys.contains(k));}
-    if root_readable && !keys.is_empty() && (misses!=0||old!=tags.len()) && root==MUSIC_ROOT && mounted_at(MOUNT_POINT){
-        if let Err(e)=metadata::save(metadata::CACHE,&tags){eprintln!("tag cache: {e}")}
+    let old = tags.len();
+    if job.cancelled() {
+        return (Vec::new(), false);
+    }
+    if job.folders.is_empty() {
+        tags.retain(|k, _| keys.contains(k));
+    }
+    if root_readable
+        && !keys.is_empty()
+        && (misses != 0 || old != tags.len())
+        && root == MUSIC_ROOT
+        && mounted_at(MOUNT_POINT)
+    {
+        if let Err(e) = metadata::save(metadata::CACHE, &tags) {
+            eprintln!("tag cache: {e}")
+        }
     }
     drop(keys);
     drop(consumed);
-    let mut tagged=0;
+    let mut tagged = 0;
     let mut labels = TrackLabels::default();
-    for (idx,tr) in out.iter_mut().enumerate() {
-        if idx%64==0 {scan_yield(job);}
-        if job.cancelled(){return (Vec::new(),false)}
-        if let Some((_,t))=tags.get(&metadata::hash(&tr.path)){tr.apply_tags(t)}
+    for (idx, tr) in out.iter_mut().enumerate() {
+        if idx % 64 == 0 {
+            scan_yield(job);
+        }
+        if job.cancelled() {
+            return (Vec::new(), false);
+        }
+        if let Some((_, t)) = tags.get(&metadata::hash(&tr.path)) {
+            tr.apply_tags(t)
+        }
         labels.share(tr);
-        if !tr.album.is_empty(){tagged+=1}
+        if !tr.album.is_empty() {
+            tagged += 1
+        }
     }
     drop(labels);
     drop(tags);
-    eprintln!("tags: {} tracks, {} with album, {} refreshed",out.len(),tagged,misses);
+    eprintln!(
+        "tags: {} tracks, {} with album, {} refreshed",
+        out.len(),
+        tagged,
+        misses
+    );
     // 同一文件的多个分轨按起点排列，整体再按路径排序，保持列表稳定。
     out.sort_by(|a, b| a.path.cmp(&b.path).then(a.start_ms.cmp(&b.start_ms)));
     (out, root_readable)
@@ -163,42 +210,61 @@ pub(crate) fn scan_with(root:&str,job:&shell::selection::Scan)->(Vec<Track>,bool
 // Old compact queues store positions in library.txt. Match both path and
 // CUE offset before publishing a new ordering, so removing sidecars cannot
 // move resume/queue entries onto unrelated tracks.
-pub(crate) fn remap_snapshot(text:&mut String, old:&[Track], new:&[Track]){
-    if old.is_empty() || new.is_empty() || (old.len()==new.len() &&
-        old.iter().zip(new).all(|(a,b)|a.path==b.path && a.start_ms==b.start_ms)){return}
-    let idx=|s:&str|->Option<usize>{
-        let t=old.get(s.parse::<usize>().ok()?)?;
-        new.binary_search_by(|v|v.path.cmp(&t.path).then(v.start_ms.cmp(&t.start_ms))).ok()
+pub(crate) fn remap_snapshot(text: &mut String, old: &[Track], new: &[Track]) {
+    if old.is_empty()
+        || new.is_empty()
+        || (old.len() == new.len()
+            && old
+                .iter()
+                .zip(new)
+                .all(|(a, b)| a.path == b.path && a.start_ms == b.start_ms))
+    {
+        return;
+    }
+    let idx = |s: &str| -> Option<usize> {
+        let t = old.get(s.parse::<usize>().ok()?)?;
+        new.binary_search_by(|v| v.path.cmp(&t.path).then(v.start_ms.cmp(&t.start_ms)))
+            .ok()
     };
-    let mut out=String::with_capacity(text.len());
-    for line in text.lines(){
-        match line.split_once('='){
-            Some((key @ ("cur"|"sel"),s))=>{
-                if let Some(i)=idx(s){out.push_str(&format!("{key}={i}\n"))}
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        match line.split_once('=') {
+            Some((key @ ("cur" | "sel"), s)) => {
+                if let Some(i) = idx(s) {
+                    out.push_str(&format!("{key}={i}\n"))
+                }
             }
-            Some(("qidx",s))=>{
+            Some(("qidx", s)) => {
                 out.push_str("qidx=");
-                let mut first=true;
-                for n in s.split(',').filter_map(idx){
-                    if !first{out.push(',')}
-                    first=false;
+                let mut first = true;
+                for n in s.split(',').filter_map(idx) {
+                    if !first {
+                        out.push(',')
+                    }
+                    first = false;
                     out.push_str(&n.to_string());
                 }
                 out.push('\n');
             }
-            _=>{out.push_str(line);out.push('\n')}
+            _ => {
+                out.push_str(line);
+                out.push('\n')
+            }
         }
     }
-    *text=out;
+    *text = out;
 }
 
 #[test]
-fn sidecars_never_shift_resume_or_cue_queue(){
-    let old=[Track::from_path("/._one.flac"),Track::from_cue("/one.flac","one","",0,3000),
-        Track::from_cue("/one.flac","two","",3000,0)];
-    let mut s="v1\ncur=2\nsel=1\npos=6\nqidx=2,0,1\n".to_owned();
-    remap_snapshot(&mut s,&old,&old[1..]);
-    assert_eq!(s,"v1\ncur=1\nsel=0\npos=6\nqidx=1,0\n");
+fn sidecars_never_shift_resume_or_cue_queue() {
+    let old = [
+        Track::from_path("/._one.flac"),
+        Track::from_cue("/one.flac", "one", "", 0, 3000),
+        Track::from_cue("/one.flac", "two", "", 3000, 0),
+    ];
+    let mut s = "v1\ncur=2\nsel=1\npos=6\nqidx=2,0,1\n".to_owned();
+    remap_snapshot(&mut s, &old, &old[1..]);
+    assert_eq!(s, "v1\ncur=1\nsel=0\npos=6\nqidx=1,0\n");
 }
 
 pub(crate) const DB_PATH: &str = "/usr/data/r3dev/library.txt";
@@ -213,10 +279,15 @@ pub(crate) fn card_fingerprint(root: &str) -> Option<u64> {
     if unsafe { libc::statfs(path.as_ptr(), &mut st) } != 0 {
         return None;
     }
-    let used = (st.f_blocks as u64).saturating_sub(st.f_bfree as u64)
+    let used = (st.f_blocks as u64)
+        .saturating_sub(st.f_bfree as u64)
         .saturating_mul(st.f_bsize as u64);
     // Cache writes must not trigger a full library walk on every boot.
-    let covers = if root == MUSIC_ROOT { cover::cache::allocated() } else { 0 };
+    let covers = if root == MUSIC_ROOT {
+        cover::cache::allocated()
+    } else {
+        0
+    };
     Some(used.saturating_sub(covers))
 }
 
@@ -226,7 +297,11 @@ pub(crate) fn fingerprint_same(saved: u64, now: u64) -> bool {
 
 pub(crate) fn cached_fingerprint(text: &str) -> Option<u64> {
     let line = text.lines().find(|l| l.starts_with(CARD_HEAD))?;
-    line[CARD_HEAD.len()..].split_whitespace().next()?.parse().ok()
+    line[CARD_HEAD.len()..]
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
 }
 
 /// Path list from the last scan. Returns empty when the file is missing or
@@ -234,10 +309,12 @@ pub(crate) fn cached_fingerprint(text: &str) -> Option<u64> {
 pub(crate) fn parse_cached(root: &str, s: &str, t0: Instant) -> Vec<Track> {
     let mut lines = s.lines();
     let head = lines.next().unwrap_or("");
-    let Some(saved_root)=head.strip_prefix("#r3lib ") else{return Vec::new()};
+    let Some(saved_root) = head.strip_prefix("#r3lib ") else {
+        return Vec::new();
+    };
     // A MUSIC-only cache is still the identity map for the old queue. It is
     // never used as a scan boundary. Other custom roots remain isolated.
-    if saved_root != root && !(root==MUSIC_ROOT && saved_root==LEGACY_MUSIC_ROOT) {
+    if saved_root != root && !(root == MUSIC_ROOT && saved_root == LEGACY_MUSIC_ROOT) {
         return Vec::new();
     }
     let mut labels = TrackLabels::default();
@@ -246,21 +323,18 @@ pub(crate) fn parse_cached(root: &str, s: &str, t0: Instant) -> Vec<Track> {
         .map(|l| {
             let mut it = l.split('\t');
             let p = it.next().unwrap_or("");
-            let mut tr=match (it.next(), it.next(), it.next(), it.next()) {
-                (Some(t), Some(a), Some(s), Some(e)) => Track::from_cue(
-                    p,
-                    t,
-                    a,
-                    s.parse().unwrap_or(0),
-                    e.parse().unwrap_or(0),
-                ),
+            let mut tr = match (it.next(), it.next(), it.next(), it.next()) {
+                (Some(t), Some(a), Some(s), Some(e)) => {
+                    Track::from_cue(p, t, a, s.parse().unwrap_or(0), e.parse().unwrap_or(0))
+                }
                 _ => Track::from_path(p),
             };
-            if let Some(album)=it.next(){
-                tr.album=album.into();tr.album_artist=it.next().unwrap_or("").into();
-                tr.number=it.next().and_then(|s|s.parse().ok()).unwrap_or(0);
-                tr.disc=it.next().and_then(|s|s.parse().ok()).unwrap_or(0);
-                tr.seconds=it.next().and_then(|s|s.parse().ok()).unwrap_or(0);
+            if let Some(album) = it.next() {
+                tr.album = album.into();
+                tr.album_artist = it.next().unwrap_or("").into();
+                tr.number = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                tr.disc = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                tr.seconds = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
             }
             labels.share(&mut tr);
             tr
@@ -282,7 +356,8 @@ pub(crate) fn parse_cached(root: &str, s: &str, t0: Instant) -> Vec<Track> {
 #[test]
 #[ignore = "requires the 5015-track stable fixture"]
 fn view_cache_matches_uncached_fixture_across_queries_orders_and_scopes() {
-    let data = std::fs::read_to_string("../out/qa-ux-20261213/fixtures/library.r85-stable.txt").unwrap();
+    let data =
+        std::fs::read_to_string("../out/qa-ux-20261213/fixtures/library.r85-stable.txt").unwrap();
     shell::check_fixture_views(Arc::new(parse_cached(MUSIC_ROOT, &data, Instant::now())));
 }
 
@@ -298,7 +373,10 @@ fn cached_tracks_share_labels_without_merging_cue_identity_or_altering_text() {
     assert_eq!(tracks.len(), 3);
     let (a, b, c) = (&tracks[0], &tracks[1], &tracks[2]);
     assert_eq!(a.path, b.path);
-    assert_eq!((a.start_ms, a.end_ms, b.start_ms, b.end_ms), (0, 4200, 4200, 0));
+    assert_eq!(
+        (a.start_ms, a.end_ms, b.start_ms, b.end_ms),
+        (0, 4200, 4200, 0)
+    );
     assert_eq!((&*a.title, &*b.title, &*c.title), ("一", "二", "三"));
     assert_eq!((&*a.artist, &*a.ext, &*a.album), ("歌手", "FLAC", "专辑"));
     assert!(Arc::ptr_eq(&a.ext, &c.ext));
@@ -313,7 +391,11 @@ pub(crate) fn track_needs_cached_metadata(t: &Track) -> bool {
     let from_path = Track::from_path(&t.path);
     t.start_ms > 0
         || t.end_ms > 0
-        || !t.album.is_empty() || !t.album_artist.is_empty() || t.seconds!=0 || t.number!=0 || t.disc!=0
+        || !t.album.is_empty()
+        || !t.album_artist.is_empty()
+        || t.seconds != 0
+        || t.number != 0
+        || t.disc != 0
         || t.title != from_path.title
         || t.artist != from_path.artist
 }
@@ -335,9 +417,9 @@ pub(crate) fn save_cached(root: &str, tracks: &[Track]) {
             // CUE/特殊命名元数据需要把标题、艺术家与起止时间一起存下来。
             s.push_str(&t.path);
             s.push('\t');
-            s.push_str(&t.title.replace(['\t','\r','\n']," "));
+            s.push_str(&t.title.replace(['\t', '\r', '\n'], " "));
             s.push('\t');
-            s.push_str(&t.artist.replace(['\t','\r','\n']," "));
+            s.push_str(&t.artist.replace(['\t', '\r', '\n'], " "));
             s.push('\t');
             s.push_str(&t.start_ms.to_string());
             s.push('\t');
@@ -346,7 +428,10 @@ pub(crate) fn save_cached(root: &str, tracks: &[Track]) {
             // 在写入缓存前替换成空格，否则重启后编号/时长/专辑字段错位。
             let album = t.album.replace(['\t', '\r', '\n'], " ");
             let album_artist = t.album_artist.replace(['\t', '\r', '\n'], " ");
-            s.push_str(&format!("\t{}\t{}\t{}\t{}\t{}", album, album_artist, t.number, t.disc, t.seconds));
+            s.push_str(&format!(
+                "\t{}\t{}\t{}\t{}\t{}",
+                album, album_artist, t.number, t.disc, t.seconds
+            ));
             s.push('\n');
         } else {
             s.push_str(&t.path);
@@ -393,7 +478,10 @@ pub(crate) fn scan_changed(result: &Arc<Vec<Track>>, live: &Arc<Vec<Track>>) -> 
 
 #[test]
 fn unchanged_scan_shares_storage_but_a_new_live_library_is_compared_again() {
-    let original = Arc::new(vec![Track::from_path("/aa.flac"), Track::from_path("/bb.flac")]);
+    let original = Arc::new(vec![
+        Track::from_path("/aa.flac"),
+        Track::from_path("/bb.flac"),
+    ]);
     let same = share_scan(original.as_ref().clone(), &original);
     assert!(Arc::ptr_eq(&original, &same));
     assert!(!scan_changed(&same, &original));
@@ -422,16 +510,22 @@ pub(crate) struct CardState {
 /// gesture. A single bounded request slot keeps the UI non-blocking, even
 /// when checking /proc/mounts or the SD slot takes seconds. Actual card
 /// changes still go through the existing epoch, mount and removal logic.
-pub(crate) fn monitor_card(states: Arc<crate::ui_sync::UiSlot<CardState>>, probe: fn() -> CardState)
-    -> crate::ui_sync::UiSender<()> {
+pub(crate) fn monitor_card(
+    states: Arc<crate::ui_sync::UiSlot<CardState>>,
+    probe: fn() -> CardState,
+) -> crate::ui_sync::UiSender<()> {
     let (request, rx) = crate::ui_sync::channel(1);
-    let worker = std::thread::Builder::new().name("r3-card".into()).spawn(move || {
-        background_priority();
-        while rx.recv().is_ok() {
-            states.put(probe());
-        }
-    });
-    if let Err(err)=worker { eprintln!("card monitor unavailable: {err}"); }
+    let worker = std::thread::Builder::new()
+        .name("r3-card".into())
+        .spawn(move || {
+            background_priority();
+            while rx.recv().is_ok() {
+                states.put(probe());
+            }
+        });
+    if let Err(err) = worker {
+        eprintln!("card monitor unavailable: {err}");
+    }
     request
 }
 pub(crate) fn card_sample() -> CardState {
@@ -461,63 +555,92 @@ pub(crate) fn card_sample() -> CardState {
 }
 #[test]
 fn idle_card_monitor_reuses_the_same_worker_without_polling() {
-    use std::sync::atomic::{AtomicUsize,Ordering};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     static COUNT: AtomicUsize = AtomicUsize::new(0);
-    fn sample()->CardState {
-        let n=COUNT.fetch_add(1,Ordering::Relaxed);
-        CardState{mounted:n>0,present:true,mount_attempt:false,ro:None}
+    fn sample() -> CardState {
+        let n = COUNT.fetch_add(1, Ordering::Relaxed);
+        CardState {
+            mounted: n > 0,
+            present: true,
+            mount_attempt: false,
+            ro: None,
+        }
     }
     let states = Arc::new(crate::ui_sync::UiSlot::<CardState>::new());
-    let request=monitor_card(Arc::clone(&states),sample);
+    let request = monitor_card(Arc::clone(&states), sample);
     assert!(states.try_take().is_none());
-    for mounted in [false,true,true] {
+    for mounted in [false, true, true] {
         request.try_send(()).unwrap();
         let mut got = None;
         for _ in 0..200 {
-            if let Some(state) = states.try_take() { got = Some(state); break; }
+            if let Some(state) = states.try_take() {
+                got = Some(state);
+                break;
+            }
             std::thread::sleep(Duration::from_millis(10));
         }
         let state = got.expect("card state");
         assert!(state.present && !state.mount_attempt);
-        assert_eq!(state.mounted,mounted);
+        assert_eq!(state.mounted, mounted);
     }
     drop(request);
     std::thread::sleep(Duration::from_millis(60));
-    assert_eq!(COUNT.load(Ordering::Relaxed),3);
+    assert_eq!(COUNT.load(Ordering::Relaxed), 3);
 }
 
 /// Scan the card off the UI thread. Waits for the card at boot and retries
 /// while it is still empty, so the UI never blocks on the filesystem.
 // Leave untouched folders (and root-level songs) in the library. This merge
 // runs off the UI thread and retains the exact CUE offsets used for remapping.
-pub(crate) fn merge_scoped(root:&Path,job:&shell::selection::Scan,tracks:&mut Vec<Track>,previous:&[Track]) {
-    if job.folders.is_empty(){return}
-    tracks.extend(previous.iter().filter(|t|{
-        Path::new(&t.path).strip_prefix(root).is_ok_and(|r|!job.within(r))
-    }).cloned());
-    tracks.sort_by(|a,b|a.path.cmp(&b.path).then(a.start_ms.cmp(&b.start_ms)));
+pub(crate) fn merge_scoped(
+    root: &Path,
+    job: &shell::selection::Scan,
+    tracks: &mut Vec<Track>,
+    previous: &[Track],
+) {
+    if job.folders.is_empty() {
+        return;
+    }
+    tracks.extend(
+        previous
+            .iter()
+            .filter(|t| {
+                Path::new(&t.path)
+                    .strip_prefix(root)
+                    .is_ok_and(|r| !job.within(r))
+            })
+            .cloned(),
+    );
+    tracks.sort_by(|a, b| a.path.cmp(&b.path).then(a.start_ms.cmp(&b.start_ms)));
 }
-pub(crate) fn spawn_scan(root: String, tx: std::sync::mpsc::Sender<ScanResult>, epoch: u64,
-              job:Arc<shell::selection::Scan>,previous:Arc<Vec<Track>>,
-              cache_fingerprint:Option<u64>) {
+pub(crate) fn spawn_scan(
+    root: String,
+    tx: std::sync::mpsc::Sender<ScanResult>,
+    epoch: u64,
+    job: Arc<shell::selection::Scan>,
+    previous: Arc<Vec<Track>>,
+    cache_fingerprint: Option<u64>,
+) {
     std::thread::spawn(move || {
         background_priority();
         let deadline = Instant::now() + Duration::from_secs(15);
         let mut mounted = mounted_at(MOUNT_POINT) || try_mount_card();
         // 卡片没变就不走全卡：用上次的路径列表直接发布。只在开机首次扫描、
         // 且没有目录选择/强制重建时生效；指纹缺失或抓不到一律照旧扫描。
-        let unchanged=|root:&str|->bool{
+        let unchanged = |root: &str| -> bool {
             cache_fingerprint.is_some()
-                && job.folders.is_empty() && !job.full
+                && job.folders.is_empty()
+                && !job.full
                 && !job.cancelled()
-                && card_fingerprint(root).zip(cache_fingerprint)
+                && card_fingerprint(root)
+                    .zip(cache_fingerprint)
                     .is_some_and(|(now, saved)| fingerprint_same(saved, now))
         };
         let mut skipped = mounted && unchanged(&root);
         let (mut tracks, mut root_readable) = if skipped {
             (Vec::new(), true)
         } else if mounted {
-            scan_with(&root,&job)
+            scan_with(&root, &job)
         } else {
             (Vec::new(), false)
         };
@@ -533,14 +656,25 @@ pub(crate) fn spawn_scan(root: String, tx: std::sync::mpsc::Sender<ScanResult>, 
                 }
             }
         }
-        if root_readable && !skipped && !job.cancelled(){
-            merge_scoped(Path::new(&root),&job,&mut tracks,&previous);
+        if root_readable && !skipped && !job.cancelled() {
+            merge_scoped(Path::new(&root), &job, &mut tracks, &previous);
         }
         mounted = mounted_at(MOUNT_POINT);
-        if !mounted || job.cancelled(){tracks.clear();root_readable=false;skipped=false;}
-        let tracks = if skipped { previous.clone() } else { share_scan(tracks, &previous) };
+        if !mounted || job.cancelled() {
+            tracks.clear();
+            root_readable = false;
+            skipped = false;
+        }
+        let tracks = if skipped {
+            previous.clone()
+        } else {
+            share_scan(tracks, &previous)
+        };
         if skipped {
-            eprintln!("library scan skipped: card fingerprint unchanged ({} tracks)", tracks.len());
+            eprintln!(
+                "library scan skipped: card fingerprint unchanged ({} tracks)",
+                tracks.len()
+            );
         }
         let _ = tx.send(ScanResult {
             root,
@@ -563,17 +697,31 @@ pub(crate) fn read_mounts() -> system::mounts::Table {
 
 pub(crate) fn table_mounted(table: &system::mounts::Table, point: &str) -> bool {
     if point == MOUNT_POINT {
-        return table.card().is_some_and(|entry| same_card_device(entry) == Some(true));
+        return table
+            .card()
+            .is_some_and(|entry| same_card_device(entry) == Some(true));
     }
     let want = std::fs::canonicalize(point).unwrap_or_else(|_| PathBuf::from(point));
-    table.entries.iter().any(|e| Path::new(&e.point) == want.as_path())
+    table
+        .entries
+        .iter()
+        .any(|e| Path::new(&e.point) == want.as_path())
 }
 
 /// 卡的只读原因。`guarded` 来自本机卡标识，必须与内核只读分开说：前者是
 /// 我们主动保护，后者多半是文件系统自己出错，两者对用户的含义完全不同。
 pub(crate) fn card_ro(table: &system::mounts::Table) -> Option<system::mounts::ReadOnly> {
-    let dev = table.card()?.dev.rsplit('/').next().unwrap_or_default().to_string();
-    table.ro_reason(system::mounts::Role::Card, shell::card_guard::read_only(&dev))
+    let dev = table
+        .card()?
+        .dev
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    table.ro_reason(
+        system::mounts::Role::Card,
+        shell::card_guard::read_only(&dev),
+    )
 }
 
 /// 上一次上报过的卡状态。2 秒采样一次，只有状态变化才写事件和日志。
@@ -590,20 +738,28 @@ fn ro_code(ro: Option<system::mounts::ReadOnly>) -> u8 {
 }
 
 pub(crate) fn report_card(mounted: bool, present: bool, ro: Option<system::mounts::ReadOnly>) {
-    if !card_edge(mounted, present, ro) { return; }
+    if !card_edge(mounted, present, ro) {
+        return;
+    }
     use system::event::{report, Kind};
     use system::mounts::ReadOnly;
     let at = monotonic_us() / 1000;
     match (mounted, ro) {
-        (true, Some(ReadOnly::Guarded)) =>
-            { report(at, Kind::Mount, "card_ro_guarded", "TF 卡只读 · 已主动保护"); }
-        (true, Some(ReadOnly::Kernel)) =>
-            { report(at, Kind::Mount, "card_ro_kernel", "TF 卡只读 · 内核报告"); }
-        (true, _) => { report(at, Kind::Mount, "card_ok", "TF 卡已挂载"); }
+        (true, Some(ReadOnly::Guarded)) => {
+            report(at, Kind::Mount, "card_ro_guarded", "TF 卡只读 · 已主动保护");
+        }
+        (true, Some(ReadOnly::Kernel)) => {
+            report(at, Kind::Mount, "card_ro_kernel", "TF 卡只读 · 内核报告");
+        }
+        (true, _) => {
+            report(at, Kind::Mount, "card_ok", "TF 卡已挂载");
+        }
         // 卡在位却没挂上，是很短的开机窗口，不能当故障报：真正的挂载失败由
         // 那次挂载尝试自己上报（见 attempt_mount_card）。
         (false, _) if present => {}
-        (false, _) => { report(at, Kind::Mount, "card_absent", "未检测到 TF 卡"); }
+        (false, _) => {
+            report(at, Kind::Mount, "card_absent", "未检测到 TF 卡");
+        }
     }
 }
 
@@ -611,7 +767,9 @@ pub(crate) fn report_card(mounted: bool, present: bool, ro: Option<system::mount
 fn card_edge(mounted: bool, present: bool, ro: Option<system::mounts::ReadOnly>) -> bool {
     let state = (mounted, present, ro_code(ro));
     let mut last = CARD_EDGE.lock().unwrap_or_else(|e| e.into_inner());
-    if *last == Some(state) { return false; }
+    if *last == Some(state) {
+        return false;
+    }
     *last = Some(state);
     true
 }
@@ -621,9 +779,21 @@ fn repeated_card_samples_do_not_repeat_the_event() {
     assert!(card_edge(true, true, None));
     assert!(!card_edge(true, true, None));
     // 只读原因变了就是新事件：主动保护与内核只读必须分开。
-    assert!(card_edge(true, true, Some(system::mounts::ReadOnly::Kernel)));
-    assert!(!card_edge(true, true, Some(system::mounts::ReadOnly::Kernel)));
-    assert!(card_edge(true, true, Some(system::mounts::ReadOnly::Guarded)));
+    assert!(card_edge(
+        true,
+        true,
+        Some(system::mounts::ReadOnly::Kernel)
+    ));
+    assert!(!card_edge(
+        true,
+        true,
+        Some(system::mounts::ReadOnly::Kernel)
+    ));
+    assert!(card_edge(
+        true,
+        true,
+        Some(system::mounts::ReadOnly::Guarded)
+    ));
     // 卡在位但掉挂载也是一次变化。
     assert!(card_edge(false, true, None));
     assert!(!card_edge(false, true, None));
@@ -648,7 +818,9 @@ pub(crate) fn report_scan_error(mounted: bool, root_readable: bool, root: &str) 
         SCAN_ERROR.store(false, Ordering::Relaxed);
         return;
     }
-    if SCAN_ERROR.swap(true, Ordering::Relaxed) { return; }
+    if SCAN_ERROR.swap(true, Ordering::Relaxed) {
+        return;
+    }
     system::event::report(
         monotonic_us() / 1000,
         system::event::Kind::Mount,
@@ -686,17 +858,25 @@ pub(crate) fn card_present() -> bool {
 fn same_card_device(entry: &system::mounts::Entry) -> Option<bool> {
     use std::os::unix::fs::MetadataExt;
     let name = entry.dev.rsplit('/').next()?;
-    if !CARD_BLOCKS.contains(&name) || !block_present(name) { return None }
+    if !CARD_BLOCKS.contains(&name) || !block_present(name) {
+        return None;
+    }
     let node = std::fs::metadata(&entry.dev).ok()?.rdev();
     let mounted = std::fs::metadata(&entry.point).ok()?.dev();
-    if node == 0 || mounted == 0 { return None }
+    if node == 0 || mounted == 0 {
+        return None;
+    }
     Some(node == mounted)
 }
 
 fn try_mount_card() -> bool {
     let table = read_mounts();
-    if table.entries.iter().any(|e| system::mounts::CARD_POINTS.contains(&e.point.as_str()))
-        || std::env::var_os("R3_NO_MOUNT").is_some() {
+    if table
+        .entries
+        .iter()
+        .any(|e| system::mounts::CARD_POINTS.contains(&e.point.as_str()))
+        || std::env::var_os("R3_NO_MOUNT").is_some()
+    {
         return table_mounted(&table, MOUNT_POINT);
     }
     let _ = std::fs::create_dir_all(MOUNT_POINT);
@@ -709,12 +889,13 @@ fn try_mount_card() -> bool {
             continue;
         }
         for fstype in ["vfat", "exfat"] {
-            let mut mount=std::process::Command::new("/bin/mount");
-            if shell::card_guard::read_only(name){
+            let mut mount = std::process::Command::new("/bin/mount");
+            if shell::card_guard::read_only(name) {
                 eprintln!("card guard: mounting {dev} read-only");
-                mount.args(["-o","ro"]);
+                mount.args(["-o", "ro"]);
             }
-            let ok = mount.args(["-t", fstype, &dev, MOUNT_POINT])
+            let ok = mount
+                .args(["-t", fstype, &dev, MOUNT_POINT])
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .status()
@@ -742,31 +923,50 @@ pub(crate) fn attempt_mount_card() -> CardState {
             "TF 卡挂载失败",
         );
     }
-    CardState { mounted: ok, present: true, mount_attempt: true, ro }
+    CardState {
+        mounted: ok,
+        present: true,
+        mount_attempt: true,
+        ro,
+    }
 }
 
 fn removed_tf(entry: &system::mounts::Entry, partitions: &str) -> bool {
     let name = entry.dev.rsplit('/').next().unwrap_or_default();
-    entry.role == system::mounts::Role::Card && CARD_BLOCKS.contains(&name)
+    entry.role == system::mounts::Role::Card
+        && CARD_BLOCKS.contains(&name)
         && partitions.split_whitespace().next() == Some("major")
-        && !partitions.lines().any(|s| s.split_whitespace().nth(3)
-            .is_some_and(|n| CARD_BLOCKS.contains(&n)))
+        && !partitions.lines().any(|s| {
+            s.split_whitespace()
+                .nth(3)
+                .is_some_and(|n| CARD_BLOCKS.contains(&n))
+        })
 }
 
 fn unmount_removed_card(entry: &system::mounts::Entry) {
-    if std::env::var_os("R3_NO_MOUNT").is_some() { return }
-    let Ok(parts) = std::fs::read_to_string("/proc/partitions") else { return };
+    if std::env::var_os("R3_NO_MOUNT").is_some() {
+        return;
+    }
+    let Ok(parts) = std::fs::read_to_string("/proc/partitions") else {
+        return;
+    };
     let stale = || match same_card_device(entry) {
         Some(same) => !same,
         None => removed_tf(entry, &parts) && !card_present(),
     };
-    if !stale() { return }
+    if !stale() {
+        return;
+    }
     // Use the actual mount point, not the /data symlink. Never detach
     // another filesystem that has since appeared at the same location.
     let table = read_mounts();
     let mut at = table.entries.iter().filter(|e| e.point == entry.point);
-    if at.next() != Some(entry) || at.next().is_some() || !stale() { return }
-    let Ok(point) = CString::new(entry.point.as_str()) else { return };
+    if at.next() != Some(entry) || at.next().is_some() || !stale() {
+        return;
+    }
+    let Ok(point) = CString::new(entry.point.as_str()) else {
+        return;
+    };
     if unsafe { libc::umount2(point.as_ptr(), libc::MNT_DETACH | libc::UMOUNT_NOFOLLOW) } != 0 {
         eprintln!("TF detach: {}", std::io::Error::last_os_error());
     }
@@ -781,7 +981,10 @@ fn remove_only_stale_tf_mounts_and_retry_each_absent_sample() {
         assert!(removed_tf(entry, parts));
         assert!(!removed_tf(entry, ""));
         assert!(!removed_tf(entry, &format!("{parts}179 0 8192 mmcblk0\n")));
-        assert!(!removed_tf(entry, &format!("{parts}179 9 8192 mmcblk1p1\n")));
+        assert!(!removed_tf(
+            entry,
+            &format!("{parts}179 9 8192 mmcblk1p1\n")
+        ));
         assert!(removed_tf(entry, parts));
     }
     for dev in ["/dev/sda1", "/dev/mmcblk0p2"] {

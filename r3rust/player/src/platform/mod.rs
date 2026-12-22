@@ -9,3 +9,4 @@ pub(crate) mod goodix;
 pub(crate) mod io;
 pub(crate) mod panel_power;
 pub(crate) mod touch;
+pub(crate) mod board;

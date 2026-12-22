@@ -1,16 +1,16 @@
 //! Panel geometry, backlight, double buffering and synchronized page flips.
 
-use crate::graphics::canvas;
-use crate::platform::panel_power;
-use crate::runtime::display_policy;
 use crate::canvas::Pixel;
-use crate::shell::{H, Shell, W};
+use crate::graphics::canvas;
+use crate::graphics::{H, W};
+use crate::platform::io::read_i64;
+use crate::platform::panel_power;
+use crate::runtime::diagnostics::ui_diag;
+use crate::runtime::display_policy;
 use std::ffi::CString;
 use std::fs::write as fs_write;
 use std::os::raw::c_int;
 use std::ptr;
-use crate::platform::io::read_i64;
-use crate::runtime::diagnostics::ui_diag;
 
 // ioctl 请求码在 libc 里的形参类型随目标变化：mipsel 上是 i32，x86_64 宿主
 // 测试上是 c_ulong。这里统一保持 i32，调用处用 `as _` 让目标决定宽度。
@@ -107,48 +107,74 @@ pub(crate) struct Fb {
 }
 
 // The RGB666 panel is fed by a 32-bit XRGB8888 framebuffer.
-fn front_page(v:&FbVarScreeninfo, f:&FbFixScreeninfo)->Option<usize> {
+fn front_page(v: &FbVarScreeninfo, f: &FbFixScreeninfo) -> Option<usize> {
     let bytes = canvas::PIXEL_BYTES as u32;
-    if (v.xres,v.yres)!=(W as u32,H as u32) || v.xres_virtual!=v.xres ||
-        v.yres_virtual!=2*v.yres || v.xoffset!=0 || ![0,v.yres].contains(&v.yoffset) ||
-        v.bits_per_pixel!=32 || (v.red.offset,v.green.offset,v.blue.offset)!=(16,8,0) ||
-        (v.red.length,v.green.length,v.blue.length)!=(8,8,8) ||
-        (v.red.msb_right | v.green.msb_right | v.blue.msb_right) != 0 || v.transp.length != 0 ||
-        f.line_length!=bytes*v.xres ||
-        f.line_length.checked_mul(2*v.yres)?>f.smem_len { return None; }
-    Some((v.yoffset/v.yres) as usize)
+    if (v.xres, v.yres) != (W as u32, H as u32)
+        || v.xres_virtual != v.xres
+        || v.yres_virtual != 2 * v.yres
+        || v.xoffset != 0
+        || ![0, v.yres].contains(&v.yoffset)
+        || v.bits_per_pixel != 32
+        || (v.red.offset, v.green.offset, v.blue.offset) != (16, 8, 0)
+        || (v.red.length, v.green.length, v.blue.length) != (8, 8, 8)
+        || (v.red.msb_right | v.green.msb_right | v.blue.msb_right) != 0
+        || v.transp.length != 0
+        || f.line_length != bytes * v.xres
+        || f.line_length.checked_mul(2 * v.yres)? > f.smem_len
+    {
+        return None;
+    }
+    Some((v.yoffset / v.yres) as usize)
 }
 
 #[test]
-fn real_front_and_invalid_geometry(){
-    let mut v=FbVarScreeninfo::default();
-    let mut f=FbFixScreeninfo::default();
-    v.xres=480;v.yres=720;v.xres_virtual=480;v.yres_virtual=1440;
-    v.bits_per_pixel=32;v.red.offset=16;v.green.offset=8;
-    v.red.length=8;v.green.length=8;v.blue.length=8;
-    f.line_length=1920;f.smem_len=f.line_length*1440;
-    let mut wrong=v;
-    wrong.bits_per_pixel=16;
-    assert_eq!(front_page(&wrong,&f),None);
-    wrong=v;wrong.xres_virtual+=1;
-    assert_eq!(front_page(&wrong,&f),None);
-    wrong=v;wrong.yres_virtual+=1;
-    assert_eq!(front_page(&wrong,&f),None);
-    wrong=v;wrong.green.length=7;
-    assert_eq!(front_page(&wrong,&f),None);
-    wrong=v;wrong.transp.length=8;
-    assert_eq!(front_page(&wrong,&f),None);
-    wrong=v;
-    std::mem::swap(&mut wrong.red,&mut wrong.blue);
-    assert_eq!(front_page(&wrong,&f),None);
-    let mut bad=f;
-    bad.line_length+=4;bad.smem_len=bad.line_length*1440;
-    assert_eq!(front_page(&v,&bad),None);
-    assert_eq!(front_page(&v,&f),Some(0));
-    v.yoffset=720;assert_eq!(front_page(&v,&f),Some(1));
-    v.yoffset=719;assert_eq!(front_page(&v,&f),None);
-    v.yoffset=0;f.smem_len-=1;assert_eq!(front_page(&v,&f),None);
-    f.line_length=u32::MAX-3;assert_eq!(front_page(&v,&f),None);
+fn real_front_and_invalid_geometry() {
+    let mut v = FbVarScreeninfo::default();
+    let mut f = FbFixScreeninfo::default();
+    v.xres = 480;
+    v.yres = 720;
+    v.xres_virtual = 480;
+    v.yres_virtual = 1440;
+    v.bits_per_pixel = 32;
+    v.red.offset = 16;
+    v.green.offset = 8;
+    v.red.length = 8;
+    v.green.length = 8;
+    v.blue.length = 8;
+    f.line_length = 1920;
+    f.smem_len = f.line_length * 1440;
+    let mut wrong = v;
+    wrong.bits_per_pixel = 16;
+    assert_eq!(front_page(&wrong, &f), None);
+    wrong = v;
+    wrong.xres_virtual += 1;
+    assert_eq!(front_page(&wrong, &f), None);
+    wrong = v;
+    wrong.yres_virtual += 1;
+    assert_eq!(front_page(&wrong, &f), None);
+    wrong = v;
+    wrong.green.length = 7;
+    assert_eq!(front_page(&wrong, &f), None);
+    wrong = v;
+    wrong.transp.length = 8;
+    assert_eq!(front_page(&wrong, &f), None);
+    wrong = v;
+    std::mem::swap(&mut wrong.red, &mut wrong.blue);
+    assert_eq!(front_page(&wrong, &f), None);
+    let mut bad = f;
+    bad.line_length += 4;
+    bad.smem_len = bad.line_length * 1440;
+    assert_eq!(front_page(&v, &bad), None);
+    assert_eq!(front_page(&v, &f), Some(0));
+    v.yoffset = 720;
+    assert_eq!(front_page(&v, &f), Some(1));
+    v.yoffset = 719;
+    assert_eq!(front_page(&v, &f), None);
+    v.yoffset = 0;
+    f.smem_len -= 1;
+    assert_eq!(front_page(&v, &f), None);
+    f.line_length = u32::MAX - 3;
+    assert_eq!(front_page(&v, &f), None);
 }
 
 impl Fb {
@@ -167,7 +193,10 @@ impl Fb {
                 libc::close(fd);
                 return None;
             }
-            let Some(front)=front_page(&var,&fix) else {libc::close(fd);return None;};
+            let Some(front) = front_page(&var, &fix) else {
+                libc::close(fd);
+                return None;
+            };
             let map = libc::mmap(
                 ptr::null_mut(),
                 fix.smem_len as usize,
@@ -215,7 +244,7 @@ impl Fb {
     }
 
     pub(crate) fn flip(&mut self, buf: usize) -> bool {
-        let mut request=self.var;
+        let mut request = self.var;
         request.yoffset = buf as u32 * request.yres;
         let ok = unsafe { libc::ioctl(self.fd, FBIOPAN_DISPLAY as _, &mut request) >= 0 };
         if ok {
@@ -228,11 +257,11 @@ impl Fb {
     }
 
     pub(crate) fn sync_front(&mut self) {
-        let mut current=self.var;
-        if unsafe{libc::ioctl(self.fd,FBIOGET_VSCREENINFO as _,&mut current)}>=0 {
-            if let Some(front)=front_page(&current,&self.fix){
-                self.var=current;
-                self.front=front;
+        let mut current = self.var;
+        if unsafe { libc::ioctl(self.fd, FBIOGET_VSCREENINFO as _, &mut current) } >= 0 {
+            if let Some(front) = front_page(&current, &self.fix) {
+                self.var = current;
+                self.front = front;
             }
         }
     }
@@ -268,9 +297,14 @@ pub(crate) fn bl_max() -> i32 {
     *MAX.get_or_init(|| read_i64(BL_MAX).unwrap_or(101).clamp(2, 255) as i32)
 }
 
-pub(crate) fn boot_brightness(saved:Option<i32>,raw:Option<i64>,max:i32)->i32 {
-    saved.filter(|v|(5..=100).contains(v)).or_else(||raw.filter(|v|*v>0)
-        .map(|v|(v.min(max as i64)*100/(max-1).max(1) as i64).clamp(5,100) as i32)).unwrap_or(60)
+pub(crate) fn boot_brightness(saved: Option<i32>, raw: Option<i64>, max: i32) -> i32 {
+    saved
+        .filter(|v| (5..=100).contains(v))
+        .or_else(|| {
+            raw.filter(|v| *v > 0)
+                .map(|v| (v.min(max as i64) * 100 / (max - 1).max(1) as i64).clamp(5, 100) as i32)
+        })
+        .unwrap_or(60)
 }
 
 pub(crate) fn set_backlight_percent(v: i32) {
@@ -281,17 +315,6 @@ pub(crate) fn set_backlight_percent(v: i32) {
     let _ = fs_write(BL_PATH, format!("{}\n", raw));
 }
 
-fn backlight_off() {
+pub(crate) fn backlight_off() {
     let _ = fs_write(BL_PATH, "0\n");
-}
-
-// One transition for the power key, screen timeout and sleep timer. A
-// finger already on the display must not finish its action on the next wake.
-pub(crate) fn blank_display(display: &mut display_policy::Display, shell: &mut Shell, now: u64) {
-    shell.saver_since = None;
-    if display.lit {
-        backlight_off();
-        if display.asleep() { shell.cancel_touch(); }
-    }
-    if shell.prefs.get("lock") == 1 { shell.lock_now(now); }
 }

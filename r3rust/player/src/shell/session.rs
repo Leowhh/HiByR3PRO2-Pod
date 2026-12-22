@@ -17,8 +17,12 @@ impl Shell {
                     failed.store(true, Ordering::Release);
                     eprintln!("state write failed: {e}");
                 }
-            }).map_err(|e| eprintln!("state writer unavailable: {e}")).ok()
-        } else { None };
+            })
+            .map_err(|e| eprintln!("state writer unavailable: {e}"))
+            .ok()
+        } else {
+            None
+        };
         self.last_write = std::time::Instant::now();
     }
 
@@ -36,7 +40,10 @@ impl Shell {
             && self.queue.iter().enumerate().all(|(i, q)| *q == i);
         let mut s = String::with_capacity(256);
         s.push_str("v1\n");
-        s.push_str(&format!("active={}\n",u8::from(self.playback.playing && !self.device.line && self.device.wireless.is_none())));
+        s.push_str(&format!(
+            "active={}\n",
+            u8::from(self.playback.playing && !self.device.line && self.device.wireless.is_none())
+        ));
         s.push_str(&format!("cur={}\n", cur));
         s.push_str(&format!("sel={}\n", self.sel));
         s.push_str(&format!("pos={}\n", pos));
@@ -55,9 +62,13 @@ impl Shell {
             // 一条路径一行会把状态文件写到几百 KB，每次切歌都落盘太伤卡。
             // 同一份音频可包含多条 CUE 分轨。只保存路径会把它们全都恢复为
             // 第一轨。复用现有的下标格式，普通短队列仍按路径跨扫描恢复。
-            if self.queue.len() >= 64 || self.queue.iter().any(|&i| {
-                self.tracks.get(i).is_some_and(|t| t.start_ms > 0 || t.end_ms > 0)
-            }) {
+            if self.queue.len() >= 64
+                || self.queue.iter().any(|&i| {
+                    self.tracks
+                        .get(i)
+                        .is_some_and(|t| t.start_ms > 0 || t.end_ms > 0)
+                })
+            {
                 s.push_str("qidx=");
                 for (i, q) in self.queue.iter().enumerate() {
                     if i > 0 {
@@ -82,12 +93,16 @@ impl Shell {
     /// 原子落盘：先写 .tmp 再 rename，避免断电留下半个文件。
     fn persist_write(&mut self) {
         // A temporary file must never overwrite the indexed track's resume point.
-        if self.direct_file().is_some() {return;}
+        if self.direct_file().is_some() {
+            return;
+        }
         let Some(path) = self.persist_path.clone() else {
             return;
         };
         let text = self.persist_text();
-        if self.write_failed.swap(false, Ordering::AcqRel) || self.last_snapshot.as_ref() != Some(&text) {
+        if self.write_failed.swap(false, Ordering::AcqRel)
+            || self.last_snapshot.as_ref() != Some(&text)
+        {
             if let Some(writer) = &self.state_writer {
                 writer.submit((path, text.clone()));
             } else if let Err(e) = writer::replace(&path, &text) {
@@ -106,7 +121,14 @@ impl Shell {
             Repeat::All => 1,
             Repeat::One => 2,
         };
-        (self.sel, self.playback.playing, rep, self.shuffle, self.vol, self.lib_sort)
+        (
+            self.sel,
+            self.playback.playing,
+            rep,
+            self.shuffle,
+            self.vol,
+            self.lib_sort,
+        )
     }
 
     /// 每帧调用：切歌/暂停/切模式立即写，其余最多 5 秒一次。
@@ -116,7 +138,10 @@ impl Shell {
             return;
         }
         if self.persist_key() == self.last_key
-            && (self.last_write.elapsed().as_secs() < 5 || self.drag != Drag::None || self.needs_frame(self.now)) {
+            && (self.last_write.elapsed().as_secs() < 5
+                || self.drag != Drag::None
+                || self.needs_frame(self.now))
+        {
             return;
         }
         self.persist_write();
@@ -163,7 +188,11 @@ impl Shell {
     /// `session_started` 表示用户已在扫描完成前点歌或切模式；此时旧快照
     /// 不能再接管当前播放，否则会把进度/曲目重置，并重新进入未加载的恢复态。
     pub fn apply_saved(&mut self, text: &str) {
-        if self.prefs.get("resume")==0||self.restored || self.session_started || self.tracks.is_empty() {
+        if self.prefs.get("resume") == 0
+            || self.restored
+            || self.session_started
+            || self.tracks.is_empty()
+        {
             return;
         }
         let mut cur: Option<usize> = None;
@@ -192,10 +221,7 @@ impl Shell {
             self.queue = (0..self.tracks.len()).collect();
         } else if let Some(ix) = idxs {
             // 下标队列：曲库被重新扫描后越界项直接丢弃。
-            self.queue = ix
-                .into_iter()
-                .filter(|i| *i < self.tracks.len())
-                .collect();
+            self.queue = ix.into_iter().filter(|i| *i < self.tracks.len()).collect();
         } else {
             let mut q = Vec::with_capacity(paths.len());
             for p in &paths {
@@ -219,16 +245,22 @@ impl Shell {
             }));
             self.playback.playing = false;
             self.playback.ended = false;
-            if self.prefs.get("resume")==1{pos=tr.start_ms/1000;}
+            if self.prefs.get("resume") == 1 {
+                pos = tr.start_ms / 1000;
+            }
             // 时长要等真正加载才知道；先用 44.1k 把断点秒数显示出来。
             self.playback.rate = 44_100;
             // 快照按文件绝对秒保存。解码器未加载时 UI 也要使用轨内相对位置，
             // 否则 persist_tick 每次重启都会再叠加一次分轨起点。
-            self.playback.pos = pos.saturating_sub(tr.start_ms / 1000).saturating_mul(44_100);
+            self.playback.pos = pos
+                .saturating_sub(tr.start_ms / 1000)
+                .saturating_mul(44_100);
             self.playback.total = 0;
             self.resume_sec = pos;
             self.restored = true;
-            if self.prefs.get("auto")==1&&text.lines().any(|l|l=="active=1"){self.toggle_play()}
+            if self.prefs.get("auto") == 1 && text.lines().any(|l| l == "active=1") {
+                self.toggle_play()
+            }
         } else if let Some(i) = sel.filter(|i| *i < self.tracks.len()) {
             self.sel = i;
         }
@@ -237,9 +269,11 @@ impl Shell {
 
     // Legacy snapshots mixed LO and PO. Never reuse a loud LO setting on
     // the first PO boot. A user-set PO value is independent thereafter.
-    pub(crate) fn migrate_volume(&mut self,text:&str)->bool {
-        if text.lines().any(|l|l=="volume_role=po") {return false;}
-        self.vol=self.vol.min(15).min(self.cap());
+    pub(crate) fn migrate_volume(&mut self, text: &str) -> bool {
+        if text.lines().any(|l| l == "volume_role=po") {
+            return false;
+        }
+        self.vol = self.vol.min(15).min(self.cap());
         true
     }
 }

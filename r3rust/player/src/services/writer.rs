@@ -83,7 +83,7 @@ impl<T: Send + 'static> LatestWriter<T> {
 impl<T> LatestWriter<T> {
     /// Only for disposable reads. An in-flight job owns its reply channel
     /// and exits the worker on return, even if the UI has already reopened.
-    pub(super) fn cancel_reads(mut self) {
+    pub(crate) fn cancel_reads(mut self) {
         self.close_slot(true);
         drop(self.thread.take());
     }

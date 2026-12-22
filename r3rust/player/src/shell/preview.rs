@@ -5,7 +5,7 @@ use super::*;
 impl Shell {
     /// 强制显示某个屏幕（预览/调试用，无动画）。
     pub fn preview_route(&mut self, route: Route) {
-        self.detail=None;
+        self.detail = None;
         self.route = route;
         // A direct preview skips the usual first draw but is still an open
         // application, including when used as another page's return target.
@@ -46,17 +46,13 @@ impl Shell {
     /// 预览工具用：给音乐库塞一个搜索关键字。
     pub fn preview_library_query(&mut self, q: &str) {
         let q = q.to_string();
-        self.with_app(Route::Library, move |app, host| {
-            app.on_input(host, Some(q))
-        });
+        self.with_app(Route::Library, move |app, host| app.on_input(host, Some(q)));
     }
 
     /// 预览工具用：直接进入音乐库的搜索历史视图。
     pub fn preview_library_history(&mut self, hist: Vec<String>) {
         self.search_hist = hist.clone();
-        self.with_app(Route::Library, move |app, _host| {
-            app.debug_history(hist)
-        });
+        self.with_app(Route::Library, move |app, _host| app.debug_history(hist));
     }
 
     /// 预览工具用：直接拉起系统输入浮层，可选预敲一串按键。
@@ -85,8 +81,8 @@ impl Shell {
     }
 
     pub fn preview_sheet(&mut self, p: i32) {
-        self.sheet_anim=None;
-        self.sheet_bottom=false;
+        self.sheet_anim = None;
+        self.sheet_bottom = false;
         self.sheet_p = p;
     }
 

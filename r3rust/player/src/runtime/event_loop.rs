@@ -20,7 +20,7 @@ use std::ptr;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use crate::platform::framebuffer::{BL_PATH, Fb, bl_max, blank_display, boot_brightness, dump_frame, set_backlight_percent};
+use crate::platform::framebuffer::{BL_PATH, Fb, bl_max, backlight_off, boot_brightness, dump_frame, set_backlight_percent};
 use crate::platform::evdev::{ABS_MT_TRACKING_ID, BTN_TOUCH, EV_ABS, EV_KEY, EV_SYN, InputEvent, KEY_NEXTSONG, KEY_PLAYPAUSE, KEY_POWER, KEY_PREVIOUSSONG, KEY_VOLUMEDOWN, KEY_VOLUMEUP, realtime_us};
 use crate::platform::goodix::{GOODIX_DEV, GOODIX_DRV, TOUCH_MON_ACTIVE, TOUCH_REQ, TOUCH_REQ_DEAD, TOUCH_REQ_LOW, TOUCH_REQ_NONE, TouchReset, ensure_gpio_debugfs, goodix_int_low, goodix_irqs, open_input_path, spawn_touch_monitor};
 use crate::platform::io::{read_i64, read_trim};
@@ -35,6 +35,17 @@ use crate::runtime::boot::{installed_player, preflight};
 
 #[cfg(test)]
 use crate::{services::library::track_needs_cached_metadata, platform::evdev::map_event_time, runtime::diagnostics::{UI_DIAG_LIMIT,UX_FRAME_HEADER,open_ui_diag,write_ux_frames}};
+
+// One transition for the power key, screen timeout and sleep timer. A
+// finger already on the display must not finish its action on the next wake.
+fn blank_display(display: &mut display_policy::Display, shell: &mut Shell, now: u64) {
+    shell.saver_since = None;
+    if display.lit {
+        backlight_off();
+        if display.asleep() { shell.cancel_touch(); }
+    }
+    if shell.prefs.get("lock") == 1 { shell.lock_now(now); }
+}
 
 static EXIT_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -418,7 +429,7 @@ pub fn run() {
         shell.vol = shell.vol.min(4);
     }
     std::env::set_var("ALSA_CONFIG_PATH", "/usr/share/alsa/alsa.conf");
-    dac::publish(&shell.prefs,shell.device.wireless.is_some());
+    dac::publish(&shell.prefs.dac_settings(),shell.device.wireless.is_some());
     init_mixer(shell.vol);
     let (eq_on, eq_gains, eq_pre) = load_eq();
     shell.eq_on = eq_on;
@@ -637,7 +648,7 @@ pub fn run() {
             shell.device.bt_scanning=status.scanning;
             if shell.device.wireless!=status.output {
                 shell.change_output(status.output);
-                if dac::publish(&shell.prefs,shell.device.wireless.is_some()){let _=sys_tx.send(SysJob::Dac);}
+                if dac::publish(&shell.prefs.dac_settings(),shell.device.wireless.is_some()){let _=sys_tx.send(SysJob::Dac);}
                 audio::set_volume(shell.wired_volume());
                 audio::set_wireless_volume(if shell.device.wireless.is_some(){shell.vol}else{0});
                 eprintln!("bt: output {}",shell.bt_format());
@@ -1280,7 +1291,7 @@ pub fn run() {
         let t_actions_stage = Instant::now();
         // 播放状态由服务维护；这里只做“播完自动下一首”的内容策略。
         dirty |= shell.poll_playback();
-        if let Some(w)=waves.as_mut(){dirty|=w.poll(&mut shell);}
+        if let Some(w)=waves.as_mut(){dirty |= super::waveform::poll(w, &mut shell);}
         if shell.playback.ended {
             if !auto_ended {
                 auto_ended = true;
@@ -1576,7 +1587,7 @@ pub fn run() {
                         poller.t_clock=Instant::now();
                     }
                     charge_pct.store(shell.prefs.get("chargeLimit"),std::sync::atomic::Ordering::Relaxed);
-                    if dac::publish(&shell.prefs,shell.device.wireless.is_some()){let _=sys_tx.send(SysJob::Dac);}
+                    if dac::publish(&shell.prefs.dac_settings(),shell.device.wireless.is_some()){let _=sys_tx.send(SysJob::Dac);}
                     eq::publish(eq::Profile::new(|k|shell.prefs.get(k)));store(PREFS,text)},
                 Action::SetClock(epoch) => {
                     // clock_settime 是一次系统调用，界面线程直接设；RTC 回写

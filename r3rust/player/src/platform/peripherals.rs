@@ -1,5 +1,5 @@
 // All sysfs and configfs access happens off the input/render thread.
-use crate::{read_i64,read_trim,shell::board::{self,Bus,UsbRole}};
+use crate::{read_i64,read_trim,platform::board::{self,Bus,UsbRole}};
 use std::{fs,path::Path,sync::atomic::{AtomicU8,Ordering::{Acquire,Release}}};
 static LAMP:AtomicU8=AtomicU8::new(0);
 pub fn lamp_read()->u8{ LAMP.load(Acquire) }

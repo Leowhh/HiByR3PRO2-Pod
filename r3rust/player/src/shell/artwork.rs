@@ -2,8 +2,7 @@
 //! Corners are masked by the destination, including round artist thumbnails.
 use crate::canvas::{art_pixel, components, from_components, Pixel, ART_BYTES};
 
-// Persisted IDs must survive backup/restore. The retired ID 1 falls back to 0.
-pub(crate) const PAPER_IDS: [i32; 5] = [0, 2, 3, 4, 5];
+pub(crate) use crate::services::preferences::PAPER_IDS;
 const CELL: i32 = 336;
 const EDGE: usize = CELL as usize;
 const BYTES: usize = EDGE * EDGE * ART_BYTES;

@@ -2,7 +2,7 @@
 //! Neither scanning nor decoding a selected photo runs on the input thread.
 use crate::canvas::Pixel;
 use std::{
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
         mpsc::{self, Receiver},
@@ -10,25 +10,7 @@ use std::{
     },
 };
 
-pub fn valid(path: &str) -> bool {
-    !path.is_empty()
-        && path.len() <= 2048
-        && !path.contains(['\0', '\n', '\r', '\t'])
-        && Path::new(path)
-            .components()
-            .all(|p| matches!(p,Component::Normal(s) if !s.to_string_lossy().starts_with('.')))
-}
-pub fn image(path: &str) -> bool {
-    valid(path)
-        && Path::new(path)
-            .extension()
-            .and_then(|s| s.to_str())
-            .is_some_and(|s| {
-                ["jpg", "jpeg", "png"]
-                    .iter()
-                    .any(|e| s.eq_ignore_ascii_case(e))
-            })
-}
+pub(crate) use crate::services::paths::{image, valid};
 pub fn confined(root: &Path, relative: &str) -> Option<PathBuf> {
     if !valid(relative) {
         return None;

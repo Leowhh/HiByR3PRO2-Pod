@@ -16,6 +16,7 @@ mod phase;
 mod sampling;
 mod script;
 mod startup;
+mod waveform;
 mod workers;
 
 pub use event_loop::run;

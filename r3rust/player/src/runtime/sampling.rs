@@ -1,18 +1,18 @@
 //! Asynchronous device sampling and UI-visible status changes.
 
-use crate::{shell, system};
+use crate::platform::io::background_priority;
+use crate::platform::io::{cmd_out, read_i64, read_trim};
 use crate::platform::peripherals;
+use crate::runtime::diagnostics::monotonic_us;
+use crate::runtime::diagnostics::ui_busy;
+use crate::runtime::workers::NetState;
 use crate::runtime::BUILD;
 use crate::services::library::MOUNT_POINT;
 use crate::shell::{Route, Shell, WifiAp};
+use crate::{shell, system};
 use std::ffi::CString;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use crate::platform::io::{cmd_out, read_i64, read_trim};
-use crate::runtime::diagnostics::monotonic_us;
-use crate::platform::io::background_priority;
-use crate::runtime::workers::NetState;
-use crate::runtime::diagnostics::ui_busy;
 
 fn fs_usage(path: &str) -> Option<(u64, u64)> {
     let c = CString::new(path).ok()?;
@@ -47,9 +47,9 @@ pub(super) fn wifi_ip() -> Option<String> {
     None
 }
 
-pub(super) fn local_date(zone:i32) -> Option<(String, String)> {
-    let utc=shell::timepiece::unix();
-    (utc>=0).then(||shell::timepiece::labels(zone,utc))
+pub(super) fn local_date(zone: i32) -> Option<(String, String)> {
+    let utc = shell::timepiece::unix();
+    (utc >= 0).then(|| shell::timepiece::labels(zone, utc))
 }
 
 fn fmt_uptime(sec: u64) -> String {
@@ -67,7 +67,7 @@ fn fmt_uptime(sec: u64) -> String {
 
 #[derive(Clone, Default)]
 struct BatterySample {
-    bus:shell::board::Bus,
+    bus: shell::board::Bus,
     plugged: bool,
     capacity: i32,
     charging: bool,
@@ -103,11 +103,16 @@ impl DetailSample {
             card: fs_usage(MOUNT_POINT).filter(|&(_, total)| total > 0),
             data: fs_usage("/usr/data").filter(|&(_, total)| total > 0),
             wifi_up,
-            ip: if wifi_up { wifi_ip().unwrap_or_default() } else { String::new() },
+            ip: if wifi_up {
+                wifi_ip().unwrap_or_default()
+            } else {
+                String::new()
+            },
             ..Self::default()
         };
         if slow {
-            sample.uptime = std::fs::read_to_string("/proc/uptime").ok()
+            sample.uptime = std::fs::read_to_string("/proc/uptime")
+                .ok()
                 .and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok())
                 .map(|sec| fmt_uptime(sec as u64));
         }
@@ -142,7 +147,11 @@ impl DetailSample {
         if !d.wifi_busy {
             changed |= update_sample(&mut d.wifi_up, self.wifi_up);
             changed |= update_sample(&mut d.wifi_ip, self.ip);
-            let ssid = if self.wifi_up { self.ssid } else { String::new() };
+            let ssid = if self.wifi_up {
+                self.ssid
+            } else {
+                String::new()
+            };
             changed |= update_sample(&mut d.wifi_ssid, ssid);
         }
         changed |= update_sample(&mut d.wifi_aps, self.aps);
@@ -154,7 +163,9 @@ impl DetailSample {
 // Polling a battery reading must not clone every Wi-Fi/BT device and
 // string on the UI thread. Always apply all fields even after a change.
 fn update_sample<T: PartialEq>(slot: &mut T, value: T) -> bool {
-    if *slot == value { return false; }
+    if *slot == value {
+        return false;
+    }
     *slot = value;
     true
 }
@@ -166,12 +177,19 @@ fn detail_sample_reports_only_display_changes_and_preserves_busy_wifi() {
     d.wifi_busy = true;
     d.wifi_ssid = "pending".into();
     let update = || DetailSample {
-        card: Some((17, 31)), data: Some((41, 62)), wifi_scanning: true,
-        wifi_up: true, ssid: "connected".into(), ip: "local".into(),
+        card: Some((17, 31)),
+        data: Some((41, 62)),
+        wifi_scanning: true,
+        wifi_up: true,
+        ssid: "connected".into(),
+        ip: "local".into(),
         ..DetailSample::default()
     };
     assert!(update().apply(d));
-    assert_eq!((d.card_used, d.card_total, d.data_used, d.data_total), (17, 31, 41, 62));
+    assert_eq!(
+        (d.card_used, d.card_total, d.data_used, d.data_total),
+        (17, 31, 41, 62)
+    );
     assert_eq!(d.wifi_ssid, "pending");
     assert!(d.wifi_scanning);
     assert!(!update().apply(d));
@@ -201,7 +219,11 @@ pub(super) struct Poller {
 }
 
 impl Poller {
-    pub(super) fn new(sh: &mut Shell, net: Arc<Mutex<NetState>>, charge_pct: Arc<std::sync::atomic::AtomicI32>) -> Poller {
+    pub(super) fn new(
+        sh: &mut Shell,
+        net: Arc<Mutex<NetState>>,
+        charge_pct: Arc<std::sync::atomic::AtomicI32>,
+    ) -> Poller {
         let serial = std::fs::read_to_string("/proc/cpuinfo")
             .ok()
             .and_then(|s| {
@@ -224,11 +246,15 @@ impl Poller {
                 let t = shell::telemetry::start();
                 let sample = DetailSample::read(&net, slow);
                 shell::telemetry::finish(t, "worker", "poll_detail", 0, 1, 0, true);
-                if publish.send(sample).is_err() { break; }
+                if publish.send(sample).is_err() {
+                    break;
+                }
             }
         });
         let mut p = Poller {
-            request, results, sampling: false,
+            request,
+            results,
+            sampling: false,
             t_fast: now - Duration::from_secs(10),
             t_clock: now - Duration::from_secs(100),
             t_slow: now - Duration::from_secs(100),
@@ -239,13 +265,14 @@ impl Poller {
         };
         std::thread::spawn(move || {
             background_priority();
-            let mut history=shell::board::InputHistory::default();
-            let origin=Instant::now();
+            let mut history = shell::board::InputHistory::default();
+            let origin = Instant::now();
             // 充电上限：启动时读一次节点基线，之后每 2 秒只按结论写。
             let baseline = system::charge::read();
             let release_ua = system::charge::release_value(baseline);
             let mut limiter = system::power::Limiter::new(system::charge::percent(
-                charge_pct.load(std::sync::atomic::Ordering::Relaxed)));
+                charge_pct.load(std::sync::atomic::Ordering::Relaxed),
+            ));
             let mut pct = charge_pct.load(std::sync::atomic::Ordering::Relaxed);
             // 真实停充状态看 step_charging_enabled（0 为已停充）。旧版本曾把
             // charge_control_limit 写成 0，那不是停充；发现遗留 0 时置 None，
@@ -261,17 +288,23 @@ impl Poller {
                 // Sysfs may initiate synchronous I2C transfers. Prefer a quiet
                 // window, but continue reporting battery on long drags.
                 for _ in 0..12 {
-                    if !ui_busy() { break; }
+                    if !ui_busy() {
+                        break;
+                    }
                     std::thread::sleep(Duration::from_millis(175));
                 }
-                let plugged=read_i64("/sys/class/power_supply/fusb302-typec-source-power/online")==Some(1);
-                let mut bus=peripherals::bus(plugged);
+                let plugged = read_i64("/sys/class/power_supply/fusb302-typec-source-power/online")
+                    == Some(1);
+                let mut bus = peripherals::bus(plugged);
                 let dac_active = plugged && bus.dac;
-                history.observe(&mut bus,origin.elapsed().as_secs());
-                let capacity=read_i64("/sys/class/power_supply/battery/capacity")
-                    .map(|v| v.clamp(0, 100) as i32).unwrap_or(-1);
-                let temp_c=read_i64("/sys/class/power_supply/mp2731-charger/temp")
-                    .filter(|v|(-50..=150).contains(v)).map(|v|v as i32*10).unwrap_or(i32::MIN);
+                history.observe(&mut bus, origin.elapsed().as_secs());
+                let capacity = read_i64("/sys/class/power_supply/battery/capacity")
+                    .map(|v| v.clamp(0, 100) as i32)
+                    .unwrap_or(-1);
+                let temp_c = read_i64("/sys/class/power_supply/mp2731-charger/temp")
+                    .filter(|v| (-50..=150).contains(v))
+                    .map(|v| v as i32 * 10)
+                    .unwrap_or(i32::MIN);
                 let pd = system::pd::read();
                 let now_pct = charge_pct.load(std::sync::atomic::Ordering::Relaxed);
                 if now_pct != pct {
@@ -294,7 +327,14 @@ impl Poller {
                     (applied != Some(false)).then_some(false)
                 } else {
                     system::charge::decide(
-                        system::charge::Sample { plugged, capacity, temp_c }, &mut limiter, applied)
+                        system::charge::Sample {
+                            plugged,
+                            capacity,
+                            temp_c,
+                        },
+                        &mut limiter,
+                        applied,
+                    )
                 };
                 // 限流档与真实 ENABLE 已一致时 decide 返回 None；但如果
                 // charge_control_limit 因旧版遗留或恢复失败留在错误值（尤其 0
@@ -315,43 +355,69 @@ impl Poller {
                             system::event::report(
                                 at,
                                 system::event::Kind::Power,
-                                if limit { "charge_limit" } else { "charge_release" },
-                                system::charge::line(system::charge::percent(pct),
-                                    system::charge::Sample { plugged, capacity, temp_c }, limit),
+                                if limit {
+                                    "charge_limit"
+                                } else {
+                                    "charge_release"
+                                },
+                                system::charge::line(
+                                    system::charge::percent(pct),
+                                    system::charge::Sample {
+                                        plugged,
+                                        capacity,
+                                        temp_c,
+                                    },
+                                    limit,
+                                ),
                             );
                         }
                         // 写失败不改 applied，下一轮重试；事件里带读回的实测值。
                         Err(e) => {
-                            system::event::report(at, system::event::Kind::Power,
-                                "charge_fail", e);
+                            system::event::report(at, system::event::Kind::Power, "charge_fail", e);
                         }
                     }
                 }
                 // 供电协商：只在结论变化时记一条。电压在 4.92/4.98 V 之间
                 // 每 2 秒跳一次，直接比摘要会把日志刷爆，所以比稳定签名。
                 if Some(pd.signature()) != pd_sig {
-                    system::event::report(monotonic_us() / 1000,
-                        system::event::Kind::Power, "pd_change", pd.summary());
+                    system::event::report(
+                        monotonic_us() / 1000,
+                        system::event::Kind::Power,
+                        "pd_change",
+                        pd.summary(),
+                    );
                     pd_sig = Some(pd.signature());
                 }
                 // 联动：只有建立 PD 契约时才按对端声明的电流设输入限流。
                 // 没有契约就不动内核已经固定好的 2 A。
                 if let Err(e) = pd.apply_input_limit() {
-                    system::event::report(monotonic_us() / 1000,
-                        system::event::Kind::Power, "pd_limit_fail", e);
+                    system::event::report(
+                        monotonic_us() / 1000,
+                        system::event::Kind::Power,
+                        "pd_limit_fail",
+                        e,
+                    );
                 }
                 let sample = BatterySample {
-                    plugged, bus, capacity, limited: !dac_active && applied == Some(true),
-                    usb_dac: dac_active, pd_line: pd.summary(), pd_ok: pd.pd(),
+                    plugged,
+                    bus,
+                    capacity,
+                    limited: !dac_active && applied == Some(true),
+                    usb_dac: dac_active,
+                    pd_line: pd.summary(),
+                    pd_ok: pd.pd(),
                     charging: read_trim("/sys/class/power_supply/battery/status")
                         .is_some_and(|s| s == "Charging"),
                     voltage_mv: read_i64("/sys/class/power_supply/battery/voltage_now")
-                        .map(|v| (v / 1000) as i32).unwrap_or(-1),
+                        .map(|v| (v / 1000) as i32)
+                        .unwrap_or(-1),
                     temp_c,
                 };
                 shell::telemetry::finish(t, "worker", "poll_battery", 0, 1, 0, true);
                 // 通道满时跳过本次发布；下一轮 2 秒采样会覆盖。
-                if let Err(crate::ui_sync::TrySendError::Disconnected(_)) = battery_tx.try_send(sample) {
+                if let Err(crate::ui_sync::TrySendError::Disconnected(_)) =
+                    battery_tx.try_send(sample)
+                {
                     break;
                 }
                 std::thread::sleep(Duration::from_secs(2));
@@ -378,14 +444,23 @@ impl Poller {
         let t_recv = Instant::now();
         let battery = self.battery_rx.try_recv().ok();
         let result = self.results.try_recv().ok();
-        if result.is_some() { self.sampling = false; }
+        if result.is_some() {
+            self.sampling = false;
+        }
         let busy_expired = self.busy_until.is_some_and(|t| now >= t);
         let slow_due = force || now >= self.t_slow;
-        if detailed && !self.sampling && (slow_due || now >= self.t_fast)
-            && (force || !ui_busy() || now.saturating_duration_since(self.t_fast) >= Duration::from_secs(3)) {
+        if detailed
+            && !self.sampling
+            && (slow_due || now >= self.t_fast)
+            && (force
+                || !ui_busy()
+                || now.saturating_duration_since(self.t_fast) >= Duration::from_secs(3))
+        {
             self.sampling = self.request.try_send(slow_due).is_ok();
             self.t_fast = now + Duration::from_secs(2);
-            if slow_due { self.t_slow = now + Duration::from_secs(5); }
+            if slow_due {
+                self.t_slow = now + Duration::from_secs(5);
+            }
         }
         let clock_due = force || now >= self.t_clock;
         let recv_us = t_recv.elapsed().as_micros() as u64;
@@ -399,10 +474,14 @@ impl Poller {
             changed |= update_sample(&mut sh.device.bus, sample.bus);
             if sample.capacity >= 0 {
                 changed |= update_sample(&mut sh.device.battery, sample.capacity);
-                let unix=sh.wall();
-                if unix>0{
-                    let hour=(unix as i64+shell::zones::offset(sh.prefs.get("zone4"),unix as i64) as i64).div_euclid(3600);
-                    if sh.prefs.sample(hour,sample.capacity,sample.charging){sh.save_prefs()}
+                let unix = sh.wall();
+                if unix > 0 {
+                    let hour = (unix as i64
+                        + shell::zones::offset(sh.prefs.get("zone4"), unix as i64) as i64)
+                        .div_euclid(3600);
+                    if sh.prefs.sample(hour, sample.capacity, sample.charging) {
+                        sh.save_prefs()
+                    }
                 }
             }
             let d = &mut sh.device;
@@ -418,7 +497,9 @@ impl Poller {
         let batt_us = t_batt.elapsed().as_micros() as u64;
         let t_res = Instant::now();
         if let Some(sample) = result {
-            if detailed { changed |= sample.apply(&mut sh.device); }
+            if detailed {
+                changed |= sample.apply(&mut sh.device);
+            }
         }
         if let Some(t) = self.busy_until {
             if now >= t {
@@ -429,7 +510,7 @@ impl Poller {
         let res_us = t_res.elapsed().as_micros() as u64;
         let t_clk = Instant::now();
         if clock_due {
-            self.t_clock = now + Duration::from_secs(60-sh.wall().rem_euclid(60) as u64);
+            self.t_clock = now + Duration::from_secs(60 - sh.wall().rem_euclid(60) as u64);
             let time = std::mem::take(&mut sh.device.time);
             let date = std::mem::take(&mut sh.device.date_line);
             sh.refresh_clock();

@@ -36,7 +36,9 @@ impl Shell {
         (lib.draw_serial == self.draw_serial && self.draw_serial != 0).then_some(lib)
     }
 
-    pub(crate) fn input_visible(&self) -> bool { self.input.active() }
+    pub(crate) fn input_visible(&self) -> bool {
+        self.input.active()
+    }
 
     /// Charge a shared full-size image to current_cover only. While waiting for a
     /// different track, its placeholder and the previous cover can both be live.
@@ -45,47 +47,118 @@ impl Shell {
         let art = self.art.as_ref();
         let other = art.filter(|a| !current.is_some_and(|px| Arc::ptr_eq(px, &a.big)));
         let bytes = crate::canvas::PIXEL_BYTES;
-        (current.map_or(0, |px| px.len() * bytes),
-         other.map_or(0, |a| a.big.len() * bytes),
-         art.and_then(|a| a.player.get()).map_or(0, |p| p.len() * bytes))
+        (
+            current.map_or(0, |px| px.len() * bytes),
+            other.map_or(0, |a| a.big.len() * bytes),
+            art.and_then(|a| a.player.get())
+                .map_or(0, |p| p.len() * bytes),
+        )
     }
 
     pub(super) fn adjacent_bytes(&self) -> usize {
-        self.adjacent_covers.iter().filter_map(|a| a.image.as_ref())
-            .map(|c| c.px.len() * crate::canvas::PIXEL_BYTES).sum()
+        self.adjacent_covers
+            .iter()
+            .filter_map(|a| a.image.as_ref())
+            .map(|c| c.px.len() * crate::canvas::PIXEL_BYTES)
+            .sum()
     }
 
     pub(crate) fn record_cache_sizes(&self) {
         let generation = self.tracks_revision;
-        let buffers = [&self.home_snap, &self.home_dim_snap, &self.snap,
-                       &self.home_spares[0], &self.home_spares[1]];
-        let bytes = buffers.iter().map(|s| s.as_ref().map_or(0, |p| p.len() * crate::canvas::PIXEL_BYTES)).sum::<usize>()
+        let buffers = [
+            &self.home_snap,
+            &self.home_dim_snap,
+            &self.snap,
+            &self.home_spares[0],
+            &self.home_spares[1],
+        ];
+        let bytes = buffers
+            .iter()
+            .map(|s| {
+                s.as_ref()
+                    .map_or(0, |p| p.len() * crate::canvas::PIXEL_BYTES)
+            })
+            .sum::<usize>()
             + self.home_filter.capacity() * crate::canvas::PIXEL_BYTES
-            + self.last_frames.iter().map(|(_, p)| p.bytes()).sum::<usize>()
-            + self.snap_cache.iter().map(|(_,p)| p.len() * crate::canvas::PIXEL_BYTES).sum::<usize>();
-        let count = buffers.iter().filter(|s| s.is_some()).count() + self.last_frames.len() + self.snap_cache.len();
+            + self
+                .last_frames
+                .iter()
+                .map(|(_, p)| p.bytes())
+                .sum::<usize>()
+            + self
+                .snap_cache
+                .iter()
+                .map(|(_, p)| p.len() * crate::canvas::PIXEL_BYTES)
+                .sum::<usize>();
+        let count = buffers.iter().filter(|s| s.is_some()).count()
+            + self.last_frames.len()
+            + self.snap_cache.len();
         telemetry::count("cache", "snapshots", generation, count, bytes);
-        telemetry::count("cache", "window_strips", generation, usize::from(self.window_loan.is_some()),
-                         self.window_strips.capacity() * crate::canvas::PIXEL_BYTES);
+        telemetry::count(
+            "cache",
+            "window_strips",
+            generation,
+            usize::from(self.window_loan.is_some()),
+            self.window_strips.capacity() * crate::canvas::PIXEL_BYTES,
+        );
         let (cards, pixels) = self.switcher.thumbnail_usage();
         telemetry::count("cache", "recent_cards", generation, cards, pixels);
-        telemetry::count("queue", "state_writer", generation,
-                         usize::from(self.state_writer.as_ref().is_some_and(|w| w.pending())), 0);
+        telemetry::count(
+            "queue",
+            "state_writer",
+            generation,
+            usize::from(self.state_writer.as_ref().is_some_and(|w| w.pending())),
+            0,
+        );
         let (cover, art, scaled) = self.cover_cache_bytes();
-        telemetry::count("cache", "current_cover", self.cover_revision, usize::from(cover != 0), cover);
-        telemetry::count("cache", "adjacent_covers", generation, self.adjacent_covers.len(), self.adjacent_bytes());
-        telemetry::count("cache", "player_art", self.cover_revision, usize::from(art != 0), art);
-        telemetry::count("cache", "scaled_player_art", generation, usize::from(scaled != 0), scaled);
-        if let Some(lib) = self.slot(Route::Library).and_then(|i| self.apps[i].as_ref())
-            .and_then(|app| app.as_any()).and_then(|a| a.downcast_ref::<LibraryApp>()) {
+        telemetry::count(
+            "cache",
+            "current_cover",
+            self.cover_revision,
+            usize::from(cover != 0),
+            cover,
+        );
+        telemetry::count(
+            "cache",
+            "adjacent_covers",
+            generation,
+            self.adjacent_covers.len(),
+            self.adjacent_bytes(),
+        );
+        telemetry::count(
+            "cache",
+            "player_art",
+            self.cover_revision,
+            usize::from(art != 0),
+            art,
+        );
+        telemetry::count(
+            "cache",
+            "scaled_player_art",
+            generation,
+            usize::from(scaled != 0),
+            scaled,
+        );
+        if let Some(lib) = self
+            .slot(Route::Library)
+            .and_then(|i| self.apps[i].as_ref())
+            .and_then(|app| app.as_any())
+            .and_then(|a| a.downcast_ref::<LibraryApp>())
+        {
             lib.record_cache_sizes();
         }
     }
 
     /// Explicit use (rendering an app, navigation or input) can start it.
-    pub(super) fn with_app<R>(&mut self, route: Route, f: impl FnOnce(&mut dyn App, &mut Shell) -> R) -> Option<R> {
+    pub(super) fn with_app<R>(
+        &mut self,
+        route: Route,
+        f: impl FnOnce(&mut dyn App, &mut Shell) -> R,
+    ) -> Option<R> {
         let i = self.slot(route)?;
-        if self.borrowed[i] { return None; }
+        if self.borrowed[i] {
+            return None;
+        }
         if self.apps[i].is_none() {
             self.retired.retain(|app| app.id() != route);
             if route == Route::Library {
@@ -102,11 +175,17 @@ impl Shell {
     }
 
     /// Polling, cleanup and shared services must never relaunch a closed page.
-    pub(super) fn with_live_app<R>(&mut self, route: Route, f: impl FnOnce(&mut dyn App, &mut Shell) -> R) -> Option<R> {
+    pub(super) fn with_live_app<R>(
+        &mut self,
+        route: Route,
+        f: impl FnOnce(&mut dyn App, &mut Shell) -> R,
+    ) -> Option<R> {
         let i = self.slot(route)?;
         let mut app = self.apps[i].take()?;
         self.borrowed[i] = true;
-        if route == Route::Library { app.set_art_paper(self.prefs.get("paper")); }
+        if route == Route::Library {
+            app.set_art_paper(self.prefs.get("paper"));
+        }
         let r = f(app.as_mut(), self);
         self.borrowed[i] = false;
         self.apps[i] = Some(app);
@@ -120,14 +199,18 @@ impl Shell {
     }
 
     pub(super) fn retire_app(&mut self, route: Route) {
-        if route == Route::Home { return; }
+        if route == Route::Home {
+            return;
+        }
         let Some(i) = self.slot(route) else { return };
         if let Some(app) = self.apps[i].take() {
             // The departure still draws its own preview. Free large lists
             // and shut down workers at rest, outside the release frame.
             self.retired.push(app);
         }
-        if self.prefetch == Some(route) { self.prefetch = None; }
+        if self.prefetch == Some(route) {
+            self.prefetch = None;
+        }
         if self.window_loan.is_some_and(|(r, _)| r == route) {
             self.window_strips.clear();
         } else if self.snap_route == Some(route) {
@@ -137,22 +220,33 @@ impl Shell {
         self.snap_retry.retain(|(r, _)| *r != route);
         self.snap_cache.retain(|(r, _)| *r != route);
         self.last_frames.retain(|(r, _)| *r != route);
-        if route == Route::Library { self.last_library_capture = None; }
+        if route == Route::Library {
+            self.last_library_capture = None;
+        }
         if route == Route::NowPlaying {
-            if let Some(art) = &mut self.art { art.player.take(); }
+            if let Some(art) = &mut self.art {
+                art.player.take();
+            }
             self.adjacent_covers.clear();
             self.player_cover_pending = false;
         }
         if route == Route::Settings {
             self.prefs.audition = None;
             self.lamp_clear();
-            if self.last_lab { eq::monitor(None); self.last_lab = false; }
+            if self.last_lab {
+                eq::monitor(None);
+                self.last_lab = false;
+            }
         }
     }
 
     pub(super) fn collect_retired(&mut self) {
-        if self.drag == Drag::None && !self.switcher.animating() && self.surface.is_none()
-            && self.detail.is_none() && self.modal_anim.is_none() {
+        if self.drag == Drag::None
+            && !self.switcher.animating()
+            && self.surface.is_none()
+            && self.detail.is_none()
+            && self.modal_anim.is_none()
+        {
             self.retired.clear();
         }
     }

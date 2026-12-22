@@ -27,10 +27,7 @@ impl Script {
                 continue;
             }
             let (body, at) = match part.rsplit_once('@') {
-                Some((b, a)) => (
-                    b,
-                    a.parse::<u64>().unwrap_or(0),
-                ),
+                Some((b, a)) => (b, a.parse::<u64>().unwrap_or(0)),
                 None => (part, 0),
             };
             let (kind, args) = match body.split_once(':') {

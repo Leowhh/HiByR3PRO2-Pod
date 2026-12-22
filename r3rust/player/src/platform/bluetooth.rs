@@ -1,6 +1,6 @@
 // All radio work is serialized outside the render and audio threads.
 // A BlueZ ACL connection alone is not a playback route.
-use crate::{media::Wireless, shell::BtDevice};
+use crate::{media::Wireless, platform::board::BtDevice};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, Instant};

@@ -15,12 +15,13 @@ impl Shell {
         if let Some(Some(r)) = self.with_app(Route::Home, |app, _host| app.home_slot(route)) {
             return r;
         }
-        self.with_live_app(route, |app, _host| app.origin()).unwrap_or(Rect {
-            x: 272,
-            y: 528,
-            w: 112,
-            h: 112,
-        })
+        self.with_live_app(route, |app, _host| app.origin())
+            .unwrap_or(Rect {
+                x: 272,
+                y: 528,
+                w: 112,
+                h: 112,
+            })
     }
 
     /// APP 图标所在的桌面页（目前只有一页）。
@@ -29,19 +30,34 @@ impl Shell {
     }
 
     pub(super) fn sheet_rect(&self) -> Rect {
-        let y = if self.sheet_bottom { pixels(1024-self.sheet_p,H) }
-            else { pixels(self.sheet_p,SHEET_H)-SHEET_H };
-        Rect { x: 0, y, w: W, h: SHEET_H }
+        let y = if self.sheet_bottom {
+            pixels(1024 - self.sheet_p, H)
+        } else {
+            pixels(self.sheet_p, SHEET_H) - SHEET_H
+        };
+        Rect {
+            x: 0,
+            y,
+            w: W,
+            h: SHEET_H,
+        }
     }
 
-    pub(super) fn move_sheet(&mut self, start:i32, dy:i32) {
-        self.sheet_p = if self.sheet_bottom { follow(start,-dy,H) }
-            else { follow(start,dy,SHEET_H) };
+    pub(super) fn move_sheet(&mut self, start: i32, dy: i32) {
+        self.sheet_p = if self.sheet_bottom {
+            follow(start, -dy, H)
+        } else {
+            follow(start, dy, SHEET_H)
+        };
     }
 
-    pub(super) fn set_sheet_slider(&mut self, vol:bool, r:Rect, x:i32) {
-        let v = ((x-r.x)*100/r.w).clamp(0,100);
-        if vol { self.set_vol(v) } else { self.set_bright(v.max(5)) }
+    pub(super) fn set_sheet_slider(&mut self, vol: bool, r: Rect, x: i32) {
+        let v = ((x - r.x) * 100 / r.w).clamp(0, 100);
+        if vol {
+            self.set_vol(v)
+        } else {
+            self.set_bright(v.max(5))
+        }
     }
 
     // ---- 动画 ------------------------------------------------------------
@@ -62,7 +78,11 @@ impl Shell {
             route,
             rect,
             p: 0,
-            anim: if ready { Some(Spring::new(0, 1024, 0, now)) } else { None },
+            anim: if ready {
+                Some(Spring::new(0, 1024, 0, now))
+            } else {
+                None
+            },
         });
     }
 
@@ -91,9 +111,18 @@ impl Shell {
                 self.record_current(true);
             }
         }
-        let duration = if speed == 0 && (target-self.modal_p).abs() == 1024 { MODAL_MS }
-            else { 112 + (target-self.modal_p).unsigned_abs() as u64 * 148 / 1024 };
-        self.modal_anim = Some(Release::timed(self.modal_p,target,speed*1024/H,now,duration));
+        let duration = if speed == 0 && (target - self.modal_p).abs() == 1024 {
+            MODAL_MS
+        } else {
+            112 + (target - self.modal_p).unsigned_abs() as u64 * 148 / 1024
+        };
+        self.modal_anim = Some(Release::timed(
+            self.modal_p,
+            target,
+            speed * 1024 / H,
+            now,
+            duration,
+        ));
     }
 
     pub(super) fn close_modal(&mut self, now: u64) {
@@ -104,7 +133,11 @@ impl Shell {
         self.modal_anim = None;
         self.shared_track = None;
         self.modal_p = target;
-        self.route = if target == 1024 { Route::NowPlaying } else { self.modal_from };
+        self.route = if target == 1024 {
+            Route::NowPlaying
+        } else {
+            self.modal_from
+        };
         // Register the player even if the user collapses it before ever
         // opening Recents. Returning promotes the underlying app in turn.
         self.record_current(true);
@@ -130,7 +163,7 @@ impl Shell {
         }
         let route = self.route;
         self.record_current(true);
-        self.player_link=None;
+        self.player_link = None;
         if route == Route::NowPlaying {
             self.modal_p = 0;
         }
@@ -155,17 +188,21 @@ impl Shell {
             self.route = route;
             self.home_page = Self::app_page(route);
             self.page_off = -self.home_page * W;
-            if route == Route::NowPlaying { self.modal_p = 1024; }
+            if route == Route::NowPlaying {
+                self.modal_p = 1024;
+            }
         } else {
             self.route = Route::Home;
-            if route == Route::NowPlaying { self.modal_p = 0; }
+            if route == Route::NowPlaying {
+                self.modal_p = 0;
+            }
         }
     }
 
     pub(super) fn finish_detail(&mut self, to: i32) {
         self.detail = None;
         if to == W {
-            self.with_app(self.route, |app,h| app.back(h));
+            self.with_app(self.route, |app, h| app.back(h));
             self.parent_frame = None;
         }
     }
@@ -186,14 +223,20 @@ impl Shell {
                 self.page_off = t.value(now);
             }
         }
-        if self.detail.as_ref().is_some_and(|d| d.route!=self.route) {self.detail=None;}
-        if let Some(t)=self.detail.as_ref().and_then(|d| d.release) {
+        if self.detail.as_ref().is_some_and(|d| d.route != self.route) {
+            self.detail = None;
+        }
+        if let Some(t) = self.detail.as_ref().and_then(|d| d.release) {
             if t.done(now) {
                 self.finish_detail(t.to);
-            } else if let Some(d)=self.detail.as_mut() { d.dx=t.value(now); }
+            } else if let Some(d) = self.detail.as_mut() {
+                d.dx = t.value(now);
+            }
         }
         self.tick_switcher(now);
-        if !self.switcher.active() { self.tick_apps(now); }
+        if !self.switcher.active() {
+            self.tick_apps(now);
+        }
         self.input.tick(now);
         if let Some(t) = self.modal_anim {
             if t.done(now) {
@@ -207,7 +250,9 @@ impl Shell {
             if t.done(now) {
                 self.sheet_p = t.to;
                 // A bottom-corner panel must still close towards its origin.
-                if t.to == 0 { self.sheet_bottom = false; }
+                if t.to == 0 {
+                    self.sheet_bottom = false;
+                }
                 self.sheet_anim = None;
             } else {
                 self.sheet_p = t.value(now);

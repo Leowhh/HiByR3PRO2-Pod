@@ -131,7 +131,7 @@ impl Converter {
     }
 }
 
-pub(super) struct Stream {
+pub(in crate::audio) struct Stream {
     path: String,
     child: Option<Child>,
     convert: Converter,
@@ -139,7 +139,7 @@ pub(super) struct Stream {
     written: usize,
 }
 impl Stream {
-    pub(super) fn new(e: Wireless, ch: u32, rate: u32, wide: bool) -> Option<Self> {
+    pub(in crate::audio) fn new(e: Wireless, ch: u32, rate: u32, wide: bool) -> Option<Self> {
         if !(1..=2).contains(&ch) || !(8000..=384000).contains(&rate) {
             return None;
         }
@@ -173,7 +173,7 @@ impl Stream {
         self.child = Some(child);
         Ok(())
     }
-    pub(super) fn send(&mut self, data: &[u8], st: &Shared) -> bool {
+    pub(in crate::audio) fn send(&mut self, data: &[u8], st: &Shared) -> bool {
         // Temporarily borrow the conversion buffer independently so that
         // a retry can reuse these exact samples without advancing phase.
         let mut buffer = std::mem::take(&mut self.buffer);
@@ -287,10 +287,10 @@ impl Stream {
     }
     // Keep the transport open across seeks. Reopening while BlueALSA
     // is releasing the same PCM can return EBUSY on the first write.
-    pub(super) fn seek(&mut self) {
+    pub(in crate::audio) fn seek(&mut self) {
         self.convert.reset();
     }
-    pub(super) fn stop(&mut self, drain: bool) -> i32 {
+    pub(in crate::audio) fn stop(&mut self, drain: bool) -> i32 {
         self.convert.reset();
         let Some(mut child) = self.child.take() else {
             return 0;

@@ -1,10 +1,10 @@
 //! Nonblocking diagnostic log, frame probe and fixed-width trace export.
 
+use crate::platform::evdev::realtime_us;
 use std::os::raw::c_int;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
-use crate::platform::evdev::realtime_us;
 
 pub(super) static UX_EXPORT_REQUESTED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
@@ -46,7 +46,10 @@ pub(super) fn open_ui_diag(path: &str, startup: bool) -> std::io::Result<(std::f
     } else if !startup && size >= UI_DIAG_LIMIT {
         std::fs::rename(path, format!("{path}.part"))?;
     }
-    let file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
     let size = file.metadata()?.len();
     Ok((file, size))
 }
@@ -64,9 +67,7 @@ pub(super) fn ui_diag_fmt(args: std::fmt::Arguments) {
     use std::sync::OnceLock;
     static SINK: OnceLock<std::sync::Mutex<String>> = OnceLock::new();
     static STARTED: OnceLock<()> = OnceLock::new();
-    let sink = SINK.get_or_init(|| {
-        std::sync::Mutex::new(String::with_capacity(16 * 1024))
-    });
+    let sink = SINK.get_or_init(|| std::sync::Mutex::new(String::with_capacity(16 * 1024)));
     STARTED.get_or_init(|| {
         let _ = std::thread::Builder::new()
             .name("ui-diag".to_string())
@@ -94,7 +95,9 @@ pub(super) fn ui_diag_fmt(args: std::fmt::Arguments) {
                     // with asset reads on synchronous flash. Never hold the
                     // producer lock while waiting, and bound continuous input.
                     for _ in 0..24 {
-                        if !ui_busy() { break; }
+                        if !ui_busy() {
+                            break;
+                        }
                         std::thread::sleep(Duration::from_millis(25));
                     }
                     if file.as_ref().is_some_and(|(_, n)| *n >= UI_DIAG_LIMIT) {
@@ -124,7 +127,12 @@ pub(super) fn thread_faults() -> (u64, u64, u64, u64) {
     let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
     let ok = unsafe { libc::getrusage(1, &mut ru) } == 0;
     if ok {
-        (ru.ru_minflt as u64, ru.ru_majflt as u64, ru.ru_nvcsw as u64, ru.ru_nivcsw as u64)
+        (
+            ru.ru_minflt as u64,
+            ru.ru_majflt as u64,
+            ru.ru_nvcsw as u64,
+            ru.ru_nivcsw as u64,
+        )
     } else {
         (0, 0, 0, 0)
     }
@@ -157,7 +165,9 @@ impl UxFrame {
                 cursor += 1;
                 *byte = (bits & 127) as u8;
                 bits >>= 7;
-                if bits == 0 { break; }
+                if bits == 0 {
+                    break;
+                }
                 *byte |= 128;
             }
         }
@@ -177,7 +187,9 @@ impl UxFrame {
                 let byte = bytes[cursor];
                 cursor += 1;
                 bits |= u64::from(byte & 127) << shift;
-                if byte < 128 { break; }
+                if byte < 128 {
+                    break;
+                }
                 shift += 7;
             }
             (bits >> 1) as i64 ^ -((bits & 1) as i64)
@@ -190,7 +202,10 @@ pub(super) const UX_FRAME_HEADER: &str = "seq,now_ms,since_present_us,prior_to_l
 // route_code 与 Route 声明顺序一致：Home=0,Library=1,NowPlaying=2,
 // Settings=3,Connect=4,Battery=5,Clock=6,Storage=7,About=8。
 
-pub(super) fn write_ux_frames(out: &mut impl std::io::Write, frames: &std::collections::VecDeque<UxFrame>) -> std::io::Result<()> {
+pub(super) fn write_ux_frames(
+    out: &mut impl std::io::Write,
+    frames: &std::collections::VecDeque<UxFrame>,
+) -> std::io::Result<()> {
     writeln!(out, "{UX_FRAME_HEADER}")?;
     for rec in frames {
         for (i, value) in rec.unpack().iter().enumerate() {
@@ -204,9 +219,16 @@ pub(super) fn write_ux_frames(out: &mut impl std::io::Write, frames: &std::colle
     out.flush()
 }
 
-pub(super) fn export_ux_frames(path: &Path, frames: &std::collections::VecDeque<UxFrame>, dropped: u64) {
+pub(super) fn export_ux_frames(
+    path: &Path,
+    frames: &std::collections::VecDeque<UxFrame>,
+    dropped: u64,
+) {
     let result = std::fs::File::create(path).and_then(|file| {
-        write_ux_frames(&mut std::io::BufWriter::with_capacity(16 * 1024, file), frames)
+        write_ux_frames(
+            &mut std::io::BufWriter::with_capacity(16 * 1024, file),
+            frames,
+        )
     });
     if result.is_err() {
         eprintln!("uxframes export failed path={}", path.display());
@@ -225,4 +247,3 @@ pub(super) fn ui_busy() -> bool {
     let last = LAST_MOTION.load(Ordering::Relaxed);
     last != 0 && (monotonic_us() as u32).wrapping_sub(last) < 120_000
 }
-
