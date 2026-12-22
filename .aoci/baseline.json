@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-12-10T14:42:46Z",
-  "updated_at": "2026-12-22T08:46:41Z",
+  "updated_at": "2026-12-22T09:12:27Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -100,9 +100,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "c703986dc711010b56268049db0fca1b97c71bbbab47a875be4f5cf8d7423ab1",
-      "size": 205868,
-      "normalized_sha256": "c703986dc711010b56268049db0fca1b97c71bbbab47a875be4f5cf8d7423ab1"
+      "sha256": "c3894b36c867c2b2ba460e5eb3b00bfcddbddb3af7a25a4d76229c0ebffc4c9a",
+      "size": 206034,
+      "normalized_sha256": "c3894b36c867c2b2ba460e5eb3b00bfcddbddb3af7a25a4d76229c0ebffc4c9a"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -118,9 +118,9 @@
     },
     "docs/DEV-BOARD.md": {
       "role": "index",
-      "sha256": "3b2a17d5407a316640ec0d2190f9869a3dfa9ce12a5da9bb91847fec4fd5c4e3",
-      "size": 67500,
-      "normalized_sha256": "3b2a17d5407a316640ec0d2190f9869a3dfa9ce12a5da9bb91847fec4fd5c4e3"
+      "sha256": "a81da7de266c982de8a8ea4b5c0853d23cd883d52d9955751846601534e7b447",
+      "size": 67590,
+      "normalized_sha256": "a81da7de266c982de8a8ea4b5c0853d23cd883d52d9955751846601534e7b447"
     },
     "docs/PRD-播放器-功能与迭代计划.md": {
       "role": "index",
@@ -1636,15 +1636,15 @@
     },
     "docs/r147.md": {
       "role": "index",
-      "sha256": "bea5df238b162f290e67ed71d91115ea1ec848e08b037bca9a072d19c823f199",
-      "size": 92183,
-      "normalized_sha256": "bea5df238b162f290e67ed71d91115ea1ec848e08b037bca9a072d19c823f199"
+      "sha256": "9bc806bd2e372c5f4c5bd98bafdef88b1700a5c36163910feadae0af29e015f8",
+      "size": 90704,
+      "normalized_sha256": "9bc806bd2e372c5f4c5bd98bafdef88b1700a5c36163910feadae0af29e015f8"
     },
     "docs/r150.md": {
       "role": "index",
-      "sha256": "c6660ed8b874743bf6e3e34af0cd0eb1b58f2af7d557230ee3ee0924ab19be41",
-      "size": 12538,
-      "normalized_sha256": "c6660ed8b874743bf6e3e34af0cd0eb1b58f2af7d557230ee3ee0924ab19be41"
+      "sha256": "e6a1b38912afa88d14d689432842e94a3d1af16f4d97b609948de803684190f7",
+      "size": 16046,
+      "normalized_sha256": "e6a1b38912afa88d14d689432842e94a3d1af16f4d97b609948de803684190f7"
     },
     "firmware/HiBy_R3PROII_1.6/burn/configs/mac_device.cfg": {
       "role": "index",
