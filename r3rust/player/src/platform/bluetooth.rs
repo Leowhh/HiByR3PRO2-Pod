@@ -2,7 +2,7 @@
 // A BlueZ ACL connection alone is not a playback route.
 use crate::{media::Wireless, shell::BtDevice};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, Instant};
 use std::{fs, thread};
 const CTL: &str = "/usr/bin/bluetoothctl";

@@ -2,7 +2,7 @@
 use std::path::{Path, PathBuf};
 type Entry = (PathBuf, bool, u64);
 
-pub(super) fn collect(root: &Path) -> Option<Vec<Entry>> {
+pub(crate) fn collect(root: &Path) -> Option<Vec<Entry>> {
     collect_in(root,&crate::shell::selection::Scan::default())
 }
 
@@ -143,8 +143,9 @@ pub(super) fn indexed_path(root: &Path, files: &[Entry], candidate: &Path) -> Op
 
 #[cfg(test)]
 mod tests {
-    use super::super::{
-        parse_cached, remap_snapshot, scan_tracks, Shell, Track, LEGACY_MUSIC_ROOT, MOUNT_POINT,
+    use crate::shell::Shell;
+    use crate::services::library::{
+        parse_cached, remap_snapshot, scan_tracks, Track, LEGACY_MUSIC_ROOT, MOUNT_POINT,
         MUSIC_ROOT,
     };
     use std::{fs, path::PathBuf, time::Instant};
@@ -184,12 +185,12 @@ mod tests {
         c.add("B/new.mp3","");
         c.add("A2/still-unindexed.flac","");
         let job=Scan{folders:vec!["A".into(),"B".into()],..Default::default()};
-        let (mut part,ok)=super::super::scan_with(c.0.to_str().unwrap(),&job);
+        let (mut part,ok)=crate::services::library::scan_with(c.0.to_str().unwrap(),&job);
         assert!(ok);
         assert_eq!(part.len(),4);
         assert_eq!(job.done.load(Relaxed),3);
         assert_eq!(job.total.load(Relaxed),3);
-        super::super::merge_scoped(&c.0,&job,&mut part,&old);
+        crate::services::library::merge_scoped(&c.0,&job,&mut part,&old);
         assert_eq!(part.len(),7);
         assert!(part.iter().any(|t|t.path.ends_with("top.flac")));
         assert!(part.iter().any(|t|t.path.ends_with("A2/01.wav")));
@@ -202,12 +203,12 @@ mod tests {
         let c=Card::new("cancel");
         c.add("A/a.mp3","");c.add("B/b.wav","");
         let mut job=Scan{folders:vec!["A".into(),"gone".into()],..Default::default()};
-        assert!(!super::super::scan_with(c.0.to_str().unwrap(),&job).1);
+        assert!(!crate::services::library::scan_with(c.0.to_str().unwrap(),&job).1);
         job.folders.pop();
         job.stop();
-        assert!(!super::super::scan_with(c.0.to_str().unwrap(),&job).1);
+        assert!(!crate::services::library::scan_with(c.0.to_str().unwrap(),&job).1);
         let full=Scan{full:true,..Default::default()};
-        assert!(super::super::scan_with(c.0.to_str().unwrap(),&full).1);
+        assert!(crate::services::library::scan_with(c.0.to_str().unwrap(),&full).1);
         assert_eq!(full.refreshed.load(std::sync::atomic::Ordering::Relaxed),2);
     }
     #[test]

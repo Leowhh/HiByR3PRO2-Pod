@@ -1,6 +1,6 @@
 //! Exercise the actual scene planner, routing, hit tests, search and drawing.
 //! The clock is synthetic. These tests cannot measure evdev or pan latency.
-use crate::{canvas::Canvas, font::Text, runtime::{parse_cached, MUSIC_ROOT}, shell::{Route, Shell, H, W}};
+use crate::{canvas::Canvas, font::Text, services::library::{parse_cached, MUSIC_ROOT}, shell::{Route, Shell, H, W}};
 use std::time::{Duration, Instant};
 
 #[test]

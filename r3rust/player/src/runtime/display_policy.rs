@@ -34,7 +34,7 @@ impl Wait {
     }
 }
 
-use super::{Touch, W, H};
+use crate::{platform::touch::Touch, shell::{W, H}};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TouchRoute {
@@ -141,7 +141,7 @@ impl Display {
     // A dropped report may fall *between* contacts, when Stream has no
     // active touch to cancel. A second finger can also share a SYN_REPORT.
     pub fn observe_dark(&mut self, kind: u16, code: u16, value: i32) {
-        use super::{EV_SYN, EV_ABS, ABS_MT_TRACKING_ID};
+        use crate::platform::evdev::{EV_SYN, EV_ABS, ABS_MT_TRACKING_ID};
         match (kind, code) {
             (EV_SYN, 3) => self.taps = WakeTaps::default(),
             (EV_ABS, ABS_MT_TRACKING_ID) if value >= 0 => {
@@ -261,7 +261,7 @@ mod tests {
     }
     #[test]
     fn report_loss_or_overlapping_fingers_cannot_complete_a_pair() {
-        use super::super::{EV_SYN, EV_ABS, ABS_MT_TRACKING_ID};
+        use crate::platform::evdev::{EV_SYN, EV_ABS, ABS_MT_TRACKING_ID};
         let mut d = dark();
         assert_eq!(tap(&mut d, 0, 100, 100), Ignore);
         d.observe_dark(EV_SYN, 3, 0);

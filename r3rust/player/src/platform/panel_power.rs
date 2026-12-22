@@ -1,6 +1,6 @@
 //! R3 Pro II: the Goodix framebuffer notifier samples gesture_sw on
 //! both suspend AND resume. Keep it unchanged throughout a blank cycle.
-use super::{read_trim, FBIOBLANK, FB_BLANK_UNBLANK};
+use super::{io::read_trim, framebuffer::{FBIOBLANK, FB_BLANK_UNBLANK}};
 use std::os::raw::c_int;
 
 const GESTURE: &str = "/sys/bus/i2c/devices/1-0014/gesture_sw";

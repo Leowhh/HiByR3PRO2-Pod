@@ -3,7 +3,7 @@
 use crate::canvas::Pixel;
 use crate::canvas::{rgb, Canvas};
 use crate::shell::{preferences::Preferences, timepiece};
-use super::{Fb, Text, H, W};
+use crate::{platform::framebuffer::Fb, font::Text, shell::{H, W}};
 use std::time::{Duration, Instant};
 
 const WORD: &[u8; 300 * 60] = include_bytes!("../../assets/boot/lyra.mask");

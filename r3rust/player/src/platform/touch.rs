@@ -1,5 +1,5 @@
 //! One evdev stream, one coherent position per SYN_REPORT. No move queue.
-use super::{InputEvent, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_TRACKING_ID,
+use super::evdev::{InputEvent, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_TRACKING_ID,
     BTN_TOUCH, EV_ABS, EV_KEY, EV_SYN};
 
 #[derive(Debug, PartialEq)]
