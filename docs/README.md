@@ -7,7 +7,8 @@
 | 场景 | 建议阅读顺序 |
 | --- | --- |
 | 初次接手 | [项目目录与代码导览](guides/code-map.md) → [运行原型](../README.md#先体验原型) → [测试与预览](guides/development.md) → [调试设备](guides/device.md) |
-| 安排后续优化 | [r150 开发计划与待验收项目](r150.md) → [r147 实现、实测与验收标准](r147.md) |
+| 开展当前版本开发 | [r148 开发计划](r148.md) → [开发看板](DEV-BOARD.md) → [r147 实现、实测与验收标准](r147.md) |
+| 安排后续优化 | [r150 开发计划与待验收项目](r150.md) |
 | 修改硬件相关设置 | [r140 驱动核查](hardware/drivers-r140.md) 中查 F01–F31 → [开发看板](DEV-BOARD.md) 确认后续进度 → 到对应版本源码核实 |
 | 排查高采样率断音 | [r146 音频目标、数字验证与播放中逐帧记录](hardware/audio-r146.md) |
 | 排查掉帧 | [r144 解锁长帧修复](hardware/frames-r144.md) → [r142 统一 60 fps](hardware/frames-r142.md) → [r141 播放中验收](hardware/frames-r141.md) → [r140 HGL 对照](hardware/hgl-r140.md) → [逐帧数据](measurements/) |

@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-12-10T14:42:46Z",
-  "updated_at": "2026-12-22T09:12:27Z",
+  "updated_at": "2026-12-22T09:18:57Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -100,9 +100,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "c3894b36c867c2b2ba460e5eb3b00bfcddbddb3af7a25a4d76229c0ebffc4c9a",
-      "size": 206034,
-      "normalized_sha256": "c3894b36c867c2b2ba460e5eb3b00bfcddbddb3af7a25a4d76229c0ebffc4c9a"
+      "sha256": "1d26af0dae874e28ba0aa456820ad7aeafd3bb9378b0b290dede209b219643ec",
+      "size": 206921,
+      "normalized_sha256": "1d26af0dae874e28ba0aa456820ad7aeafd3bb9378b0b290dede209b219643ec"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -118,9 +118,9 @@
     },
     "docs/DEV-BOARD.md": {
       "role": "index",
-      "sha256": "a81da7de266c982de8a8ea4b5c0853d23cd883d52d9955751846601534e7b447",
-      "size": 67590,
-      "normalized_sha256": "a81da7de266c982de8a8ea4b5c0853d23cd883d52d9955751846601534e7b447"
+      "sha256": "583a43c557cac2f4d8f4fb061e7b1b8be9a7579892e4f1b4b30e0aabd20f19ea",
+      "size": 67927,
+      "normalized_sha256": "583a43c557cac2f4d8f4fb061e7b1b8be9a7579892e4f1b4b30e0aabd20f19ea"
     },
     "docs/PRD-播放器-功能与迭代计划.md": {
       "role": "index",
@@ -148,9 +148,9 @@
     },
     "docs/README.md": {
       "role": "index",
-      "sha256": "717840d0a56ddf819e5577034fbd47a5c0ef050c97ed0d5f199bba5e29befde3",
-      "size": 2836,
-      "normalized_sha256": "717840d0a56ddf819e5577034fbd47a5c0ef050c97ed0d5f199bba5e29befde3"
+      "sha256": "db1db12bf9e64abe62808840171b19a4d605a057e0a6050114105cd36b5dec6f",
+      "size": 2929,
+      "normalized_sha256": "db1db12bf9e64abe62808840171b19a4d605a057e0a6050114105cd36b5dec6f"
     },
     "docs/archive/qa-20261211.md": {
       "role": "index",
@@ -1639,6 +1639,12 @@
       "sha256": "9bc806bd2e372c5f4c5bd98bafdef88b1700a5c36163910feadae0af29e015f8",
       "size": 90704,
       "normalized_sha256": "9bc806bd2e372c5f4c5bd98bafdef88b1700a5c36163910feadae0af29e015f8"
+    },
+    "docs/r148.md": {
+      "role": "index",
+      "sha256": "c47f13caf01d8c7d4443e42d73f7da2c1e531999c7ed3e8e411e81aa1d1d4175",
+      "size": 8034,
+      "normalized_sha256": "c47f13caf01d8c7d4443e42d73f7da2c1e531999c7ed3e8e411e81aa1d1d4175"
     },
     "docs/r150.md": {
       "role": "index",
