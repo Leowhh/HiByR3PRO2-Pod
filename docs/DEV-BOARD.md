@@ -4,7 +4,11 @@
 
 ## 开发中 · r147
 
-当前开发机运行 `5aac0856`。宿主 617 项测试通过。播放页新增 TF 卡 336×336 原尺寸预热缓存，保留原来的按需缓存。[16 组新增缓存配对](measurements/r147-covers.csv)像素和色板全部一致，缓存读取与原曲解码的中位耗时分别为 20.245 和 173.605 毫秒。测量仅覆盖已命中的样本。重启后已核对播放断点和队列。
+本轮以修复深睡恢复的 `6646bb77` 为基线，播放器重构版 `dcbe0acc` 已通过 ADB 在开发机启动。宿主含设备字体在内的 623 项测试通过。详见[工程分层](guides/code-map.md#真机播放器的分层)和[验证范围](r147.md#播放器工程重构)。
+
+### 上轮播放页缓存
+
+`5aac0856` 为缓存专项版本。宿主 617 项测试通过。播放页新增 TF 卡 336×336 原尺寸预热缓存，保留原来的按需缓存。[16 组新增缓存配对](measurements/r147-covers.csv)像素和色板全部一致，缓存读取与原曲解码的中位耗时分别为 20.245 和 173.605 毫秒。测量仅覆盖已命中的样本。重启后已核对播放断点和队列。
 
 ### 上轮首屏文字与封面
 
@@ -99,7 +103,7 @@ P4 交付（2026-12-17）：充电上限、供电协商可见与校时。
 - 结论：suspend 不是“唤不回来”，而是“唤醒后显示与 USB 恢复不完整”。原厂靠 `PM: early suspend`（面板与 fb 挂起）和 resume 后的外设重建补齐，本次只复刻了 `bt_suspend`，这部分没做。本版仍用应用级浅待机，代码不写 `/sys/power/state`。
 
 - 第二轮（全流程复刻，成功）：脚本 `early（可选电源键熄屏）→ bt_suspend → arm 40 s RTC 闹钟 → 写 mem → 醒来先 dmesg 落盘 → 恢复背光 → 后台解绑重绑 UDC → 重启 adbd → ifconfig wlan0 down/up → kill 播放器重建画面 → bt_resume`。`write=1797519862` → `return=1797519903`，41 秒由闹钟唤醒，`rc=0`。dmesg 全链路齐全：`Freezing user space processes` → `Suspending console(s)` → `PM: suspend of devices complete after 109.439 msecs` → `post wakeup!` → `PM: resume of devices complete after 285.828 msecs` → `x1600 pm end!` → `Restarting tasks ... done`；恢复后 adb 自动回来、`wlan0` UP RUNNING、`bluetoothd` 正常、rfkill 全 1、TF 卡重新挂载、`clock_boot` 相差 0 s。
-- 复刻中的三个硬点：① `fb0/blank` 这个 sysfs 节点读回为空、写它会卡死脚本，原厂走的是 `FBIOBLANK` ioctl（`(hgl_fb: W) fb has already suspended`），播放器 [panel_power.rs](../r3rust/player/src/panel_power.rs) 已是这条路径；② UDC 解绑必须放后台子 shell，前台执行会被 USB 断开把脚本一起带走；③ `mmc0: Error resetting SDIO communications (-1)` 是 Wi-Fi 的 SDIO 没复位成功，靠 `ifconfig wlan0 down/up` 补。
+- 复刻中的三个硬点：① `fb0/blank` 这个 sysfs 节点读回为空、写它会卡死脚本，原厂走的是 `FBIOBLANK` ioctl（`(hgl_fb: W) fb has already suspended`），播放器 [panel_power.rs](../r3rust/player/src/platform/panel_power.rs) 已是这条路径；② UDC 解绑必须放后台子 shell，前台执行会被 USB 断开把脚本一起带走；③ `mmc0: Error resetting SDIO communications (-1)` 是 Wi-Fi 的 SDIO 没复位成功，靠 `ifconfig wlan0 down/up` 补。
 - 残留问题：唤醒后播放器被 kill 重启时不会自己点屏（`backlight=0`），需要电源键；`/sys/power/state` 的 mem 在睡眠期间 `/proc/uptime` 仍连续计时，是否省电还要实测。本版代码仍未写 `/sys/power/state`，落地成“深度待机”要先解决唤醒后的点屏与计时口径。
 
 内核 suspend 显示恢复找到根因（2026-12-18，已上机验证）：

@@ -29,7 +29,7 @@ docker run --rm -it -v "$PWD/r3rust:/in" -w /in/player alpine:3.24 sh
 apk add --no-cache cargo rust build-base alsa-lib-dev
 export R3_FONT=../out/preview-font.ttf R3_UX_GLYPH_ASYNC=0
 cargo test --locked --lib -- --test-threads=1
-cargo test --locked --lib touch::tests -- --test-threads=1
+cargo test --locked --lib platform::touch::tests -- --test-threads=1
 ```
 
 遇到 `cannot find -lasound` 时检查 Linux 的 ALSA 开发库。`--lib` 可避免把离线工具也当作播放器测试。r141 默认测试通过 324 项，另有 24 项需扩展测试环境。
@@ -49,7 +49,7 @@ R3_FONT=../out/preview-font.ttf R3_OUT=../out/preview \
 
 ### 复现扩展测试
 
-r141 的 348 项测试用到中文字体、[固定曲库](../../r3rust/out/qa-ux-20261213/fixtures/library.r85-stable.txt)、[回放脚本](../../r3rust/player/stress113.sh)、封面样本及音频探针。最后两组样本只在原有开发环境中留存。以下命令假定它们已就位，在 `r3rust/player` 运行。
+r141 的 348 项测试用到中文字体、[固定曲库](../../r3rust/out/qa-ux-20261213/fixtures/library.r85-stable.txt)、[回放脚本](../../r3rust/player/scripts/stress113.sh)、封面样本及音频探针。最后两组样本只在原有开发环境中留存。以下命令假定它们已就位，在 `r3rust/player` 运行。
 
 ```sh
 R3_FONT=../out/preview-font.ttf R3_UX_GLYPH_ASYNC=0 \
@@ -93,11 +93,11 @@ docker exec -e CARGO_NET_OFFLINE=true -e RUSTC_BOOTSTRAP=1 \
 
 | 要改的行为 | 从这里读起 |
 | --- | --- |
-| 输入、绘制、同步翻页 | [主循环](../../r3rust/player/src/main.rs)、[触摸](../../r3rust/player/src/touch.rs)、[扫描周期估计](../../r3rust/player/src/phase.rs)、[唤醒策略](../../r3rust/player/src/display_policy.rs) |
-| 页面路由、手势与动效 | [Shell](../../r3rust/player/src/shell.rs)、[App 契约](../../r3rust/player/src/shell/app.rs)、[滚动与缓动](../../r3rust/player/src/motion.rs) |
-| 列表和文件 | [音乐库](../../r3rust/player/src/shell/apps/library/)、[文件管理](../../r3rust/player/src/shell/apps/shelf.rs)、[扫描](../../r3rust/player/src/card_scan.rs)、[标签](../../r3rust/player/src/metadata.rs) |
-| 播放与输出 | [状态与命令](../../r3rust/player/src/media.rs)、[服务](../../r3rust/player/src/playback.rs)、[音频线程](../../r3rust/player/src/audio.rs)、[DAC](../../r3rust/player/src/dac.rs)、[蓝牙](../../r3rust/player/src/bluetooth.rs) |
-| 设置与硬件 | [设置页面](../../r3rust/player/src/shell/apps/settings/)、[偏好](../../r3rust/player/src/shell/preferences.rs)、[板级状态](../../r3rust/player/src/shell/board.rs)、[面板电源](../../r3rust/player/src/panel_power.rs) |
+| 输入、绘制、同步翻页 | [主循环](../../r3rust/player/src/runtime/event_loop.rs)、[触摸](../../r3rust/player/src/platform/touch.rs)、[扫描周期估计](../../r3rust/player/src/runtime/phase.rs)、[唤醒策略](../../r3rust/player/src/runtime/display_policy.rs) |
+| 页面路由、手势与动效 | [Shell](../../r3rust/player/src/shell.rs)、[App 契约](../../r3rust/player/src/shell/app.rs)、[滚动与缓动](../../r3rust/player/src/graphics/motion.rs) |
+| 列表和文件 | [音乐库](../../r3rust/player/src/shell/apps/library/)、[文件管理](../../r3rust/player/src/shell/apps/shelf.rs)、[扫描](../../r3rust/player/src/services/library/card_scan.rs)、[标签](../../r3rust/player/src/metadata.rs) |
+| 播放与输出 | [状态与命令](../../r3rust/player/src/media.rs)、[服务](../../r3rust/player/src/services/playback.rs)、[音频线程](../../r3rust/player/src/audio.rs)、[DAC](../../r3rust/player/src/platform/dac.rs)、[蓝牙](../../r3rust/player/src/platform/bluetooth.rs) |
+| 设置与硬件 | [设置页面](../../r3rust/player/src/shell/apps/settings/)、[偏好](../../r3rust/player/src/services/preferences.rs)、[板级状态](../../r3rust/player/src/platform/board.rs)、[面板电源](../../r3rust/player/src/platform/panel_power.rs) |
 
 ### 本地歌曲默认封面
 
@@ -129,7 +129,7 @@ node r3rust/tools/native-art.cjs --check
 
 ## 5. 版本与归档
 
-修改 [Cargo.toml](../../r3rust/player/Cargo.toml) 的 `x.y.z+数字` 版本并同步锁文件。[build.rs](../../r3rust/player/build.rs) 生成设备版本号。编译时需要 `assets/`、`ape-decoder/`、`r3jpeg/`、`minimp3/` 和 `r3eq/`。用 `git status --short --untracked-files=all -- r3rust/player` 核对新增文件。
+修改 [Cargo.toml](../../r3rust/player/Cargo.toml) 的 `x.y.z+数字` 版本并同步锁文件。[build.rs](../../r3rust/player/build.rs) 生成设备版本号。编译时需要 `assets/`、`crates/ape-decoder/`、`crates/r3jpeg/`、`native/minimp3/` 和 `native/r3eq/`。用 `git status --short --untracked-files=all -- r3rust/player` 核对新增文件。
 
 保留一份可编辑源码。归档记录版本、Git 修订、工作区差异、二进制指纹、测试条件与日志。旧机上的 `out/r110` 至 `out/r140` 历史源码已压缩为各自目录下的 `player-source.tar.gz`，r141 留有 `r141.tar.gz`。这些本机归档不参与构建，旧脚本里的 `out/r版本/player` 路径已停用。
 
