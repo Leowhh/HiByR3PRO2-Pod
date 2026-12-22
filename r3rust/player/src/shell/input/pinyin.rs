@@ -1,4 +1,4 @@
-﻿//! 全拼 / 简拼 / 自动分词三种输入方式的核心。
+﻿//! 全拼、简拼、九键拼音及自动分词。
 //!
 //! 词表按全拼升序排列，「拼音以输入串开头」的条目在数组里必然是连续的一段，
 //! 所以一次二分找到起点、顺序扫过去就够，不需要额外建索引。
@@ -8,7 +8,6 @@
 //! `warm_up()` 在后台线程里建好，避免第一次按键时在 UI 线程里卡一下。
 
 use super::dict::{CHARS, WORDS};
-use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 /// `comp` 本身就是一个完整音节时，返回它的同音字（按常用度排列）。
@@ -109,25 +108,25 @@ fn mask_table() -> &'static [u32; CJK_COUNT] {
 /// 供曲库搜索的全拼匹配使用。
 pub fn syllable(c: char) -> Option<&'static str> {
     let i = cjk_index(c)?;
-    let py = syllable_table()[i];
-    (!py.is_empty()).then_some(py)
+    CHARS.get(syllable_table()[i] as usize).map(|entry| entry.0)
 }
 
-/// 汉字音节表：由单字表反查构建，只建一次；首次出现的读音优先。
-fn syllable_table() -> &'static [&'static str; CJK_COUNT] {
-    static MAP: OnceLock<&'static [&str; CJK_COUNT]> = OnceLock::new();
+/// 曲库搜索和输入法共用首读音节编号。未收录的汉字用越界编号表示。
+fn syllable_table() -> &'static [u16] {
+    const _: () = assert!(CHARS.len() <= u16::MAX as usize);
+    static MAP: OnceLock<Box<[u16]>> = OnceLock::new();
     MAP.get_or_init(|| {
-        let mut m = Box::new([""; CJK_COUNT]);
-        for (py, chars) in CHARS.iter() {
+        let mut m = vec![u16::MAX; CJK_COUNT];
+        for (id, (_, chars)) in CHARS.iter().enumerate() {
             for ch in chars.chars() {
                 if let Some(i) = cjk_index(ch) {
-                    if m[i].is_empty() {
-                        m[i] = *py;
+                    if m[i] == u16::MAX {
+                        m[i] = id as u16;
                     }
                 }
             }
         }
-        Box::leak(m)
+        m.into_boxed_slice()
     })
 }
 
@@ -141,15 +140,6 @@ pub fn initial(c: char) -> char {
         .and_then(|py| py.as_bytes().first())
         .map(|b| (*b as char).to_ascii_uppercase())
         .unwrap_or('#')
-}
-
-/// 音节串 → 首字母串（简拼）。
-fn initials_of(comp: &str) -> Option<String> {    let syls = split(comp)?;
-    let mut s = String::with_capacity(syls.len());
-    for y in &syls {
-        s.push_str(&y[..1]);
-    }
-    Some(s)
 }
 
 /// 自动分词：`woaini` → 我 + 爱 + 你。
@@ -233,38 +223,53 @@ pub fn auto_separate(comp: &str) -> String {
     greedy_separate(&raw)
 }
 
+/// 共用连续的简拼字节和原始词表，避免每个词分配一个短字符串。
+struct Short {
+    start: u32,
+    len: u16,
+    word: u16,
+}
+
+impl Short {
+    fn key<'a>(&self, letters: &'a [u8]) -> (&'a [u8], &'static str) {
+        let start = self.start as usize;
+        (&letters[start..start + self.len as usize], WORDS[self.word as usize].1)
+    }
+}
+
 struct Index {
-    /// (首字母串, 词)，按首字母串升序。
-    shorts: Vec<(String, &'static str)>,
-    /// 汉字 → 常用读音。
-    chars: HashMap<char, &'static str>,
+    letters: Vec<u8>,
+    shorts: Vec<Short>,
 }
 
 fn index() -> &'static Index {
+    const _: () = assert!(WORDS.len() <= u16::MAX as usize);
     static IDX: OnceLock<Index> = OnceLock::new();
     IDX.get_or_init(|| {
+        let mut letters = Vec::with_capacity(WORDS.len() * 3);
         let mut shorts = Vec::with_capacity(WORDS.len());
-        for &(p, w) in WORDS.iter() {
-            let Some(init) = initials_of(p) else { continue };
-            if init.len() >= 2 {
-                shorts.push((init, w));
+        for (id, (p, _)) in WORDS.iter().enumerate() {
+            let Some(syls) = split(p) else { continue };
+            if syls.len() >= 2 {
+                shorts.push(Short {
+                    start: letters.len() as u32,
+                    len: u16::try_from(syls.len()).expect("dictionary word too long"),
+                    word: id as u16,
+                });
+                letters.extend(syls.iter().map(|s| s.as_bytes()[0]));
             }
         }
-        shorts.sort();
-        shorts.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
-        let mut chars = HashMap::new();
-        for &(syl, cs) in CHARS.iter() {
-            for ch in cs.chars() {
-                chars.entry(ch).or_insert(syl);
-            }
-        }
-        Index { shorts, chars }
+        // 维持原 (简拼, 词) 的字典序，同一简拼下不能按词表编号排序。
+        shorts.sort_unstable_by_key(|s| s.key(&letters));
+        shorts.dedup_by_key(|s| s.key(&letters));
+        Index { letters, shorts }
     })
 }
 
-/// 后台预热：把简拼索引和字表建好。
+/// 后台预热字表、简拼索引和两份九键排序表。
 pub fn warm_up() {
-    let _ = index();
+    let _ = syllable_table();
+    let _ = nine_orders();
 }
 
 struct UserWord {
@@ -286,13 +291,12 @@ struct UserIndex {
 static USER: OnceLock<Mutex<UserIndex>> = OnceLock::new();
 
 fn build_words(items: Vec<(String, bool)>) -> Vec<UserWord> {
-    let idx = index();
     let mut v = Vec::new();
     let mut add = |word: &str, artist: bool| {
         let mut full = String::new();
         let mut init = String::new();
         for ch in word.chars() {
-            let Some(syl) = idx.chars.get(&ch) else { return; };
+            let Some(syl) = syllable(ch) else { return; };
             full.push_str(syl);
             init.push_str(&syl[..1]);
         }
@@ -301,10 +305,10 @@ fn build_words(items: Vec<(String, bool)>) -> Vec<UserWord> {
         }
     };
     for (s, artist) in items {
-        if artist && !s.chars().all(|ch| idx.chars.contains_key(&ch)) {
+        if artist && !s.chars().all(|ch| syllable(ch).is_some()) {
             // Mixed-script artist labels often have a Latin prefix. Keep each
             // actual Han name, never join two names across punctuation.
-            for token in s.split(|ch| !idx.chars.contains_key(&ch)) {
+            for token in s.split(|ch| syllable(ch).is_none()) {
                 if token.chars().count() >= 2 { add(token, true); }
             }
         } else {
@@ -376,13 +380,134 @@ fn match_words(words: &[UserWord], comp: &str, out: &mut Vec<String>, limit: usi
     }
 }
 
-fn user_matches(comp: &str, out: &mut Vec<String>, limit: usize) {
-    let Some(m) = USER.get() else { return; };
-    let state = m.lock().unwrap_or_else(|e| e.into_inner());
-    if state.building { return; }
-    let words = state.snapshot.clone();
-    drop(state);
-    match_words(&words, comp, out, limit);
+fn user_snapshot() -> Option<std::sync::Arc<Vec<UserWord>>> {
+    let state = USER.get()?.lock().unwrap_or_else(|e| e.into_inner());
+    (!state.building).then(|| state.snapshot.clone())
+}
+
+/// 九键只对字典下标排序，不展开每个按键的所有字母组合。
+fn digits(key: &[u8]) -> impl Iterator<Item = u8> + '_ {
+    key.iter()
+        .map(|&b| b"22233344455566677778889999"[(b - b'a') as usize])
+}
+
+fn numeric_order(len: usize, key: impl Fn(usize) -> &'static [u8]) -> Vec<u16> {
+    let mut order: Vec<_> = (0..u16::try_from(len).unwrap()).collect();
+    order.sort_unstable_by(|&a, &b| {
+        digits(key(a as usize))
+            .cmp(digits(key(b as usize)))
+            .then(a.cmp(&b))
+    });
+    order
+}
+
+fn numeric_matches<'a>(
+    order: &'a [u16],
+    query: &'a str,
+    key: impl Fn(usize) -> &'static [u8] + 'a,
+) -> impl Iterator<Item = usize> + 'a {
+    let start = order.partition_point(|&id| digits(key(id as usize)).cmp(query.bytes()).is_lt());
+    order[start..]
+        .iter()
+        .map(|&id| id as usize)
+        .take_while(move |&id| digits(key(id)).take(query.len()).eq(query.bytes()))
+}
+
+fn word_key(i: usize) -> &'static [u8] {
+    WORDS[i].0.as_bytes()
+}
+
+fn short_key(i: usize) -> &'static [u8] {
+    let idx = index();
+    idx.shorts[i].key(&idx.letters).0
+}
+
+fn nine_orders() -> &'static (Vec<u16>, Vec<u16>) {
+    static ORDERS: OnceLock<(Vec<u16>, Vec<u16>)> = OnceLock::new();
+    ORDERS.get_or_init(|| {
+        (
+            numeric_order(WORDS.len(), word_key),
+            numeric_order(index().shorts.len(), short_key),
+        )
+    })
+}
+
+fn nine_user_matches(words: &[UserWord], query: &str, out: &mut Vec<String>, limit: usize) {
+    // 歌手简拼也接受多音字的其他首字母，与曲库数字直搜一致。
+    let masks = [7, 7 << 3, 7 << 6, 7 << 9, 7 << 12, 15 << 15, 7 << 19, 15 << 22];
+    for u in words {
+        if out.len() == limit {
+            break;
+        }
+        if (u.full.len() == query.len() && digits(u.full.as_bytes()).eq(query.bytes()))
+            || (u.init.len() == query.len()
+                && (digits(u.init.as_bytes()).eq(query.bytes())
+                    || (u.artist
+                        && u.word.chars().zip(query.bytes()).all(|(ch, b)| {
+                            initial_mask(ch).is_some_and(|m| m & masks[(b - b'2') as usize] != 0)
+                        }))))
+        {
+            push_unique(out, &u.word, limit);
+        }
+    }
+}
+
+pub(super) fn nine_candidates(query: &str, limit: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    if limit == 0 || query.is_empty() || !query.bytes().all(|d| matches!(d, b'2'..=b'9')) {
+        return out;
+    }
+    let (full, short) = nine_orders();
+    let mut words = numeric_matches(full, query, word_key).peekable();
+    while let Some(i) = words.next_if(|&i| word_key(i).len() == query.len()) {
+        push_unique(&mut out, WORDS[i].1, limit);
+    }
+
+    // 同码音节轮流取字，避免 mi 的同音字占满 64，挤掉 ni 的「你」。
+    let mut groups: Vec<_> = CHARS
+        .iter()
+        .filter(|(py, _)| py.len() == query.len() && digits(py.as_bytes()).eq(query.bytes()))
+        .map(|(_, chars)| chars.chars())
+        .collect();
+    let mut add_round = |out: &mut Vec<String>| {
+        groups.retain_mut(|chars| {
+            let Some(ch) = chars.next() else { return false };
+            push_unique(out, ch.encode_utf8(&mut [0; 4]), limit);
+            true
+        });
+        !groups.is_empty()
+    };
+    add_round(&mut out);
+    if query.len() >= 2 && out.len() < limit {
+        if let Some(snapshot) = user_snapshot() {
+            let user_limit = (out.len() + 6).min(limit);
+            nine_user_matches(&snapshot, query, &mut out, user_limit);
+        }
+    }
+    let idx = index();
+    let mut initials = numeric_matches(short, query, short_key).peekable();
+    // 给单字留空间。两位简拼可能同时对应上百个词。
+    let short_limit = (out.len() + 6).min(limit);
+    while out.len() < short_limit {
+        let Some(i) = initials.next_if(|&i| short_key(i).len() == query.len()) else {
+            break;
+        };
+        push_unique(&mut out, idx.shorts[i].key(&idx.letters).1, limit);
+    }
+    for _ in 0..2 {
+        add_round(&mut out);
+    }
+    for i in words.take(6) {
+        push_unique(&mut out, WORDS[i].1, limit);
+    }
+    while out.len() < limit && add_round(&mut out) {}
+    for i in initials {
+        if out.len() >= limit {
+            break;
+        }
+        push_unique(&mut out, idx.shorts[i].key(&idx.letters).1, limit);
+    }
+    out
 }
 
 /// 计算候选。顺序：
@@ -425,11 +550,14 @@ pub fn candidates(raw: &str, limit: usize) -> Vec<String> {
     for (_, i) in longer {
         push_unique(&mut out, WORDS[i].1, limit);
     }
-    user_matches(comp, &mut out, limit);
+    if let Some(words) = user_snapshot() {
+        match_words(&words, comp, &mut out, limit);
+    }
     let idx = index();
-    let at = idx.shorts.partition_point(|(k, _)| k.as_str() < comp);
-    for (k, w) in idx.shorts[at..].iter() {
-        if !k.starts_with(comp) {
+    let at = idx.shorts.partition_point(|s| s.key(&idx.letters).0 < comp.as_bytes());
+    for s in &idx.shorts[at..] {
+        let (k, w) = s.key(&idx.letters);
+        if !k.starts_with(comp.as_bytes()) || out.len() >= limit {
             break;
         }
         push_unique(&mut out, w, limit);
@@ -445,6 +573,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn nine_key_full_initials_ambiguity_and_limits() {
+        assert_eq!(nine_candidates("64426", 1), ["你好"]);
+        assert_eq!(nine_candidates("94664486", 1), ["中国"]);
+        let choices = nine_candidates("64", 24);
+        for c in ["米", "你"] {
+            assert!(choices.iter().any(|s| s == c));
+        }
+        assert!(nine_candidates("946983", 24).iter().any(|s| s == "音乐"));
+        assert!(nine_candidates("64", 0).is_empty());
+        for invalid in ["", "0", "61", "ni", "音乐"] {
+            assert!(nine_candidates(invalid, 24).is_empty());
+        }
+        let users = build_words(vec![("邓紫棋".into(), true), ("周杰伦".into(), true)]);
+        for (digits, expected) in [("397", "邓紫棋"), ("955", "周杰伦"), ("9468543586", "周杰伦")]
+        {
+            let mut out = Vec::new();
+            nine_user_matches(&users, digits, &mut out, 4);
+            assert_eq!(out, [expected]);
+        }
+    }
+
+    #[test]
     fn full_pinyin() {
         let c = candidates("nihao", 10);
         assert!(c.iter().any(|w| w == "你好"), "全拼 nihao 应命中 你好，实际 {:?}", c);
@@ -454,6 +604,26 @@ mod tests {
     fn initials() {
         let c = candidates("nh", 10);
         assert!(c.iter().any(|w| w == "你好"), "简拼 nh 应命中 你好，实际 {:?}", c);
+    }
+
+    #[test]
+    fn compact_initials_preserve_every_key_and_word_in_order() {
+        let mut expected = Vec::new();
+        for &(p, word) in WORDS {
+            if let Some(syls) = split(p) {
+                let key: String = syls.iter().map(|s| &s[..1]).collect();
+                if key.len() >= 2 {
+                    expected.push((key, word));
+                }
+            }
+        }
+        expected.sort();
+        expected.dedup();
+        let idx = index();
+        assert_eq!(idx.shorts.len(), expected.len());
+        for (s, (k, w)) in idx.shorts.iter().zip(&expected) {
+            assert_eq!(s.key(&idx.letters), (k.as_bytes(), *w));
+        }
     }
 
     #[test]
@@ -511,17 +681,21 @@ mod tests {
     #[test]
     fn direct_tables_match_dictionary() {
         let mut checked = 0usize;
+        let mut first_reading = std::collections::HashMap::new();
         for (py, chars) in CHARS.iter() {
             let first = py.chars().next().unwrap();
             let bit = 1u32 << (first.to_ascii_lowercase() as u8 - b'a');
             for ch in chars.chars() {
                 assert!(cjk_index(ch).is_some(), "字典字超出 CJK 基本区: {ch}");
-                assert!(syllable(ch).is_some(), "字典字缺少音节: {ch}");
+                assert_eq!(syllable(ch), Some(*first_reading.entry(ch).or_insert(*py)));
                 assert_ne!(initial_mask(ch).unwrap() & bit, 0, "{ch} 缺少 {py} 位");
                 checked += 1;
             }
         }
         assert!(checked > 6000, "字典覆盖数量异常: {checked}");
+        for ch in '\u{4e00}'..='\u{9fff}' {
+            assert_eq!(syllable(ch), first_reading.get(&ch).copied(), "{ch}");
+        }
         assert_eq!(initial_mask('😀'), None);
         assert_eq!(syllable('A'), None);
     }

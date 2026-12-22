@@ -18,7 +18,7 @@ fn fixture(n: usize) -> Shell {
     sh.route = Route::Library;
     sh.lock = 0;
     sh.gesture_window = true;
-    sh.tracks = Arc::new((0..n).map(|i| {let mut t=Track::from_path(&format!("/music/album{}/artist - Song{i}.flac",i/2));t.album=format!("album{}",i/2);t.number=(i%2+1)as u16;t}).collect());
+    sh.tracks = Arc::new((0..n).map(|i| {let mut t=Track::from_path(&format!("/music/album{}/artist - Song{i}.flac",i/2));t.album=format!("album{}",i/2).into();t.number=(i%2+1)as u16;t}).collect());
     sh.tracks_revision = 1;
     sh
 }
@@ -29,6 +29,119 @@ fn wait_until(mut done: impl FnMut() -> bool) {
         assert!(start.elapsed() < Duration::from_secs(8));
         std::thread::sleep(Duration::from_millis(1));
     }
+}
+
+#[test]
+fn closing_library_retires_workers_and_reopen_uses_current_host_state() {
+    let mut host = fixture(512);
+    let tracks = Arc::downgrade(&host.tracks);
+    let mut old = LibraryApp::new();
+    old.search_async = true;
+    old.query = "song12".into();
+    old.sync(&host);
+    old.browse.tags.start(&host, 0);
+    for track in host.tracks.iter().take(ART_INFLIGHT) {
+        old.request_art(&track.path, &track.path, ROW_THUMB);
+    }
+    let search = Arc::downgrade(&old.search_cancel);
+    drop(old);
+
+    host.tracks = Arc::new(vec![Track::from_path("/fresh/track.flac")]);
+    host.tracks_revision += 1;
+    host.lib_sort = 2;
+    host.search_hist = vec!["new".into()];
+    let mut reopened = LibraryApp::new();
+    reopened.sync(&host);
+    wait_until(|| search.upgrade().is_none() && tracks.upgrade().is_none());
+    assert!(!reopened.poll_assets());
+    assert!(reopened.query.is_empty() && reopened.tab == Tab::Songs);
+    assert_eq!(reopened.songs, [0]);
+    assert_eq!(reopened.sort, host.lib_sort);
+    assert_eq!(reopened.hist, host.search_hist);
+    assert!(reopened.art.is_empty() && reopened.browse.tags.data.is_none());
+
+    // An idle search parked without any asynchronous requests must exit too.
+    let idle = Arc::downgrade(&reopened.search_cancel);
+    drop(reopened);
+    wait_until(|| idle.upgrade().is_none());
+}
+
+#[test]
+fn thumbnail_worker_exits_when_idle_or_when_results_are_abandoned() {
+    let (requests, results) = thumbnail_worker(1);
+    drop(requests);
+    wait_until(|| matches!(results.try_recv(), Err(crate::ui_sync::TryRecvError::Disconnected)));
+
+    // Fill the single result slot and leave a second reply without a reader.
+    // A closing owner never needs to drain replies or join the worker.
+    let (requests, results) = thumbnail_worker(1);
+    for epoch in 0..2 {
+        wait_until(|| requests.try_send((epoch, String::new(), String::new(), 64)).is_ok());
+    }
+    drop(results);
+    wait_until(|| requests.is_closed());
+}
+
+#[test]
+fn launch_accepts_sorted_songs_without_drawing_or_waiting_for_the_worker() {
+    let host = fixture(512);
+    let mut font = Text::load().unwrap();
+    let mut lib = LibraryApp::new();
+    lib.search_async = true;
+    lib.sync(&host);
+    let replies = lib.search_slot.clone();
+    let lock = replies.lock().unwrap();
+    lib.prepare_launch(&host, &mut font);
+    assert!(lib.search_active);
+    drop(lock);
+    wait_until(|| {
+        lib.prepare_launch(&host, &mut font);
+        !lib.search_active
+    });
+    assert_eq!(lib.songs.len(), host.tracks.len());
+    assert!(lib.song_rows.is_empty() && lib.chrome.is_empty());
+    assert!(lib.art_inflight <= ART_INFLIGHT);
+    let jobs = lib.art_inflight;
+    lib.prepare_launch(&host, &mut font);
+    assert_eq!(lib.art_inflight, jobs);
+}
+
+#[test]
+#[ignore = "requires R3_FONT"]
+fn launch_resumes_after_a_busy_worker_and_prepares_subtitles_without_a_live_frame() {
+    let mut host = fixture(512);
+    for (i, tr) in Arc::make_mut(&mut host.tracks).iter_mut().enumerate() {
+        tr.artist = "".into();
+        tr.album = "碟片".into();
+        tr.title = format!("{} Song{i}", (b'A' + (i % 26) as u8) as char);
+    }
+    let mut lib = LibraryApp::new();
+    lib.search_async = true;
+    lib.sync(&host);
+    let mut font = Text::load_with_worker(&std::env::var("R3_FONT").unwrap(), true).unwrap();
+    // No pumping yet. Either twenty in-flight jobs or a contended try_send
+    // deferred for retry will make the worker busy on the first pass.
+    for ch in "abcdefghijklmnopqrst".chars() {
+        if !font.prepare_launch_char(ch, 17) { break; }
+    }
+    wait_until(|| {
+        lib.prepare_launch(&host, &mut font);
+        !lib.search_active
+    });
+    assert_eq!(lib.launch_offset, Some(0));
+    wait_until(|| {
+        assert_eq!(font.pump_async(), 0);
+        lib.prepare_launch(&host, &mut font);
+        assert!(font.probe_counts().1 <= 20);
+        lib.launch_offset.is_none() && !font.async_waiting()
+    });
+    for &gi in lib.songs.iter().take(4) {
+        assert!(font.text_ready(&host.tracks[gi].title, SONG_SIZE));
+    }
+    assert!(font.text_ready("碟片", 20.) && font.text_ready("播放全部", 27.));
+    assert!(font.text_ready("ABCDEFGHIJKLMNOPQRSTUVWXYZ", f32::from(lib.index_size())));
+    assert!(!font.used_placeholder() && lib.song_rows.is_empty() && lib.chrome.is_empty());
+    assert!(lib.row_text.iter().flatten().all(|r| r.track == usize::MAX));
 }
 
 #[test]
@@ -103,6 +216,79 @@ fn groups_are_not_clickable_until_published_and_cancel_on_tab_change() {
 }
 
 #[test]
+fn song_art_follows_the_entering_edge_and_landing_then_drops_the_old_window() {
+    let host = fixture(64);
+    let mut lib = LibraryApp::new();
+    lib.sync(&host);
+    let (req, jobs) = crate::ui_sync::channel(ART_INFLIGHT);
+    let (results, rx) = crate::ui_sync::channel(ART_INFLIGHT);
+    lib.art_req = req;
+    lib.art_rx = rx;
+    lib.art_requests_enabled = true;
+    lib.scroll = 10 * ROW_H;
+    lib.anim = Some(Release::timed(lib.scroll, 20 * ROW_H, 50, 0, 400));
+    lib.request_song_art(&host);
+    let sent = jobs.try_iter().collect::<Vec<_>>();
+    assert_eq!(sent.len(), ART_INFLIGHT);
+    let plan = lib.art_priority.lock().unwrap().plan.unwrap();
+    for (rank, row) in [13, 12, 11, 10, 14, 21].into_iter().enumerate() {
+        let job = &sent[rank];
+        assert_eq!(job.request.2, host.tracks[lib.songs[row]].path);
+        assert_eq!(job.request.3, ROW_THUMB as usize);
+        assert_eq!(plan.rank(job), Some(rank));
+        assert_eq!(plan.hints[rank], rank >= 4);
+    }
+    // Reversal reorders even a full queue. Album art for a parked
+    // app's widget bypasses the list, even when its hash isn't visible.
+    lib.anim = Some(Release::timed(lib.scroll, 0, -50, 100, 400));
+    lib.request_song_art(&host);
+    let reverse = lib.art_priority.lock().unwrap().plan.unwrap();
+    assert_eq!(reverse.rank(&sent[3]), Some(0));
+    assert_eq!(reverse.rank(&sent[4]), None);
+    assert_eq!(reverse.rank(&ArtJob::from(sent[4].request.clone())), Some(0));
+    assert!(jobs.try_recv().is_err());
+    for job in sent {
+        let (epoch, key, path, _) = job.request;
+        results.send((epoch, key, path, Some(Vec::new()))).unwrap();
+    }
+    assert!(lib.poll_art() && lib.art.is_empty());
+    lib.anim = None;
+    lib.scroll = 14 * ROW_H;
+    lib.drawn_scroll = lib.scroll;
+    lib.request_song_art(&host);
+    let job = jobs.try_recv().unwrap();
+    assert_eq!(job.request.2, host.tracks[lib.songs[14]].path);
+    let plan = lib.art_priority.lock().unwrap().plan.unwrap();
+    assert!(!plan.hints[plan.rank(&job).unwrap()]);
+}
+
+#[test]
+fn song_art_retries_contention_and_coalesces_repeated_cue_paths() {
+    let mut host = fixture(6);
+    for tr in Arc::make_mut(&mut host.tracks) {
+        tr.path = "/music/album/disc.flac".into();
+    }
+    let mut lib = LibraryApp::new();
+    lib.sync(&host);
+    let (req, jobs) = crate::ui_sync::channel(ART_INFLIGHT);
+    lib.art_req = req;
+    lib.art_requests_enabled = true;
+    let priority = lib.art_priority.clone();
+    let guard = priority.lock().unwrap();
+    lib.request_song_art(&host);
+    assert!(lib.assets_pending() && lib.art_inflight == 0);
+    drop(guard);
+    assert!(lib.poll_art());
+    lib.request_song_art(&host);
+    lib.request_song_art(&host);
+    assert_eq!(lib.art_inflight, 1);
+    assert_eq!(jobs.try_iter().count(), 1);
+    let plan = priority.lock().unwrap().plan.unwrap();
+    assert_eq!(plan.len, 1);
+    assert!(!plan.hints[0]);
+}
+
+#[test]
 fn track_change_keeps_old_work_in_budget_until_drained() {
     let mut lib = LibraryApp::new();
     let (req, jobs) = crate::ui_sync::channel(ART_INFLIGHT);
@@ -113,7 +299,7 @@ fn track_change_keeps_old_work_in_budget_until_drained() {
     for i in 0..ART_INFLIGHT {
         lib.request_art(&format!("row{i}"), "old", 40);
     }
-    let old: Vec<_> = jobs.try_iter().collect();
+    let old: Vec<_> = jobs.try_iter().map(|job| job.request).collect();
     assert_eq!(old.len(), ART_INFLIGHT);
     lib.on_tracks_changed(&mut fixture(8));
     lib.request_art("row0", "new", 40);
@@ -122,7 +308,7 @@ fn track_change_keeps_old_work_in_budget_until_drained() {
     assert!(lib.poll_art() && lib.art.is_empty());
     assert_eq!(lib.art_inflight, 0);
     lib.request_art("row0", "new", 40);
-    assert_eq!(jobs.try_recv().unwrap().2, "new");
+    assert_eq!(jobs.try_recv().unwrap().request.2, "new");
 }
 
 #[test]
@@ -145,9 +331,9 @@ fn sizes_revisions_negative_entries_and_thumb_slots_are_isolated() {
         tx.send((1, format!("ok{i}"), String::new(), Some(vec![1]))).unwrap();
         lib.poll_art();
         let size = 8 + i % 32;
-        let j = lib.thumb_index(&row, size);
-        assert_eq!(lib.thumbs[j].2.len(), (size*size) as usize);
-        assert_eq!(lib.thumb_index(&row, size), j);
+        let j = lib.thumb_index(size);
+        assert_eq!(lib.thumbs[j].1.len(), (size*size) as usize);
+        assert_eq!(lib.thumb_index(size), j);
     }
     assert_eq!(lib.art.len(), ART_CAP + NEGATIVE_CAP);
     assert_eq!(lib.thumb_slots.len(), THUMB_CAP);
@@ -166,7 +352,7 @@ fn scroll_tap_cancel_and_edge_direction_lock() {
     sh.down(12, 400, 80);
     sh.mv(50, 400, 95);
     sh.mv(160, 400, 115);
-    assert!(sh.surface.is_some());
+    assert!(sh.surface.is_none() && sh.detail.is_none() && sh.route == Route::Library);
     sh.cancel_touch();
     for t in (130..1100).step_by(16) { sh.tick_anims(t); }
     assert!(sh.route == Route::Library && sh.surface.is_none());
@@ -262,7 +448,7 @@ fn progress_drag_only_submits_on_up_and_cue_seek_is_absolute() {
 }
 
 #[test]
-fn stress_taps_exit_search_then_library_instead_of_opening_a_song() {
+fn repeated_back_exits_search_and_stops_at_library_root() {
     let mut sh = fixture(30);
     let mut now = 100;
     for (x, y) in [(196,171), (76,171), (428,86), (40,659), (130,543),
@@ -274,13 +460,18 @@ fn stress_taps_exit_search_then_library_instead_of_opening_a_song() {
         if x == 421 { assert_eq!(sh.search_hist.first().map(String::as_str), Some("dzq")); }
         assert!(sh.modal_anim.is_none() && !sh.playback.is_loaded());
     }
-    assert!(sh.route == Route::Home);
+    assert!(sh.route == Route::Library && sh.surface.is_none());
+    sh.down(240,708,now);
+    sh.mv(240,525,now+80);
+    sh.up(240,525,now+96);
+    sh.tick_anims(now+600);
+    assert_eq!(sh.route, Route::Home);
 }
 
 #[test]
 fn album_span_pixels_match_reference_for_clipped_corners_and_stride() {
     let size = GRID_COVER as usize;
-    let src: Vec<_> = (0..size*size).map(|i| (i*37) as u16).collect();
+    let src: Vec<_> = (0..size*size).map(|i| (i*37) as crate::canvas::Pixel).collect();
     for x in [-124, -5, 7, 36, 144] {
         for y in [-125, -18, -2, 6, 52, 130] {
             let mut old = vec![0xa55a; 165*150];
@@ -335,12 +526,86 @@ fn stable_library_pixels() {
 }
 
 #[test]
+#[ignore = "requires R3_FONT and R3_UX_GLYPH_ASYNC=0"]
+fn song_row_slots_reuse_pixels_and_keep_visible_hits_after_idle() {
+    let mut host = fixture(60);
+    let mut font = Text::load().unwrap();
+    let mut lib = LibraryApp::new();
+    lib.art_requests_enabled = false;
+    lib.search_async = false;
+    lib.row_cache_enabled = true;
+    let stride = W as usize + 7;
+    let mut render = |lib: &mut LibraryApp, host: &mut Shell| {
+        let mut out = vec![0xdeadbeef; stride * H as usize];
+        for _ in 0..64 {
+            font.take_pending_touched();
+            lib.draw(host, &mut Canvas::new(&mut out, stride, W, H), &mut font, 0);
+            if !font.take_pending_touched() { return out; }
+        }
+        panic!("glyphs did not settle")
+    };
+    let addresses = |lib: &LibraryApp| {
+        let mut addrs: Vec<_> = lib.song_rows.values().map(|r| r.px.as_ptr()).collect();
+        addrs.sort_unstable();
+        addrs
+    };
+    for first in (0..=12).step_by(3) {
+        lib.scroll = first * ROW_H;
+        render(&mut lib, &mut host);
+    }
+    let full = addresses(&lib);
+    assert_eq!(full.len(), SONG_ROW_CAP);
+    lib.scroll = 15 * ROW_H;
+    render(&mut lib, &mut host);
+    assert_eq!(addresses(&lib), full);
+    // Replacing an existing row must not evict a second, unrelated row.
+    host.sel = lib.songs[16];
+    let stale = lib.song_rows[&host.sel].px.as_ptr();
+    render(&mut lib, &mut host);
+    assert_eq!(addresses(&lib), full);
+    assert_eq!(lib.song_rows[&host.sel].px.as_ptr(), stale);
+    assert!(lib.song_row_pool.is_empty());
+    lib.invalidate_song_rows_for_art(&host.tracks[lib.songs[8]].path);
+    assert_eq!(lib.song_row_pool.len(), 1);
+
+    // At this offset rows 13 and 17 are partially clipped.
+    lib.scroll = 13 * ROW_H + 21;
+    let expected = render(&mut lib, &mut host);
+    let before = lib.debug_mem_bytes();
+    lib.discard_transient();
+    lib.discard_transient();
+    assert!(lib.song_row_pool.is_empty());
+    assert_eq!(lib.song_rows.len(), 6);
+    assert_eq!(lib.chrome.capacity(), 0);
+    let released_rows = 4 * ROW_H + LIST_TOP + (H - LIST_BOTTOM);
+    assert_eq!(before - lib.debug_mem_bytes(), (W * released_rows) as usize * crate::canvas::PIXEL_BYTES);
+    assert_eq!(lib.song_rows.len(), lib.song_row_order.len());
+    assert_eq!(lib.song_rows.len() + lib.song_row_strings.len(), SONG_ROW_CAP);
+    assert!(render(&mut lib, &mut host) == expected);
+    assert!(lib.chrome_rebuilt);
+    assert_eq!((lib.diag_rows_hit, lib.diag_rows_written), (5, 0));
+
+    // With collapsed controls the top of the viewport is no longer LIST_TOP.
+    lib.focus_ui.to(true, 0);
+    lib.focus_ui.tick(200);
+    let raised = render(&mut lib, &mut host);
+    lib.discard_transient();
+    assert!(render(&mut lib, &mut host) == raised);
+    assert_eq!(lib.diag_rows_written, 0);
+    lib.clear_sleeves_and_rows();
+    lib.discard_transient();
+    assert_eq!(lib.song_row_strings.len(), SONG_ROW_CAP);
+    assert!(lib.song_rows.is_empty() && lib.song_row_pool.is_empty());
+    assert!(render(&mut lib, &mut host) == raised);
+}
+
+#[test]
 fn low_memory_discards_snapshots_but_preserves_queue_and_playback() {
     let mut host = fixture(4);
     host.preview_playback(2, 44100, 44100 * 100, 44100);
     host.queue = vec![2,3];
     host.snap_cache.push((Route::Library, vec![1;64]));
-    host.last_frames.push((Route::Library, vec![1;64]));
+    host.last_frames.push((Route::Library, vec![1;64].into()));
     host.snap = Some(vec![2;64]);
     host.home_snap = Some(vec![3;64]);
     host.mem_available_kb = Some(5120);
@@ -383,20 +648,19 @@ fn grid_warmup_is_nonblocking_exact_and_transfers_into_the_existing_cap() {
     lib.grid_warm = Some(rx);
     lib.take_grid_warmup();
     assert!(lib.grid_warm.is_some());
-    let cached = lib.thumb_index("/a", GRID_COVER);
-    let expected = std::array::from_fn(|i|
-        gen_art(crate::shell::art_style_for_hash(i as u32), GRID_COVER, GRID_COVER));
-    tx.try_send(expected).unwrap();
+    let cached = lib.thumb_index(GRID_COVER);
+    let expected = gen_art(0, GRID_COVER,GRID_COVER);
+    let rows = gen_art(0, ROW_THUMB,ROW_THUMB);
+    tx.try_send((expected, rows)).unwrap();
     lib.take_grid_warmup();
     assert!(lib.grid_warm.is_none());
-    assert_eq!(lib.thumbs.len(), 6);
-    assert_eq!(cached, lib.thumb_index("/a", GRID_COVER));
-    for i in 0..36 {
-        let style = crate::shell::art_style_for_hash(i);
-        let slot = lib.thumb_slots[&(style,GRID_COVER)];
-        assert!(lib.thumbs[slot].2 == gen_art(style,GRID_COVER,GRID_COVER));
+    assert_eq!(lib.thumbs.len(), 2);
+    assert_eq!(cached, lib.thumb_index(GRID_COVER));
+    for size in [ROW_THUMB,GRID_COVER] {
+        let slot=lib.thumb_slots[&size];
+        assert!(lib.thumbs[slot].1==gen_art(0, size,size));
     }
-    for size in 3..60 { let _ = lib.thumb_index("/a", size); }
+    for size in 3..60 { let _ = lib.thumb_index(size); }
     assert_eq!(lib.thumbs.len(), THUMB_CAP);
     assert_eq!(lib.thumb_slots.len(), THUMB_CAP);
 }
@@ -482,11 +746,7 @@ fn search_filter_is_lossless_and_order_is_scoped_to_one_snapshot_and_sort() {
     assert_eq!(cache.bytes(),0);
 }
 
-#[test]
-#[ignore = "requires the 5015-track stable fixture"]
-fn view_cache_matches_uncached_fixture_across_queries_orders_and_scopes() {
-    let data = std::fs::read_to_string("../out/qa-ux-20261213/fixtures/library.r85-stable.txt").unwrap();
-    let tracks = Arc::new(crate::parse_cached(crate::MUSIC_ROOT, &data, Instant::now()));
+pub(crate) fn check_fixture_views(tracks: Arc<Vec<Track>>) {
     assert_eq!(tracks.len(), 5015);
     let mut cache = group::ViewCache::default();
     let cancel = ViewCancel::new();
@@ -504,7 +764,7 @@ fn view_cache_matches_uncached_fixture_across_queries_orders_and_scopes() {
         for scope in [
             None,
             Some(Scope { tab:Tab::Albums, key:tracks[0].album_id(), name:"album".into() }),
-            Some(Scope { tab:Tab::Artists, key:tracks[201].artist.clone(), name:"artist".into() }),
+            Some(Scope { tab:Tab::Artists, key:tracks[201].artist.to_string(), name:"artist".into() }),
         ] {
             id.scope = scope;
             for q in ["","d","dz","dzq","DZQ","dengziqi","邓紫棋"," qq ","zjl","chong","zhong","yue",
@@ -537,7 +797,9 @@ fn prepared_albums_equal_the_original_and_stale_batches_are_ignored() {
     let names: Vec<_> = host.tracks.iter().map(|t| album_of(t)).collect();
     assert!(group::prepare_albums(&host.tracks, &names, 250).is_none());
     assert!(group::prepare_albums(&host.tracks, &names, 513).is_none());
-    let prepared = || group::prepare_albums(&host.tracks, &names, lib.album_count).unwrap();
+    let count = prepared_album_count(&host.tracks);
+    assert_eq!(count, 251);
+    let prepared = || group::prepare_albums(&host.tracks, &names, count).unwrap();
     let first = prepared();
     let stale = prepared();
     let mut reference = LibraryApp::new();
@@ -609,6 +871,64 @@ fn text_cache_handles_overflow_collisions_and_width_changes() {
 
 #[test]
 #[ignore = "requires R3_FONT and R3_UX_GLYPH_ASYNC=0"]
+fn packed_chrome_matches_screen_coordinates_across_empty_and_scrolling_states() {
+    let mut font = Text::load().unwrap();
+    let mut lib = LibraryApp::new();
+    lib.art_requests_enabled = false;
+    lib.search_async = false;
+    let mut host = fixture(0);
+    let stride = W as usize + 5;
+    let pad = 0xdeadbeef;
+    for (count, dark, playing) in [(0, true, false), (12, true, false), (12, true, true),
+                                    (0, false, false), (12, false, true)] {
+        host.set_dark(dark);
+        host.set_tracks((0..count).map(|i| Track::from_path(&format!("/music/Song{i}.flac"))).collect());
+        host.playback.media = None;
+        if playing { host.preview_playback(0, 0, 441000, 44100); }
+        lib.on_tracks_changed(&mut host);
+        lib.scroll = 0;
+        let mut out = vec![pad; stride * H as usize];
+        lib.draw_music(&mut host, &mut Canvas::new(&mut out, stride, W, H), &mut font, 0);
+
+        let mut expected = vec![host.th.bg; (W * H) as usize];
+        let mut full = Canvas::new(&mut expected, W as usize, W, H);
+        lib.draw_header(&host, &mut full, &mut font);
+        lib.draw_tabs(&host, &mut full, &mut font);
+        if count == 0 {
+            lib.draw_empty(&host, &mut full, &mut font);
+        } else if playing {
+            lib.draw_mini(&mut host, &mut full, &mut font, mini_rect());
+        }
+        let rows = if count == 0 { H } else { LIST_TOP + H - LIST_BOTTOM };
+        assert_eq!(lib.chrome.capacity(), (W * rows) as usize);
+        for (y, line) in out.chunks_exact(stride).enumerate() {
+            if count == 0 || !(LIST_TOP..LIST_BOTTOM).contains(&(y as i32)) {
+                assert!(line[..W as usize] == expected[y * W as usize..(y + 1) * W as usize],
+                        "row {y}, count {count}, dark {dark}, playing {playing}");
+            }
+            assert!(line[W as usize..].iter().all(|p| *p == pad));
+        }
+        if !playing { continue; }
+        lib.focus_ui.to(true, 0);
+        for now in [40, 190] {
+            lib.focus_ui.tick(now);
+            lib.draw_music(&mut host, &mut Canvas::new(&mut out, stride, W, H), &mut font, now);
+            let bottom = lib.view_bottom();
+            for y in bottom..H {
+                let start = (LIST_BOTTOM + y - bottom) as usize * W as usize;
+                let line = &out[y as usize * stride..][..W as usize];
+                if bottom == H - 20 {
+                    assert!(line.iter().all(|p| *p == host.th.bg));
+                } else {
+                    assert!(line == &expected[start..start + W as usize]);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires R3_FONT and R3_UX_GLYPH_ASYNC=0"]
 fn mini_update_matches_full_header_after_drawer_consumes_cover() {
     let mut host = fixture(12);
     let mut lib = LibraryApp::new();
@@ -620,14 +940,14 @@ fn mini_update_matches_full_header_after_drawer_consumes_cover() {
     let placeholder = lib.chrome.clone();
     let key = host.playback.art_key().unwrap().to_string();
     let size = (crate::shell::ART_B * crate::shell::ART_B) as usize;
-    for color in [0x07e0, 0xf81f] {
+    for color in [crate::canvas::rgb(0, 255, 0), crate::canvas::rgb(255, 0, 255)] {
         host.set_cover(key.clone(), vec![color;size], (color, color));
         host.ensure_art_for_playback();
         assert!(!lib.header_stale(&host) && lib.mini_stale(&host));
         lib.render_chrome(&mut host, &mut font, true);
         assert!(!lib.mini_stale(&host));
         let partial = lib.chrome.clone();
-        assert_ne!(&partial[(LIST_BOTTOM*W) as usize..], &placeholder[(LIST_BOTTOM*W) as usize..]);
+        assert_ne!(&partial[(LIST_TOP*W) as usize..], &placeholder[(LIST_TOP*W) as usize..]);
         lib.render_chrome(&mut host, &mut font, false);
         assert!(lib.chrome == partial);
     }
@@ -669,10 +989,16 @@ fn album_layout_switch_and_rack_share_selection(){
     a.activate(&mut h,LibHit::AlbumList,0);
     assert_eq!(a.hit_content(200,290).unwrap().0,LibHit::Album(a.album_view[1]));
     a.activate(&mut h,LibHit::Rack,1);
-    a.touch_down(&mut h,330,250,2);a.touch_move(&mut h,80,250,260);
-    a.touch_up(&mut h,80,250,300);a.tick(&mut h,680);
+    a.touch_down(&mut h,330,250,2);a.touch_move(&mut h,186,250,260);
+    a.touch_up(&mut h,186,250,300);a.tick(&mut h,680);
     let key=a.albums[a.album_view[1]].key.clone();
     a.touch_down(&mut h,240,280,900);a.touch_up(&mut h,240,280,970);
+    assert_eq!(a.scope.as_ref().unwrap().key,key);
+    assert!(a.back(&mut h));
+    a.sync(&h);
+    assert_eq!(a.browse.stack.last().unwrap().0,MusicPage::Rack);
+    a.touch_down(&mut h,240,421,1200);
+    a.touch_up(&mut h,240,421,1250);
     assert_eq!(a.scope.as_ref().unwrap().key,key);
 }
 #[test]
@@ -879,13 +1205,106 @@ fn only_one_top_folder_opens_one_level_and_can_return_to_card(){
     assert_eq!(a.tree.direct(),&[0]);
 }
 
-#[cfg(r3_prepared_art)]
 #[test]
-fn list_and_album_placeholders_are_precomputed() {
-    for size in [super::ROW_THUMB, super::GRID_COVER] {
-        for i in 0..6 {
-            let style=crate::shell::art_style_for_hash(i);
-            assert!(crate::shell::unpack_style(style,size).is_some(),"style {style} size {size}");
+fn list_and_album_placeholders_share_the_same_source() {
+    let mut h = fixture(2);
+    let mut lib = LibraryApp::new();
+    h.preview_playback(0,0,1200,1000);
+    for paper in [0,3,4,5,2,1,0] {
+        h.prefs.set("paper", paper);
+        h.ensure_art_for_playback();
+        assert!(*h.art().unwrap().big == gen_art(paper,336,336));
+        lib.set_art_paper(paper);
+        for size in [ROW_THUMB, GRID_COVER, HEAD_COVER] {
+            let idx = lib.thumb_index(size);
+            assert!(lib.thumbs[idx].1 == gen_art(paper,size,size));
         }
+        assert_eq!(lib.thumbs.len(), 3);
     }
+}
+
+#[test]
+fn switching_paper_discards_stale_warmup_but_preserves_embedded_art() {
+    let mut lib = LibraryApp::new();
+    let (tx,rx) = crate::ui_sync::channel(1);
+    lib.grid_warm = Some(rx);
+    tx.try_send((vec![1],vec![2])).unwrap();
+    lib.set_art_paper(5);
+    lib.take_grid_warmup();
+    assert!(lib.grid_warm.is_none() && lib.thumbs.is_empty());
+
+    let mut h = fixture(2);
+    h.preview_playback(0,0,1200,1000);
+    h.set_cover(h.tracks[0].path.clone(),vec![42;336*336],(111,222));
+    h.ensure_art_for_playback();
+    let ptr = h.art().unwrap().big.as_ptr();
+    h.prefs.set("paper",4);
+    h.set_dark(true);
+    h.ensure_art_for_playback();
+    assert_eq!(ptr,h.art().unwrap().big.as_ptr());
+    assert_eq!(h.art_palette(),(111,222));
+    h.playback.media = None;
+    assert_eq!(h.art_palette(),(111,222));
+    h.preview_playback(1,0,1200,1000);
+    h.ensure_art_for_playback();
+    assert_ne!(h.art_palette(),(111,222));
+    assert!(*h.art().unwrap().big == gen_art(4,336,336));
+}
+
+#[test]
+fn rack_dice_options_and_detail_restore_never_play_on_preview() {
+    let mut h = fixture(16);
+    for (i,t) in Arc::make_mut(&mut h.tracks).iter_mut().enumerate() {
+        t.seconds = 60 + i as u32;
+    }
+    let mut a = LibraryApp::new();
+    a.tab = Tab::Albums;
+    a.sync(&h);
+    a.activate(&mut h, LibHit::Rack, 1);
+    assert_eq!(a.albums[a.album_view[0]].seconds, 121);
+    let mut tap = |a:&mut LibraryApp, x,y,now| {
+        assert!(a.touch_down(&mut h,x,y,now));
+        a.touch_up(&mut h,x,y,now+40);
+    };
+    tap(&mut a,429,560,40);
+    assert_eq!(a.browse.stack.last().unwrap().0,MusicPage::RackOptions);
+    tap(&mut a,63,220,130);
+    tap(&mut a,51,560,240);
+    a.browse.tick(1100);
+    a.browse.tick(2100);
+    assert_eq!(a.browse.stack.last().unwrap().0,MusicPage::Picks);
+    tap(&mut a,240,240,2200);
+    assert!(a.in_detail());
+    assert!(a.back(&mut h));
+    a.sync(&h);
+    assert_eq!(a.browse.stack.last().unwrap().0,MusicPage::Picks);
+    assert!(a.back(&mut h));
+    assert_eq!(a.browse.stack.last().unwrap().0,MusicPage::Rack);
+    assert!(!h.playback.is_loaded());
+}
+
+#[test]
+#[ignore = "requires R3_FONT"]
+fn shelf_prepares_both_sides_before_opening_without_drawing_or_requesting_art() {
+    let host = fixture(32);
+    let mut lib = LibraryApp::new();
+    lib.tab = Tab::Albums;
+    lib.sync(&host);
+    assert!(lib.album_view.len() > 9 && !lib.browse.active());
+    let mut font = Text::load_with_worker(&std::env::var("R3_FONT").unwrap(), true).unwrap();
+    wait_until(|| {
+        assert_eq!(font.pump_async(), 0);
+        lib.prepare_idle(&host, &mut font);
+        assert!(font.probe_counts().1 <= 4);
+        !font.async_waiting()
+    });
+    for pos in [0, 1, lib.album_view.len() - 1] {
+        let g = &lib.albums[lib.album_view[pos]];
+        assert!(font.text_ready(&g.name, 40.) && font.text_ready(&g.name, 24.));
+        let initial = g.name.trim().chars().next().unwrap_or('#').to_uppercase().to_string();
+        assert!(font.text_ready(&initial, 64.));
+    }
+    assert!(font.text_ready("唱片架", 38.) && font.text_ready("播放专辑", 30.));
+    assert_eq!(lib.art_inflight, 0);
+    assert!(!font.take_pending_touched());
 }

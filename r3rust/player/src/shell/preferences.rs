@@ -1,3 +1,4 @@
+use crate::canvas::Pixel;
 use super::*;
 use std::collections::BTreeMap;
 pub(crate) const QUICK: [(&str, &str); 17] = [
@@ -20,6 +21,7 @@ pub(crate) const QUICK: [(&str, &str); 17] = [
     ("淡入淡出","wavePro"),
 ];
 pub(crate) const DEFAULT: [usize; 5] = [0, 1, 2, 3, 4];
+pub(crate) const LOCK_PAPER_IDS: [i32; 2] = [0, 2];
 pub(crate) type Key = (String, u32);
 #[derive(Default, Clone)]
 pub(crate) struct List {
@@ -251,7 +253,7 @@ impl Preferences {
             "width" => 100,
             "step" | "filter" => 2,
             "percentage" | "lock" | "clock24" | "memory" | "dsdReceiver" => 1,
-            "card" | "led" | "remote" | "standby" => 1,
+            "card" | "led" | "remote" | "standby" | "dacVol" => 1,
             "hz0" => 1,
             "hz1" => 3,
             "hz2" => 5,
@@ -263,6 +265,13 @@ impl Preferences {
         })
     }
     pub fn set(&mut self, k: &str, v: i32) {
+        // Startup and backup restore both pass through here. ID 1 was the
+        // retired blur in both lists. Retain all other valid on-disk IDs.
+        let v = match k {
+            "paper" if !super::artwork::PAPER_IDS.contains(&v) => 0,
+            "lockPaper" if !LOCK_PAPER_IDS.contains(&v) => 0,
+            _ => v,
+        };
         self.data.insert(k.to_owned(), v);
     }
     pub fn quick_set(&mut self, i: usize, q: usize) {
@@ -514,7 +523,7 @@ impl Shell {
 }
 
 impl Shell {
-    pub(crate) fn accent(&self) -> u16 {
+    pub(crate) fn accent(&self) -> Pixel {
         match self.prefs.get("accent") {
             1 => rgb(32, 135, 247),
             2 => rgb(12, 173, 132),
@@ -575,7 +584,7 @@ impl Shell {
                 self.push_action(Action::Favorites(s));
                 self.set_vol(self.vol.min(self.cap()));
                 self.set_bright(restored_bright);
-                self.with_app(Route::Library, |a, h| a.shortcut(h, 17, 0));
+                self.with_live_app(Route::Library, |a, h| a.shortcut(h, 17, 0));
                 self.push_action(Action::Theme(self.th.dark));
                 self.show_toast("已恢复本机备份".into());
                 return;
@@ -598,6 +607,26 @@ impl Shell {
             }
         }
         s.clone()
+    }
+}
+
+#[test]
+fn retired_wallpaper_ids_migrate_on_load_and_restore_without_renumbering() {
+    let old = "prefs1\npaper=1\nlockPaper=1\n";
+    let p = Preferences::decode(old).unwrap();
+    assert_eq!((p.get("paper"), p.get("lockPaper")), (0, 0));
+
+    let mut h = Shell::new();
+    h.prefs.set("paper", 3);
+    h.prefs.set("lockPaper", 2);
+    h.backup = Some(format!("{old}\0lists1\n\0"));
+    h.restore_backup();
+    assert_eq!((h.prefs.get("paper"), h.prefs.get("lockPaper")), (0, 0));
+    for id in [0, 2, 3, 4, 5] {
+        let text = format!("prefs1\npaper={id}\nlockPaper=2\n");
+        let p = Preferences::decode(&text).unwrap();
+        let saved = Preferences::decode(&p.encode()).unwrap();
+        assert_eq!((saved.get("paper"), saved.get("lockPaper")), (id, 2));
     }
 }
 
@@ -650,6 +679,7 @@ fn legacy_and_widget_backups_restore_without_partial_changes(){
     let mut other=Shell::new();
     other.backup=Some(snapshot.clone());
     other.restore_backup();
+    assert!(!other.resident(Route::Library));
     assert_eq!(other.prefs.get("accent"),2);
     assert!(other.actions().iter().any(|a|matches!(a,Action::HomeLayout(g) if g.trim()==grid)));
     other.prefs.set("accent",3);
@@ -773,6 +803,14 @@ impl Shell{
         self.save_prefs();
         true
     }
+}
+#[cfg(test)]
+#[test]
+fn dac_volume_defaults_on_and_remembers_explicit_opt_out() {
+    let mut p = Preferences::default();
+    assert_eq!(p.get("dacVol"), 1);
+    p.set("dacVol", 0);
+    assert_eq!(Preferences::decode(&p.encode()).unwrap().get("dacVol"), 0);
 }
 #[cfg(test)]
 #[test]

@@ -1,5 +1,6 @@
 //! Common geometry for the app face and launcher. Radii and widths are
 //! Q10 screen pixels. Angles are in half-degrees, measured clockwise from 12.
+use crate::canvas::Pixel;
 use crate::{
     canvas::{rgb, Canvas},
     shell::{cos_q_pub, sin_q_pub},
@@ -11,7 +12,7 @@ pub(super) struct Dial {
     pub phase: i32,
 }
 impl Dial {
-    pub fn hand(&self, c: &mut Canvas, a: i32, lo: i32, hi: i32, width: i32, ink: u16) {
+    pub fn hand(&self, c: &mut Canvas, a: i32, lo: i32, hi: i32, width: i32, ink: Pixel) {
         let a = a.rem_euclid(720);
         let deg = a / 2;
         let dx = (sin_q_pub(deg) + sin_q_pub(deg + a % 2)) / 2;

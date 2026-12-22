@@ -4,6 +4,45 @@ use super::*;
 use crate::media::{MediaId, MediaKind, BINS};
 use std::time::Instant;
 type Bars = [u8; BINS];
+
+// The preview jumps between 70 distant file offsets on the same SD card.
+// Give a high-rate stream a head start, including after low-water events.
+// Only the preview sleeps. The deadline expires even on open failure/stop.
+static RESUME_US: AtomicU32 = AtomicU32::new(0);
+const QUIET_US: u32 = 900_000;
+
+pub(super) fn defer_reads() {
+    RESUME_US.store((crate::monotonic_us() as u32).wrapping_add(QUIET_US), Ordering::Relaxed);
+}
+
+fn remaining(deadline: u32, now: u32) -> u32 {
+    let left = deadline.wrapping_sub(now);
+    if deadline != 0 && left <= QUIET_US { left } else { 0 }
+}
+
+fn wait_for_stream(stale: &dyn Fn() -> bool) -> Option<()> {
+    loop {
+        if stale() { return None; }
+        let deadline = RESUME_US.load(Ordering::Relaxed);
+        let left = remaining(deadline, crate::monotonic_us() as u32);
+        if left == 0 {
+            if deadline != 0 {
+                let _ = RESUME_US.compare_exchange(deadline, 0, Ordering::Relaxed, Ordering::Relaxed);
+            }
+            return Some(());
+        }
+        std::thread::sleep(Duration::from_micros(left.min(40_000) as u64));
+    }
+}
+
+#[test]
+fn preview_deadline_expires_across_clock_wrap() {
+    assert_eq!(remaining(0, u32::MAX), 0);
+    assert_eq!(remaining(101, u32::MAX - 98), 200);
+    assert_eq!(remaining(101, 102), 0);
+    assert_eq!(remaining(101, 101), 0);
+}
+
 #[derive(Clone, Copy)]
 struct Preview {
     bars: Bars,
@@ -245,6 +284,13 @@ fn scan(k: &Key, stale: &dyn Fn() -> bool) -> Option<Preview> {
             rate = (stream >> 44) as u32;
             channels = ((stream >> 41) & 7) as u32 + 1;
             bits = ((stream >> 36) & 31) as u32 + 1;
+            // Avoid speculative read-ahead for widely spaced probes. This
+            // advisory flag applies only to this independently opened file.
+            #[cfg(target_os = "linux")]
+            if rate > 48000 {
+                use std::os::fd::AsRawFd;
+                unsafe { libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_RANDOM); }
+            }
             let total = stream & 0xfffffffff;
             let (lo, hi) = k.bounds(rate, total)?;
             frames = hi - lo;
@@ -286,6 +332,7 @@ fn scan(k: &Key, stale: &dyn Fn() -> bool) -> Option<Preview> {
                 if stale() {
                     return None;
                 }
+                if rate > 48000 { wait_for_stream(stale)?; }
                 let target = midpoint(lo, hi, i);
                 let j = points.partition_point(|p| p.0 <= target);
                 let ((a, b), (c, d)) = (points[j - 1], points[j]);

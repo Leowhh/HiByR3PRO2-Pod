@@ -96,7 +96,7 @@ impl PlayerApp {
         let bg = if t.dark {
             t.surf
         } else {
-            blend565(t.bg, t.text, 10)
+            blend_pixel(t.bg, t.text, 10)
         };
         c.rrect(0, top, W, H - top + dy + 42, 36, bg);
         let name = match opt {
@@ -125,7 +125,7 @@ impl PlayerApp {
                 432,
                 74,
                 21,
-                blend565(bg, t.text, if t.dark { 17 } else { 13 }),
+                blend_pixel(bg, t.text, if t.dark { 17 } else { 13 }),
             );
             symbol(c, glyph, 63, y + 37, col);
             f.draw(c, 104, y + 47, label, 27., col, 255)
@@ -427,13 +427,7 @@ impl PlayerApp {
         let artist = f.ellipsize(h.playback.subtitle(), 21., 229);
         bold(f, c, 98, y + 40, &title, 26., t.text);
         f.draw(c, 98, y + 71, &artist, 21., t.text2, 255);
-        symbol(
-            c,
-            if h.playback.playing { "pause" } else { "play" },
-            366,
-            y + 48,
-            t.text,
-        );
+        self.button.draw(c, Hit::Play, h.playback.playing, 366, y + 48, t.text);
         symbol(c, "next", 437, y + 48, t.text)
     }
     fn draw_queue_row(
@@ -450,11 +444,7 @@ impl PlayerApp {
         if held {
             c.rrect(8, y, W - 16, QROW, 19, t.surf3)
         }
-        h.with_app(Route::Library, |a, host| {
-            if let Some(tr) = host.tracks.get(id) {
-                a.thumbnail(c, &tr.path, 24, y + 13, 64, false)
-            }
-        });
+        h.draw_track_thumbnail(c, id, 24, y + 13, 64);
         let Some(tr) = h.tracks.get(id) else { return };
         let active = h.playback.track_index() == Some(id);
         let title = f.ellipsize(&tr.title, 27., if active { 245 } else { 292 });
@@ -522,6 +512,31 @@ mod panel_tests {
         p.open_panel(&mut h, Panel::Playlist, 0);
         p.tick(&mut h, 400);
         (p, h)
+    }
+    #[test]
+    fn queue_brake_consumes_tap_even_on_the_reorder_handle() {
+        for edit in [false, true] {
+            let (mut p, mut h) = loaded();
+            p.panel_tools.edit = edit;
+            let before = h.queue.clone();
+            (h.tx0, h.ty0) = (255, 451);
+            p.touch_down(&mut h, 255, 451, 500);
+            p.touch_move(&mut h, 255, 350, 565);
+            h.gvy = -18;
+            p.touch_up(&mut h, 255, 350, 580);
+            p.tick(&mut h, 631);
+            let stop = p.scroll;
+            assert!(p.gesture.animating());
+            let x = if edit { 430 } else { 221 };
+            p.touch_down(&mut h, x, 390, 632);
+            assert!(!p.gesture.animating() && p.panel_tools.lift.is_none());
+            p.touch_up(&mut h, x, 390, 695);
+            p.tick(&mut h, 1400);
+            assert_eq!(p.scroll, stop);
+            assert_eq!(h.playback.track_index(), Some(2));
+            assert_eq!(h.queue, before);
+            assert!(p.panel == Panel::Playlist);
+        }
     }
     #[test]
     fn lifted_queue_only_changes_on_release_and_preserves_position() {

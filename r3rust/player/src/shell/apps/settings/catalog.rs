@@ -1,10 +1,15 @@
 use super::*;
-use crate::shell::preferences::QUICK;
+use crate::shell::{
+    artwork::{variant, PAPER_IDS},
+    preferences::{LOCK_PAPER_IDS, QUICK},
+};
 pub(super) type S = &'static str;
+pub(super) const RELEASE: S = "版本说明";
 #[derive(Clone, Copy)]
 pub(super) enum Kind {
     Group,
     Note,
+    Change(S),
     Link(S),
     Switch(S),
     Range(S, i32, i32),
@@ -42,8 +47,22 @@ impl Row {
         self.value = s.into();
         self
     }
-    pub fn height(&self) -> i32 {
+    pub fn height(&self, page: S) -> i32 {
+        // Keep the complete device summary above the home indicator.
+        // The same heights drive drawing, hit testing and scroll extent.
+        if page == "关于本机" {
+            return match self.kind {
+                Group => 40,
+                _ if self.icon == "modelHero" => 125,
+                _ if !self.sub.is_empty() => 81,
+                Read => 66,
+                _ => 68,
+            };
+        }
         match self.kind {
+            Change(body) => 68 + 35 * body.lines().count() as i32,
+            _ if self.icon == "releaseVersion" => 53,
+            Group if page == RELEASE => 60,
             Group => {
                 if self.name.is_empty() {
                     22
@@ -60,7 +79,6 @@ impl Row {
             Choice("usb"|"device",_) => 76,
             Switch("led") => 106,
             _ if self.icon=="paperGrid" => 303,
-            _ if self.icon=="modelHero" => 103,
             _ if self.icon=="saverHero" => 126,
             _ if self.icon=="scanHero" => 132,
             _ if self.icon=="dsdHero" => 143,
@@ -81,6 +99,49 @@ fn group(s: S) -> Row {
 fn note(s: S) -> Row {
     Row::new(s, "", Note)
 }
+// Keep the copy bound to the build it describes. Never show old notes
+// under a newer version number. Lines are typeset for the 440 px card.
+fn release_rows(build: &str) -> Vec<Row> {
+    let version = read("LYRA OS", "releaseVersion", build);
+    if build == "1.0.0.147" {
+        let item = |title, body| Row::new(title, "", Change(body));
+        return vec![
+            version,
+            group("新增"),
+            item("全面屏手势", "从底边上滑回到主屏幕。\n上滑停顿，松手查看最近应用。\n沿底边左右滑动可切换应用。"),
+            item("最近应用", "左右滑动浏览，轻点卡片继续使用。\n划掉「音乐」仍可继续听歌。\n划掉「正在播放」会停止播放。"),
+            group("修复"),
+            item("应用内返回", "侧滑返回只退到应用首页。\n从桌面打开播放页时隐藏收起键。"),
+            group("优化"),
+            item("滑动与返回", "轻按即可停住滚动中的列表。\n侧滑返回和控制中心可中途反拖。"),
+            item("音乐播放", "轻点迷你播放条展开封面。\n快滑唱片架可一次浏览多张专辑。"),
+            item("整理桌面", "拖动图标时，其他项目会让位。\n拖到屏幕边缘稍停可跨页放置。"),
+            item("桌面反馈", "没有最近应用时，从底边上拉，\n桌面内容会轻轻缩小，松手回弹。"),
+        ];
+    }
+    if build != "1.0.0.146" {
+        return vec![version, note("此版本暂无更新说明。")];
+    }
+    let item = |title, body| Row::new(title, "", Change(body));
+    vec![
+        version,
+        group("新增"),
+        item("纯净直通", "在「播放设置」中开启，暂时绕过\n均衡器、听感调校和倍速等处理。\n关闭后恢复原设置，音量上限始终有效。"),
+        item("Bit-perfect 标识", "有线播放无损音乐时，若纯净直通\n保留了原始采样率、位深和声道数，\n且软件未调节音量，播放页会显示\n此标识。蓝牙播放时不显示。"),
+        item("DAC 平滑音量", "只插一副有线耳机时，在「音量与增益」\n中开启此项，暂停再播放即可生效。\n两颗 DAC 会分步调节耳机音量。"),
+        item("长按音量键", "按住音量加减键约 0.4 秒后，\n每 0.1 秒调一级，松手即停。\n短按仍按你设置的步长调节。"),
+        item("封面跟随壁纸", "歌曲没有内嵌封面时，自动使用与\n主屏幕壁纸搭配的黑胶唱片封面。\n六款壁纸各有一款对应设计。"),
+        group("修复"),
+        item("均衡器全平时的失真", "修复所有频段归零后，较响的乐段\n仍被提前压缩的问题。单独调整一个\n声道时，另一侧也不再被提前限幅。"),
+        item("高采样率播放断续", "修复播放 192 kHz 音乐时，连续拖动\n控制中心音量条可能造成的断音。"),
+        item("回放增益峰值保护", "读取 FLAC 和 APE 的峰值信息，\n限制可能导致削波的回放增益。\n没有峰值记录时按满幅保留余量。"),
+        group("优化"),
+        item("低音量播放精度", "普通模式下，16 位音源扩展到 24 位\n再调节音量，减少低音量时的舍入误差。"),
+        item("自动预衰减", "同时考虑多个频段叠加后的增益和\n瞬态变化，为大动态乐段预留余量。\n手动设置的前级仍会保留。"),
+        item("蓝牙重采样", "高采样率音乐转换到蓝牙耳机支持的\n采样率时，减少高频混叠。"),
+        item("开机画面", "启动时显示 LYRA OS 字标和机型，\n随后渐变至锁屏或桌面。开机画面\n会跟随系统的深浅色设置。"),
+    ]
+}
 fn go(s: S, i: S) -> Row {
     Row::new(s, i, Link(s))
 }
@@ -100,7 +161,8 @@ fn read(s: S, i: S, v: impl Into<String>) -> Row {
     Row::new(s, i, Read).val(v)
 }
 pub(super) const MODES: &[S] = &["顺序播放", "单曲循环", "随机播放", "列表循环"];
-pub(super) const PAPERS:&[S]=&["暮光湖","暮光柔焦","纯黑","潮汐","跟随唱片","松影"];
+pub(super) const PAPERS: &[S; PAPER_IDS.len()] = &["暮光湖", "纯黑", "潮汐", "跟随唱片", "松影"];
+const LOCK_PAPERS: &[S; LOCK_PAPER_IDS.len()] = &["主屏壁纸", "纯色"];
 pub(super) const SAVERS:&[S]=&["关闭","时钟","正在播放","动态封面"];
 pub(super) const RATES: &[S] = &["0.5×", "0.75×", "0.9×", "1×", "1.1×", "1.25×", "1.5×", "2×"];
 pub(super) const SLEEP: &[S] = &[
@@ -167,8 +229,19 @@ pub(super) const PAGES: &[S] = &[
     "日期与时间",
     "关于本机","听歌统计","屏保","显示信息",
 ];
+// The chooser works in contiguous row indices. Only the saved wallpaper
+// IDs have a gap, so convert at the menu boundary in both directions.
+pub(super) fn choice_id(k: S, row: usize) -> i32 {
+    match k {
+        "paper" => PAPER_IDS[row],
+        "lockPaper" => LOCK_PAPER_IDS[row],
+        _ => row as i32,
+    }
+}
 pub(super) fn value(h: &Shell, k: S) -> i32 {
     match k {
+        "paper" => variant(h.prefs.get(k)) as i32,
+        "lockPaper" => LOCK_PAPER_IDS.iter().position(|&id| id == h.prefs.get(k)).unwrap_or(0) as i32,
         "line" => i32::from(h.device.line),
         "plan" => (h.prefs.get("port")-2).clamp(0,3),
         "theme" => if h.prefs.get("autoTheme")==1{2}else{i32::from(h.th.dark)},
@@ -237,6 +310,9 @@ pub(super) fn rows(id: S, h: &Shell) -> Vec<Row> {
             go("音量与增益", "gainPro").sub(if h.device.wireless.is_some(){format!("蓝牙 · 数字上限 {}",h.cap())}else{format!("{} · 本地上限 {} · 回放增益", if h.device.line {"线路输出"}else if v("gain")==1 {"高增益"}else{"低增益"}, h.cap())}),
             go("播放与衔接", "shuffle").sub(format!("{} · 续播与曲间过渡", MODES[h.mode() as usize])),
             go("播放界面", "player").sub("布局、复读、倍速与点歌行为"),
+            group(""),
+            sw("纯净直通","pure").sub("旁路音效、回放增益和变速"),
+            note("保留音量保护。关闭后恢复原调音。"),
             go("更新音乐库", "rotate").sub(format!("{}扫描 · {} 首音乐",if v("scan")==0{"自动"}else{"手动"}, h.tracks.len())),
         ],
         "输出与解码" if h.device.wireless.is_some()=>vec![
@@ -256,8 +332,8 @@ pub(super) fn rows(id: S, h: &Shell) -> Vec<Row> {
             ];
             a.push(sw("NOS 非过采样","nos"));
             if v("nos")==1 {
-                a.push(read("数字滤波器","","NOS 已接管"));
-                a.push(note("NOS 已接管 PCM 滤波。关闭后恢复\n上次选择的数字滤波器。"));
+                a.push(read("数字滤波器","",if h.device.dac == DacState::Matched { "NOS 已接管" } else { "NOS 方案" }));
+                a.push(note("NOS 生效后接管 PCM 滤波。关闭后恢复\n上次选择的数字滤波器。"));
             }else{
                 a.push(pick("数字滤波器","filter",&["快速 · 低延迟","快速 · 相位补偿","慢速 · 低延迟","慢速 · 相位补偿"]));
                 a.push(note("打开 NOS 会减少 PCM 插值处理，暂停\n数字滤波设置。"));
@@ -423,7 +499,12 @@ pub(super) fn rows(id: S, h: &Shell) -> Vec<Row> {
                 if h.device.line {note("线路输出不使用耳机增益。")}
                 else {read("双 DAC 读回","",match h.device.applied_gain{
                     None=>"播放时确认",Some(true)=>"高增益",Some(false)=>"低增益"})},
-                note("回放增益读取 FLAC 音量标签。"),
+                sw("DAC 平滑音量","dacVol").sub(if h.device.line || h.device.wireless.is_some() {"仅限有线耳机"}
+                    else if h.playback.path_flags & crate::media::DAC_VOLUME!=0 {"双 DAC 已确认"}
+                    else if h.playback.playing {"软件音量"} else {"播放时确认"}),
+                note("仅限单耳机口，暂停再播放后切换。"),
+                note("小幅调节渐变，静音和大幅调低直接生效。"),
+                note("回放增益读取 FLAC 和 APE 标签。"),
             ]);
             a
         }
@@ -526,7 +607,7 @@ pub(super) fn rows(id: S, h: &Shell) -> Vec<Row> {
         "锁定屏幕" => vec![
             sw("唤醒时锁屏", "lock"),
             sw("显示播放卡片", "card"),
-            pick("锁屏壁纸", "lockPaper", &["主屏壁纸", "模糊壁纸", "纯色"]),
+            pick("锁屏壁纸", "lockPaper", LOCK_PAPERS),
             group(""),
             sw("双击唤醒","wakeDouble"),
             note(if h.prefs.get("wakeDouble") == 1 {
@@ -546,6 +627,8 @@ pub(super) fn rows(id: S, h: &Shell) -> Vec<Row> {
         "按键与转轮" => vec![
             group("机身按键"),
             pick("长按播放键","holdStyle",&["快捷菜单","收藏或取消收藏","均衡器","睡眠定时"]),
+            pick("短按音量步进", "step", &["1 级", "2 级", "5 级"]),
+            note("长按音量键逐级调节，松手停止。"),
             sw("熄屏音量保护", "guard"),
             sw("锁屏时停用切歌和播放键", "keylock"),
             note(if v("guard")==1{"熄屏时，连按两次音量键再调节。"}else{"长按播放键约 0.7 秒，松开执行。"}),
@@ -559,7 +642,6 @@ pub(super) fn rows(id: S, h: &Shell) -> Vec<Row> {
             group("iPod 模式"),
             act("进入 iPod 模式", "wheel", "wheel"),
             pick("转轮灵敏度", "sense", &["标准", "舒缓", "灵敏"]),
-            pick("音量步进", "step", &["1 级", "2 级", "5 级"]),
         ],
         "通用" => vec![
             go("USB 工作模式", "usbPortIO").val(options(&["自动", "设备", "OTG"], v("usb"))),
@@ -677,15 +759,16 @@ pub(super) fn rows(id: S, h: &Shell) -> Vec<Row> {
             sw("24 小时制", "clock24"),
         ],
         "关于本机" => vec![
-            read("R3 Pro II","modelHero",format!("系统版本 {} · 3.2 英寸",h.device.build)),
+            Row::new("LYRA OS","modelHero",Link(RELEASE)).val(format!("R3 Pro II   ·   {}",h.device.build)),
             group("硬件"),
             read("DAC 芯片", "dacChip", "CS43198 × 2"),
             read("CPU 型号", "cpuChip", "君正 X1600E"),
             group("显示与系统"),
-            Row::new("320 × 480","sun",Link("显示信息")).sub("46 × 69 mm · 约 177 PPI"),
+            Row::new("320 × 480","sun",Link("显示信息")).sub("3.2 英寸 · 约 177 PPI"),
             act("设备信息", "info", "about").sub("内核、内存与序列号"),
             act("存储", "storage", "storage"),
         ],
+        RELEASE => release_rows(&h.device.build),
         "显示信息"=>vec![
             read("屏幕尺寸","sun","3.2 英寸"),
             read("显示区域","","46 × 69 mm"),

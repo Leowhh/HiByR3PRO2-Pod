@@ -81,7 +81,7 @@ impl Shell {
                 return true;
             }
         }
-        for (vol, cy) in [(true, 274), (false, 378)] {
+        for (vol, cy) in [(true, seek_pages::VOLUME_Y), (false, seek_pages::BRIGHTNESS_Y)] {
             if (y - top - cy).abs() < 43 {
                 if vol && self.device.line {return false;}
                 let r = Rect {
@@ -213,19 +213,88 @@ impl Shell {
             }
         }
     }
-    pub(crate) fn draw_sheet_overlay(&mut self, c: &mut Canvas, f: &mut Text) {
+    fn draw_slider_value(&self, c: &mut Canvas, f: &mut Text, y: i32, n: i32) {
+        f.draw_right(c, 447, y - 38, &n.to_string(), 23., self.th.text2, 255);
+        let v = n.clamp(0, 100) * 420 / 100;
+        c.rrect(30, y - 5, 420, 10, 5, self.th.surf3);
+        if v > 0 {
+            c.rect(30, y - 5, v, 10, self.accent());
+        }
+        c.circle_aa(30 + v, y, 16, crate::canvas::WHITE)
+    }
+
+    fn panel_color(&self) -> Pixel {
+        if self.th.dark { rgb(31,32,38) } else { rgb(233,234,241) }
+    }
+
+    fn sheet_shade(&self) -> u32 {
+        (self.sheet_p * 105 / 1024).clamp(0,135) as u32
+    }
+
+    // Full-screen framebuffer reads are slow on X1600. The dim and the
+    // nearly opaque glass are channel-separable. Tabulate the *two* rounded
+    // blends, preserving every RGB888 bit and the original rounded corners.
+    fn paint_sheet_base(&self, c: &mut Canvas, buf: &[Pixel], hide_chrome: bool) {
+        let panel = self.panel_color();
+        let k = 255 - self.sheet_shade();
+        let top = self.sheet_rect().y - 39;
+        let end = top + SHEET_H + 39;
+        let lut: [Pixel;256] = std::array::from_fn(|v| {
+            blend_pixel(shade(v as u32 * 0x010101,k),panel,240)
+        });
+        let row = |y: i32| &buf[(y*W) as usize..((y+1)*W) as usize];
+        let mut patched = [0; W as usize];
+        for y in 0..H {
+            let mut src = row(y);
+            if hide_chrome && y < STATUS_H-4 {
+                src = row(STATUS_H-4);
+            } else if hide_chrome && (HOME_PILL_Y-3..HOME_PILL_Y-3+PILL_H).contains(&y) {
+                let x = ((W-PILL_W)/2) as usize;
+                let r = x..x+PILL_W as usize;
+                patched.copy_from_slice(src);
+                patched[r.clone()].copy_from_slice(&row(HOME_PILL_Y-4)[r]);
+                src = &patched;
+            }
+            let off = y as usize * c.stride;
+            let dst = &mut c.buf[off..off+W as usize];
+            if y < top || y >= end {
+                for (d,&pixel) in dst.iter_mut().zip(src) { *d = shade(pixel,k); }
+                continue;
+            }
+            let rim = if y < top+32 || y >= end-32 { 32 } else { 0 };
+            let right = W as usize-rim;
+            for (d,&pixel) in dst[rim..right].iter_mut().zip(&src[rim..right]) {
+                *d = (lut[((pixel>>16)&255) as usize]&0xff0000)
+                    | (lut[((pixel>>8)&255) as usize]&0xff00)
+                    | (lut[(pixel&255) as usize]&255);
+            }
+            for i in 0..rim {
+                dst[i] = shade(src[i],k);
+                dst[i+right] = shade(src[i+right],k);
+            }
+        }
+        for y in [top,end-32] {
+            if y+32 <= 0 || y >= H { continue; }
+            for x in [0,W-32] {
+                c.set_clip(x,y,32,32);
+                c.rrect_alpha(0,top,W,end-top,32,panel,240);
+            }
+        }
+        c.clear_clip();
+    }
+
+    fn draw_sheet_overlay(&mut self, c: &mut Canvas, f: &mut Text,
+        mut strip: Option<(i32, &mut Vec<Pixel>)>, base_painted: bool) {
         use apps::{home::bold, icons::symbol};
         let t = self.th;
         let top = self.sheet_rect().y;
-        let panel = if t.dark {
-            rgb(31, 32, 38)
-        } else {
-            rgb(233, 234, 241)
-        };
-        c.dim_rect(0, 0, W, H, (self.sheet_p * 105 / 1024).clamp(0, 135) as u32);
-        c.rrect_alpha(0, top - 39, W, 697, 32, panel, 240);
+        let panel = self.panel_color();
+        if !base_painted {
+            c.dim_rect(0,0,W,H,self.sheet_shade());
+            c.rrect_alpha(0, top - 39, W, 697, 32, panel, 240);
+        }
         c.rrect_outline(0, top - 39, W, 697, 32, t.text, 35);
-        let chip = blend565(panel, t.text, 22);
+        let chip = blend_pixel(panel, t.text, 22);
         let accent = self.accent();
         bold(f, c, 30, top + 67, "控制中心", 30., t.text);
         c.rrect(232, top + 27, 157, 56, 28, chip);
@@ -301,11 +370,11 @@ impl Shell {
             f.draw_center(c, 166, 314, y + 36, &if self.device.line {"LO".into()} else {self.vol.to_string()}, 37., t.text, 255);
         } else {
             for (cy, label, ic, n) in [
-                (274, "音量", "speaker", self.vol),
-                (378, "亮度", "sun", self.brightness),
+                (seek_pages::VOLUME_Y, "音量", "speaker", self.vol),
+                (seek_pages::BRIGHTNESS_Y, "亮度", "sun", self.brightness),
             ] {
                 let y = top + cy;
-                if cy==274 && self.device.line {
+                if cy==seek_pages::VOLUME_Y && self.device.line {
                     c.rrect(21,y-66,438,83,21,t.surf2);
                     f.draw(c,42,y-15,"线路输出 · LO",26.,t.text,255);
                     f.draw_right(c,433,y-15,"固定电平",24.,t.text2,255);
@@ -313,13 +382,10 @@ impl Shell {
                 }
                 symbol(c, ic, 44, y - 46, t.text);
                 f.draw(c, 71, y - 38, label, 24., t.text, 255);
-                f.draw_right(c, 447, y - 38, &n.to_string(), 23., t.text2, 255);
-                let v = n.clamp(0, 100) * 420 / 100;
-                c.rrect(30, y - 5, 420, 10, 5, t.surf3);
-                if v > 0 {
-                    c.rect(30, y - 5, v, 10, accent)
+                if let Some((_, dst)) = strip.as_mut().filter(|(center, _)| *center == cy) {
+                    seek_pages::save_slider_strip(c, cy, dst);
                 }
-                c.circle_aa(30 + v, y, 16, 0xffff)
+                self.draw_slider_value(c, f, y, n);
             }
             for (i, &n) in self.prefs.quick.iter().enumerate() {
                 let r = Self::quick_rect(i, top);
@@ -366,7 +432,7 @@ impl Shell {
                         chip
                     },
                 );
-                let ink = if on { 0xffff } else { t.text };
+                let ink = if on { crate::canvas::WHITE } else { t.text };
                 let x = r.x + (r.w - f.width(label, 22.) - 36) / 2;
                 symbol(c, ic, x + 14, r.y + 38, ink);
                 f.draw(c, x + 35, r.y + 46, label, 22., ink, 255);

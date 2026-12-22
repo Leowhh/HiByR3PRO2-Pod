@@ -5,6 +5,7 @@
 //!
 //! Not shipped to the device; the same `shell` module is used there.
 
+use crate::canvas::Pixel;
 #[path="../gbk.rs"] mod gbk;
 #[path="../text_codec.rs"] mod text_codec;
 #[path = "../metadata.rs"]
@@ -74,7 +75,7 @@ fn main() {
         None
     };
     let mut font = Text::load_from(&font_path).expect("load font");
-    let mut buf = vec![0u16; (W * H) as usize];
+    let mut buf = vec![Pixel::default(); (W * H) as usize];
 
     // 字体回退链检视：主字体缺的字（韩文、泰文、部分符号）落到固件自带字库。
     {
@@ -96,6 +97,14 @@ fn main() {
     }
 
     let scenes: Vec<(&str, Box<dyn Fn(&mut Shell)>)> = vec![
+        ("window_pull", Box::new(|s| s.preview_route(Route::Library))),
+        ("switcher", Box::new(|s| s.preview_route(Route::Clock))),
+        ("launch_tile", Box::new(|s| s.preview_launch(Route::Settings, 140))),
+        ("launch_link", Box::new(|s| s.preview_launch(Route::Settings, 290))),
+        ("direct_pull", Box::new(|_| {})),
+        ("side_pull", Box::new(|_| {})),
+        ("return_link", Box::new(|_| {})),
+        ("deck_exit", Box::new(|_| {})),
         ("usb_dac",Box::new(|s|{
             s.set_dark(false);s.preview_route(Route::Settings);
             s.device.bus.role=shell::board::UsbRole::Device;
@@ -120,6 +129,16 @@ fn main() {
         })),
         ("about_light",Box::new(|s|{
             s.set_dark(false);s.preview_route(Route::Settings);s.preview_settings_page(18);
+        })),
+        ("release_light", Box::new(|s| {
+            s.set_dark(false);
+            s.preview_route(Route::Settings);
+            s.preview_settings_page(18);
+        })),
+        ("release_dark", Box::new(|s| {
+            s.set_dark(true);
+            s.preview_route(Route::Settings);
+            s.preview_settings_page(18);
         })),
         (
             "widgets_wide", Box::new(|s|{
@@ -239,7 +258,12 @@ fn main() {
         ("folder_detail",Box::new(|s|{s.preview_route(Route::Library);s.preview_library_tab(3)})),
         ("music_menu", Box::new(|s| s.preview_route(Route::Library))),
         ("album_list", Box::new(|s| {s.preview_route(Route::Library); s.preview_library_tab(1)})),
-        ("rack", Box::new(|s| {s.preview_route(Route::Library); s.preview_library_tab(1)})),
+        ("rack", Box::new(|s| s.preview_route(Route::Library))),
+        ("rack_dark", Box::new(|s| s.preview_route(Route::Library))),
+        ("rack_light", Box::new(|s| { s.set_dark(false); s.preview_route(Route::Library) })),
+        ("rack_drag", Box::new(|s| s.preview_route(Route::Library))),
+        ("rack_scrub", Box::new(|s| s.preview_route(Route::Library))),
+        ("rack_picks", Box::new(|s| s.preview_route(Route::Library))),
         (
             "library_albums",
             Box::new(|s| {
@@ -590,7 +614,12 @@ fn main() {
         ("clock_active",Box::new(|s|clock_scene(s,false,&[(210,543),(230,645),(34,80)]))),
         ("storage", Box::new(|s| s.preview_route(Route::Storage))),
         ("about", Box::new(|s| s.preview_route(Route::About))),
+        ("mini_start", Box::new(|s| s.preview_modal(90))),
+        ("mini_lift", Box::new(|s| s.preview_modal(285))),
         ("modal_half", Box::new(|s| s.preview_modal(512))),
+        ("mini_expand", Box::new(|s| s.preview_modal(740))),
+        ("mini_end", Box::new(|s| s.preview_modal(960))),
+        ("mini_wide", Box::new(|s| { s.set_dark(false); s.prefs.set("layout",1); s.preview_modal(512); })),
         (
             "launch_half",
             Box::new(|s| {
@@ -744,8 +773,61 @@ fn main() {
         setup(&mut sh);
         {
             let mut cv = Canvas::new(&mut buf, W as usize, W, H);
-            for i in 0..150 {
+            let gesture = matches!(name,"switcher"|"direct_pull"|"side_pull"|"return_link"|"deck_exit");
+            let rack = matches!(name, "rack" | "rack_dark" | "rack_light" | "rack_drag" | "rack_scrub" | "rack_picks");
+            let held = matches!(name,"rack_drag" | "rack_scrub");
+            if rack {
+                // Tap Albums, the rack, then the middle of the scrubber. Leave
+                // time for the snap and its 380 ms label to finish before capture.
+                for (t, x, y) in [(98_000, 146, 147), (98_400, 312, 80), (98_800, 215, 500)] {
+                    sh.draw(&mut cv, &mut font, t);
+                    sh.down(x, y, t + 10);
+                    sh.up(x, y, t + 60);
+                }
+                sh.draw(&mut cv, &mut font, 99_840);
+                if name == "rack_picks" {
+                    sh.down(51,560,99_880);
+                    sh.up(51,560,99_940);
+                } else if name == "rack_scrub" {
+                    sh.down(215,500,99_900);
+                    sh.mv(244,500,100_000);
+                } else if name == "rack_drag" {
+                    sh.down(300, 240, 99_900);
+                    sh.mv(228, 240, 100_000); // Hold half a 144 px pitch.
+                }
+            }
+            if gesture {
+                // Use the real gesture path to capture each page, including
+                // a compressed left neighbour and an exposed right card.
+                for (index, route) in [Route::Clock, Route::Library, Route::Settings].into_iter().enumerate() {
+                    sh.preview_route(route);
+                    let t = 90_000 + index as u64 * 2000;
+                    sh.draw(&mut cv, &mut font, t);
+                    sh.down(240, 708, t + 20);
+                    let x = if index == 2 && name == "side_pull" { 355 } else { 240 };
+                    sh.mv(x, 555, t + 90);
+                    sh.draw(&mut cv, &mut font, t + 95);
+                    if index == 2 && matches!(name,"direct_pull"|"side_pull") { break; }
+                    if index == 2 && name == "return_link" {
+                        sh.up(x, 555, t + 100);
+                        sh.draw(&mut cv, &mut font, t + 283);
+                        break;
+                    }
+                    sh.up(240, 555, t + if index == 2 { 260 } else { 100 });
+                    sh.draw(&mut cv, &mut font, t + 850);
+                }
+                if name == "deck_exit" {
+                    sh.down(240,660,95_000);
+                    sh.up(240,660,95_050);
+                    sh.draw(&mut cv,&mut font,95_135);
+                }
+            }
+            let frame_limit = if rack { 1200 } else { 150 };
+            for i in 0..frame_limit {
+                if gesture { break; }
                 if i==4 {match name{
+                    "window_pull" => { sh.down(240,708,100310); sh.mv(240,553,100390); },
+                    "release_light" | "release_dark" => tap(&mut sh, 240, 160),
                     "gain_sheet"=>tap(&mut sh,190,151),
                     "voice_mid"=>tap(&mut sh,296,329),
                     "voice_compare"=>{tap(&mut sh,399,329);tap(&mut sh,74,662)},
@@ -762,7 +844,6 @@ fn main() {
                     "folder_actions"=>{sh.down(147,229,99000);sh.up(147,229,99600)},
                     "music_pad"=>tap(&mut sh,441,80),
                     "music_menu"|"album_list"=>tap(&mut sh,377,80),
-                    "rack"=>tap(&mut sh,312,80),
                     _=>()
                 }}
                 if i==5{
@@ -770,19 +851,25 @@ fn main() {
                        "queue_edit"=>tap(&mut sh,216,405),
                        "music_index"=>sh.down(460,358,100450),
                        "music_focus"=>{sh.down(180,560,100000);sh.mv(180,265,100190);sh.up(180,265,100410)},
-                       "rack"=>tap(&mut sh,240,410),
                        _=>()
                     }
                 }
                 sh.poll_assets();
-                sh.draw(&mut cv, &mut font, 100_000 + i * 100);
+                if rack { font.pump_async(); }
+                // A held touch requests frames indefinitely. Freeze its pose
+                // while still draining the asynchronous cover and glyph queues.
+                let now = if held { 100_000 } else { 100_000 + i * 100 };
+                sh.draw(&mut cv, &mut font, now);
+                if matches!(name, "launch_tile" | "launch_link" | "launch_half") { break; }
                 if i > 10
                     && !sh.assets_pending()
-                    && !sh.needs_frame(100_000 + i * 100)
+                    && (held || !sh.needs_frame(now))
+                    && (!rack || !font.async_waiting())
                     && !font.take_pending_touched()
                 {
                     break;
                 }
+                assert!(!rack || i + 1 < frame_limit, "{name} preview did not settle");
                 std::thread::sleep(std::time::Duration::from_millis(4));
             }
         }
@@ -937,18 +1024,13 @@ fn fixture() -> Shell {
     sh
 }
 
-fn write_ppm(path: &str, buf: &[u16]) {
+fn write_ppm(path: &str, buf: &[Pixel]) {
     use std::io::Write;
     let mut f = std::fs::File::create(path).expect("create ppm");
     write!(f, "P6\n{} {}\n255\n", W, H).unwrap();
     let mut row = Vec::with_capacity((W * 3) as usize);
     for px in buf {
-        let r = ((px >> 11) & 0x1f) as u32;
-        let g = ((px >> 5) & 0x3f) as u32;
-        let b = (px & 0x1f) as u32;
-        row.push(((r << 3) | (r >> 2)) as u8);
-        row.push(((g << 2) | (g >> 4)) as u8);
-        row.push(((b << 3) | (b >> 2)) as u8);
+        row.extend_from_slice(&canvas::channels(*px));
     }
     f.write_all(&row).unwrap();
 }

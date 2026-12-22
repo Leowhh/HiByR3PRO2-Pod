@@ -7,12 +7,12 @@ use super::*;
 fn labelled_scenes_reach_expected_views() {
     let data = std::fs::read_to_string("../out/qa-ux-20261213/fixtures/library.r85-stable.txt").unwrap();
     let mut font = Text::load().unwrap();
-    let mut buf = vec![0u16; (W * H) as usize];
+    let mut buf = vec![crate::canvas::Pixel::default(); (W * H) as usize];
     for scene in ["stress", "transition", "input100", "songs", "albums", "search"] {
         let mut sh = Shell::new();
         let mut fixture=parse_cached(MUSIC_ROOT, &data, Instant::now());
         // Preserve the legacy 224-album workload with explicit synthetic tags.
-        for tr in &mut fixture {let dir=std::path::Path::new(&tr.path).parent().unwrap();tr.album=dir.file_name().unwrap().to_string_lossy().into_owned();tr.album_artist=dir.display().to_string();}
+        for tr in &mut fixture {let dir=std::path::Path::new(&tr.path).parent().unwrap();tr.album=dir.file_name().unwrap().to_string_lossy().as_ref().into();tr.album_artist=dir.display().to_string().into();}
         sh.set_tracks(fixture);
         assert_eq!(sh.tracks.len(), 5015);
         let output = std::process::Command::new("sh")
@@ -40,8 +40,11 @@ fn labelled_scenes_reach_expected_views() {
                     if action != "unlock" && action != "seek" {
                         sh.draw(&mut Canvas::new(&mut buf, W as usize, W, H), &mut font,
                                 now + (hold + ms * (i-1)/n) as u64);
-                        let state = sh.drawn_library().unwrap().frame_state();
-                        moved |= state[1].clamp(0,state[2]) != start;
+                        // 回主屏在合成冻结窗口，曲库本帧不再实时绘制。
+                        if action != "home" {
+                            let state = sh.drawn_library().unwrap().frame_state();
+                            moved |= state[1].clamp(0,state[2]) != start;
+                        }
                     }
                 }
             }

@@ -1,6 +1,7 @@
 //! Native horizontal launcher compositor. Keep the wallpaper stationary,
 //! translate only the painted rows of each tile, then render clock hands at
 //! their actual current angle. The live grid remains the low-memory fallback.
+use crate::canvas::Pixel;
 use super::*;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -140,7 +141,7 @@ struct Field {
     tile: Rect,
     pen: i32,
     band: Rect,
-    clean: Vec<u16>,
+    clean: Vec<Pixel>,
     stamp: Option<u64>,
 }
 fn value_key(h: &Shell, id: u8) -> u64 {
@@ -185,7 +186,7 @@ fn value_key(h: &Shell, id: u8) -> u64 {
     k.finish()
 }
 impl Field {
-    fn capture(image: &[u16], id: u8, tile: Rect, pen: i32) -> Option<Self> {
+    fn capture(image: &[Pixel], id: u8, tile: Rect, pen: i32) -> Option<Self> {
         let cy = tile.y + tile.h / 2;
         let band = match id {
             12 => Rect {
@@ -234,7 +235,7 @@ impl Field {
             stamp: None,
         })
     }
-    fn paint(&mut self, image: &mut [u16], h: &Shell, f: &mut Text) {
+    fn paint(&mut self, image: &mut [Pixel], h: &Shell, f: &mut Text) {
         let stamp = value_key(h, self.id);
         if self.stamp == Some(stamp) {
             return;
@@ -256,16 +257,74 @@ impl Field {
 struct Layer {
     fields: Vec<Field>,
     media: [Option<u64>; 3],
-    image: Vec<u16>,
+    image: Vec<Pixel>,
     rows: Vec<Run>,
+    exposed: [Vec<(u32, Pixel)>; 6],
     hands: Vec<Hands>,
     progress: Option<(usize, Rect)>,
 }
+// Store the exact background used to build the layers until a new
+// layout is committed. Album colours may change during an active pan.
+enum Backdrop {
+    Image(&'static [Pixel]),
+    Strip(Box<[Pixel; H]>),
+}
+
+impl Backdrop {
+    fn new(paper: i32, h: &Shell) -> Self {
+        match paper {
+            2 => Self::Strip(Box::new([0; H])),
+            4 => Self::Strip(Box::new(super::super::icons::art_strip(h))),
+            3 | 5 => Self::Image(super::super::icons::landscape(paper == 5)),
+            _ => Self::Image(sky()),
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Image(_) => 0,
+            Self::Strip(_) => H * crate::canvas::PIXEL_BYTES,
+        }
+    }
+
+    // A gap between launcher spans may cross several scanlines.
+    #[inline]
+    fn copy(&self, dst: &mut [Pixel], start: usize, end: usize) {
+        match self {
+            Self::Image(pixels) => dst[start..end].copy_from_slice(&pixels[start..end]),
+            Self::Strip(rows) => {
+                let mut at = start;
+                while at < end {
+                    let y = at / W;
+                    let next = end.min((y + 1) * W);
+                    dst[at..next].fill(rows[y]);
+                    at = next;
+                }
+            }
+        }
+    }
+
+    fn paint(&self, c: &mut Canvas) {
+        match self {
+            Self::Image(pixels) => c.blit(pixels, W),
+            Self::Strip(rows) => {
+                for (y, &color) in rows.iter().enumerate() {
+                    c.rect(0, y as i32, W as i32, 1, color);
+                }
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Deck {
-    paper: Vec<u16>,
+    paper: Option<Backdrop>,
     layers: [Layer; 2],
     key: Option<u64>,
+    // Signature of the actual unpressed transition image, not the latest
+    // live repaint. The hands and progress are drawn after the cached layer.
+    pub(super) snapshot: Option<u64>,
+    snapshot_layer: Option<(u64, usize)>,
     layout: Option<u64>,
     retry_fields: bool,
     #[cfg(test)]
@@ -279,7 +338,7 @@ pub(super) struct Deck {
     retry_at: u64,
 }
 
-fn buffer(b: &mut Vec<u16>) -> bool {
+fn buffer(b: &mut Vec<Pixel>) -> bool {
     if b.len() == W * H {
         return true;
     }
@@ -291,18 +350,85 @@ fn buffer(b: &mut Vec<u16>) -> bool {
 }
 
 impl Layer {
+    // A press moves the indexed spans down three pixels. Cache only the
+    // wallpaper which will show through the holes at their old positions.
+    // The spans for one slot are still consecutive and ordered at this point.
+    fn index_press(&mut self, bg: &Backdrop, slot: usize, first: usize) {
+        let Backdrop::Image(paper) = bg else { return };
+        let spans = &self.rows[first..];
+        let exposed = &mut self.exposed[slot % 6];
+        let mut prev = 0;
+        for span in spans {
+            let mut x = span.left;
+            while prev < spans.len() && spans[prev].y + 3 < span.y {
+                prev += 1;
+            }
+            let mut j = prev;
+            while x < span.end {
+                while j < spans.len() && spans[j].y + 3 == span.y && spans[j].end <= x {
+                    j += 1;
+                }
+                let mut stop = span.end;
+                if let Some(above) = spans.get(j).filter(|s| s.y + 3 == span.y) {
+                    if above.left <= x {
+                        x = above.end;
+                        continue;
+                    }
+                    stop = stop.min(above.left);
+                }
+                let n = (stop - x) as usize;
+                // Pathological labels and allocation pressure keep the
+                // general compositor. Never grow a slot past 16 KiB.
+                let need = exposed.len() + n;
+                if need > 2048 || (need > exposed.capacity()
+                    && exposed.try_reserve_exact(need.next_power_of_two() - exposed.len()).is_err()) {
+                    exposed.clear();
+                    return;
+                }
+                let start = span.y as usize * W + x as usize;
+                for i in start..start + n {
+                    exposed.push((i as u32, paper[i]));
+                }
+                x = stop;
+            }
+        }
+    }
+
+    fn press(&self, dst: &mut [Pixel], slot: usize) -> bool {
+        let exposed = &self.exposed[slot % 6];
+        if exposed.is_empty() { return false; }
+        dst.copy_from_slice(&self.image);
+        for &(at, pixel) in exposed {
+            dst[at as usize] = pixel;
+        }
+        for run in &self.rows {
+            if run.slot as usize != slot { continue; }
+            let start = run.y as usize * W + run.left as usize;
+            let end = run.y as usize * W + run.end as usize;
+            dst[start + 3 * W..end + 3 * W].copy_from_slice(&self.image[start..end]);
+        }
+        true
+    }
+
     // Solid card interiors are one copy per scanline. Split text into
     // separate spans so the space between letters remains transparent.
-    fn index(&mut self, background: &[u16], a: &HomeApp, id: usize) -> bool {
+    fn index(&mut self, background: &Backdrop, a: &HomeApp, id: usize) -> bool {
         let rect = a.rect(id);
         let wide = wide(a.grid.0[id]);
         let is_app = rect.w == 120;
         let left = if wide { 0 } else { (id % 2) * 240 };
         let end = if wide { W } else { left + 240 };
         let top = 55 + (id % 6 / 2) * 204;
+        let mut strip = [0; W];
         for y in top..top + 204 {
             let row = &self.image[y * W..(y + 1) * W];
-            let base = &background[y * W..(y + 1) * W];
+            let base = match background {
+                Backdrop::Image(pixels) => &pixels[y * W..(y + 1) * W],
+                Backdrop::Strip(rows) => {
+                    strip.fill(rows[y]);
+                    &strip[..]
+                }
+            };
             let mut x = left;
             let label = is_app && y >= rect.y as usize + 128;
             while x < end {
@@ -345,7 +471,7 @@ impl Layer {
         page: usize,
         h: &mut Shell,
         f: &mut Text,
-        background: &[u16],
+        background: &Backdrop,
     ) -> bool {
         if !buffer(&mut self.image) {
             return false;
@@ -357,12 +483,13 @@ impl Layer {
         {
             return false;
         }
-        self.image.copy_from_slice(background);
+        background.copy(&mut self.image, 0, W * H);
         self.hands.clear();
         self.fields.clear();
         self.media = [None; 3];
         self.progress = None;
         self.rows.clear();
+        for pixels in &mut self.exposed { pixels.clear(); }
         let start = page * 6;
         for i in start..start + 6 {
             let id = a.grid.0[i];
@@ -402,9 +529,11 @@ impl Layer {
                 field.paint(&mut self.image, h, f);
                 self.fields.push(field);
             }
+            let first = self.rows.len();
             if !self.index(background, a, i) {
                 return false;
             }
+            self.index_press(background, i, first);
         }
         // Within one scan line the left slot is always before the right.
         // Sort once when the cached deck changes, never on the drag path.
@@ -414,7 +543,7 @@ impl Layer {
     // The shape of a wide glass card never depends on album art, title,
     // or transport state. Repaint just its own rectangle on a cover change.
     // Its existing outer scanline ranges remain valid. No third framebuffer.
-    fn refresh_cards(&mut self, a: &HomeApp, page: usize, h: &mut Shell, f: &mut Text, bg: &[u16]) {
+    fn refresh_cards(&mut self, a: &HomeApp, page: usize, h: &mut Shell, f: &mut Text, bg: &Backdrop) {
         for row in 0..3 {
             let i = page * 6 + row * 2;
             let id = a.grid.0[i];
@@ -429,7 +558,7 @@ impl Layer {
             for y in r.y..r.y + r.h {
                 let start = y as usize * W + r.x as usize;
                 let end = start + r.w as usize;
-                self.image[start..end].copy_from_slice(&bg[start..end]);
+                bg.copy(&mut self.image, start, end);
             }
             let mut c = Canvas::new(&mut self.image, W, W as i32, H as i32);
             c.set_clip(r.x, r.y, r.w, r.h);
@@ -441,7 +570,8 @@ impl Layer {
     // 便宜的补字路径：卡片与数值由 refresh_cards/Field 重画，桌面图标的标题
     // 直接画在壁纸上，必须同样从背景恢复文字带再重画，否则首次建层时缺字会
     // 一直留在缓存里，桌面启动器只剩图标没有名字。
-    fn refresh_labels(&mut self, a: &HomeApp, page: usize, f: &mut Text, bg: &[u16]) {
+    fn refresh_labels(&mut self, a: &HomeApp, page: usize, f: &mut Text, bg: &Backdrop) -> bool {
+        if self.image.is_empty() { return true; }
         let start = page * 6;
         for i in start..start + 6 {
             let id = a.grid.0[i];
@@ -457,14 +587,23 @@ impl Layer {
             for y in y0..y1 {
                 let s = y as usize * W + x0 as usize;
                 let e = y as usize * W + x1 as usize;
-                self.image[s..e].copy_from_slice(&bg[s..e]);
+                bg.copy(&mut self.image, s, e);
             }
             let mut c = Canvas::new(&mut self.image, W, W as i32, H as i32);
             c.set_clip(x0, y0, x1 - x0, y1 - y0);
             let py = r.y + 157;
             f.draw_center(&mut c, cx - 95, cx + 95, py + 2, title(id), 30., 0, 170);
             f.draw_center(&mut c, cx - 95, cx + 95, py, title(id), 30., WHITE, 255);
+            // The placeholder and the final glyph have different holes.
+            // Rebuild both span lists together or a press leaves ghost ink.
+            self.rows.retain(|run| run.slot as usize != i);
+            self.exposed[i % 6].clear();
+            let first = self.rows.len();
+            if !self.index(bg, a, i) { return false; }
+            self.index_press(bg, i, first);
         }
+        self.rows.sort_unstable_by_key(|r| (r.y, r.left));
+        true
     }
     fn composite(
         &self,
@@ -514,33 +653,112 @@ impl Layer {
         }
     }
 }
+impl HomeApp {
+    // A stationary icon press gives us time to update the unpressed copy.
+    // The cached layer has neither hands nor progress, so it also erases
+    // their old positions. Never patch a different page or widget revision.
+    pub(super) fn prepare_icon(&mut self, h: &mut Shell) {
+        let deck = &self.deck;
+        if deck.snapshot.is_none() || !deck.ready() || deck.refresh_at.is_some()
+            || h.home_retry.is_some() || !h.mem_available_kb.is_some_and(|kb| kb >= 9 * 1024)
+            || deck.snapshot_layer != Some((Deck::signatures(self, h).1, self.page))
+            || deck.snapshot_layer.map(|s| s.0) != deck.key
+        {
+            return;
+        }
+        let sec = h.wall().rem_euclid(60) as i32;
+        let progress = h.playback.progress_1024();
+        let stamp = deck.snapshot_key(self, h, sec, progress);
+        if deck.snapshot == Some(stamp) { return; }
+        let (Some(bright), Some(dim)) = (&mut h.home_snap, &mut h.home_dim_snap) else { return };
+        let layer = &deck.layers[self.page];
+        if layer.image.len() != W * H || bright.len() != W * H || dim.len() != W * H {
+            return;
+        }
+        let mut copy = |x: i32, y: i32, w: i32, height: i32| {
+            for row in y..y + height {
+                let i = row as usize * W + x as usize;
+                bright[i..i+w as usize].copy_from_slice(&layer.image[i..i+w as usize]);
+            }
+        };
+        if let Some((_, r)) = layer.progress {
+            copy(r.x + 36, r.y + r.h - 20, r.w - 72, 5);
+        }
+        for &(_, cx, cy, size) in &layer.hands {
+            copy(cx - size/2, cy - size/2, size, size);
+        }
+        layer.details(&mut Canvas::new(bright, W, W as i32, H as i32),
+            0, None, &h.device.time, sec, progress);
+        crate::shell::backdrop::refresh(bright, dim, &mut h.home_filter);
+        self.deck.snapshot = Some(stamp);
+    }
+}
 impl Deck {
+    fn snapshot_key(&self, a: &HomeApp, h: &Shell, sec: i32, progress: i32) -> u64 {
+        let mut k = DefaultHasher::new();
+        (self.key, a.page).hash(&mut k);
+        let layer = &self.layers[a.page];
+        if !layer.hands.is_empty() {
+            (&h.device.time, sec).hash(&mut k);
+        }
+        if layer.progress.is_some() {
+            progress.hash(&mut k);
+        }
+        k.finish()
+    }
+
+    pub(super) fn snapshot_current(&self, a: &HomeApp, h: &Shell) -> bool {
+        self.snapshot.is_some() && self.ready() && self.refresh_at.is_none()
+            && h.home_retry.is_none() && h.home_snap.is_some() && h.home_dim_snap.is_some()
+            && h.mem_available_kb.is_some_and(|kb| kb >= 9 * 1024)
+            && self.key == Some(Self::signatures(a, h).1)
+            && self.snapshot == Some(self.snapshot_key(a, h, h.wall().rem_euclid(60) as i32,
+                h.playback.progress_1024()))
+    }
+
     pub(super) fn retry_deadline(&self) -> Option<u64> {
         self.retry_gen.map(|_| self.retry_at)
+    }
+
+    pub(super) fn stale(&self, a: &HomeApp, h: &Shell) -> bool {
+        self.ready() && self.refresh_at.is_none() && self.key != Some(Self::signatures(a, h).1)
+    }
+
+    // A pending glyph changes readiness, not allocation. At 9–12 MiB the
+    // resident deck can still paint and finish its throttled text retry.
+    pub(super) fn can_paint(&self, a: &HomeApp, h: &Shell) -> bool {
+        let available = h.mem_available_kb.unwrap_or(0);
+        // Two 480×720 XRGB layers cost about 2.64 MiB. Reuse an existing
+        // layout below 12 MiB, but leave at least 9 MiB for other work.
+        available >= 12 * 1024
+            || (available >= 9 * 1024
+                && self.key.is_some()
+                && self.layout == Some(Self::signatures(a, h).0))
     }
 
     pub(super) fn ready(&self) -> bool {
         self.key.is_some() && !self.retry_text && !self.retry_fields
     }
     pub(super) fn bytes(&self) -> usize {
-        self.paper.capacity() * 2
+        self.paper.as_ref().map_or(0, Backdrop::bytes)
             + self
                 .layers
                 .iter()
                 .map(|v| {
-                    v.image.capacity() * 2
+                    v.image.capacity() * crate::canvas::PIXEL_BYTES
                         + v.rows.capacity() * std::mem::size_of::<Run>()
+                        + v.exposed.iter().map(|p| p.capacity() * std::mem::size_of::<(u32, Pixel)>()).sum::<usize>()
                         + v.hands.capacity() * std::mem::size_of::<Hands>()
                         + v.fields.capacity() * std::mem::size_of::<Field>()
                         + v.fields
                             .iter()
-                            .map(|v| v.clean.capacity() * 2)
+                            .map(|v| v.clean.capacity() * crate::canvas::PIXEL_BYTES)
                             .sum::<usize>()
                 })
                 .sum::<usize>()
     }
     // Only the visible content invalidates a finished raster. A glyph
-    // loaded by an unrelated page cannot change the cached RGB565 pixels.
+    // loaded by an unrelated page cannot change the cached native pixels.
     #[cfg(test)]
     fn state(a: &HomeApp, h: &Shell, _f: &Text) -> u64 {
         Self::signatures(a, h).1
@@ -549,6 +767,9 @@ impl Deck {
         let mut k = DefaultHasher::new();
         a.grid.0.hash(&mut k);
         (h.prefs.get("glass"), h.prefs.get("paper"), h.th.dark).hash(&mut k);
+        if h.prefs.get("paper") == 4 {
+            h.art_palette().hash(&mut k);
+        }
         if a.grid.0.iter().any(|id| matches!(*id, 12 | 14)) {
             (h.prefs.get("clock24"), &h.device.date_line).hash(&mut k);
         }
@@ -561,10 +782,10 @@ impl Deck {
         (layout, k.finish())
     }
     /// Merge the two ordered sets of visible spans with the stationary
-    /// wallpaper. Each RGB565 destination pixel is written once, in order.
+    /// wallpaper. Each native destination pixel is written once, in order.
     /// Do not read framebuffer memory. Cropped or padded targets, pressed
     /// tiles and single-page frames keep the general compositor below.
-    fn pan(&self, dst: &mut [u16], paper: &[u16], left: i32) {
+    fn pan(&self, dst: &mut [Pixel], paper: &Backdrop, left: i32) {
         debug_assert!((-479..0).contains(&left));
         let mut lists = [
             self.layers[0].rows.as_slice(),
@@ -592,12 +813,12 @@ impl Deck {
             let stop = y + end as usize;
             let source = y + (x - dx) as usize;
             if start > cursor {
-                dst[cursor..start].copy_from_slice(&paper[cursor..start]);
+                paper.copy(dst, cursor, start);
             }
             dst[start..stop].copy_from_slice(&self.layers[i].image[source..source + stop - start]);
             cursor = stop;
         }
-        dst[cursor..].copy_from_slice(&paper[cursor..]);
+        paper.copy(dst, cursor, W * H);
     }
 
     pub(super) fn frame(
@@ -623,17 +844,15 @@ impl Deck {
             {
                 // 字形还没就绪（retry_text）只需要重画卡片与文字，不能因此整层
                 // 重建：解锁那一帧曾因此吃掉 70ms，占掉四个扫描周期。
-                let bg = if matches!(paper, 0 | 1) {
-                    sky(paper == 1)
-                } else if self.paper.len() == W * H {
-                    &self.paper
-                } else {
-                    return false;
-                };
+                let Some(bg) = self.paper.as_ref() else { return false };
                 let hits = f.pending_hits();
                 for (page, layer) in self.layers.iter_mut().enumerate() {
                     layer.refresh_cards(a, page, h, f, bg);
-                    layer.refresh_labels(a, page, f, bg);
+                    // A card value change cannot alter complete icon labels.
+                    if self.retry_text && !layer.refresh_labels(a, page, f, bg) {
+                        *self = Self::default();
+                        return false;
+                    }
                     for field in &mut layer.fields {
                         field.paint(&mut layer.image, h, f);
                     }
@@ -658,25 +877,7 @@ impl Deck {
                     );
                 }
                 self.key = None;
-                let bg = if matches!(paper, 0 | 1) {
-                    self.paper = Vec::new();
-                    sky(paper == 1)
-                } else {
-                    if !buffer(&mut self.paper) {
-                        return false;
-                    }
-                    super::super::icons::wallpaper(
-                        &mut Canvas::new(&mut self.paper, W, 480, 720),
-                        h,
-                        paper,
-                        0,
-                        0,
-                        480,
-                        720,
-                        0,
-                    );
-                    &self.paper
-                };
+                let bg = self.paper.insert(Backdrop::new(paper, h));
                 let hits = f.pending_hits();
                 for page in [a.page, 1 - a.page] {
                     if page==1 && a.page==0 && a.grid.0[6..]==[0;6] {
@@ -711,14 +912,19 @@ impl Deck {
             .and_then(|p| a.slot(p.x, p.y));
         let sec = h.wall().rem_euclid(60) as i32;
         let progress = h.playback.progress_1024();
+        if h.rendering_snapshot() && !busy && offset == 0 && self.ready() && self.refresh_at.is_none() {
+            self.snapshot = Some(self.snapshot_key(a, h, sec, progress));
+            self.snapshot_layer = self.key.map(|key| (key, a.page));
+        }
         if offset != 0 || press.is_some() {
-            let bg = if matches!(paper, 0 | 1) {
-                sky(paper == 1)
-            } else if self.paper.len() == W * H {
-                &self.paper
-            } else {
-                return false;
-            };
+            let Some(bg) = self.paper.as_ref() else { return false };
+            if let Some(slot) = press.filter(|_| offset == 0) {
+                let layer = &self.layers[a.page];
+                if c.contiguous_full(W, H).is_some_and(|dst| layer.press(dst, slot)) {
+                    layer.details(c, 0, press, &h.device.time, sec, progress);
+                    return true;
+                }
+            }
             let left = offset - a.page as i32 * W as i32;
             if press.is_none() && left < 0 && left > -(W as i32) {
                 if let Some(dst) = c.contiguous_full(W, H) {
@@ -736,7 +942,7 @@ impl Deck {
                     return true;
                 }
             }
-            c.blit(bg, W);
+            bg.paint(c);
         }
         for i in 0..2 {
             let dx = offset + (i as i32 - a.page as i32) * W as i32;
@@ -749,6 +955,141 @@ impl Deck {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_snapshot_tracks_live_details_and_previous_backdrop() {
+        let (mut a, mut h) = (HomeApp::new(), Shell::new());
+        h.mem_available_kb = Some(18 * 1024);
+        h.home_snap = Some(vec![0; W * H]);
+        h.home_dim_snap = Some(vec![0; W * H]);
+        h.playback.total = 1024;
+        h.playback.pos = 0;
+        a.deck.layers[0].progress = Some((0, a.rect(0)));
+        a.deck.key = Some(Deck::signatures(&a, &h).1);
+        a.deck.snapshot = Some(a.deck.snapshot_key(&a, &h, 0, 0));
+        assert!(a.deck.snapshot_current(&a, &h));
+        h.playback.pos = 512;
+        assert!(!a.deck.snapshot_current(&a, &h));
+        h.playback.pos = 0;
+        a.deck.retry_fields = true;
+        assert!(!a.deck.snapshot_current(&a, &h));
+        a.deck.retry_fields = false;
+        h.cover_revision += 1;
+        assert!(!a.deck.snapshot_current(&a, &h));
+        // A later live repaint updates the deck, not the frozen image.
+        a.deck.key = Some(Deck::signatures(&a, &h).1);
+        assert!(!a.deck.snapshot_current(&a, &h));
+        a.deck.layers[0].hands.push((4, 127, 525, 120));
+        let key = a.deck.snapshot_key(&a, &h, 15, 0);
+        assert_ne!(key, a.deck.snapshot_key(&a, &h, 16, 0));
+        h.device.time.push('1');
+        assert_ne!(key, a.deck.snapshot_key(&a, &h, 15, 0));
+    }
+
+    #[test]
+    #[ignore = "requires R3_FONT and R3_UX_GLYPH_ASYNC=0"]
+    fn icon_press_repairs_changed_clock_and_progress_without_press_pixels() {
+        let mut h = Shell::new();
+        h.lock = 0;
+        h.route = Route::Home;
+        h.mem_available_kb = Some(18 * 1024);
+        h.playback.total = 1024;
+        h.playback.pos = 947;
+        h.device.time = "18:32".into();
+        let mut f = Text::load().unwrap();
+        f.set_glyph_budget(u32::MAX);
+        h.render_home_snapshot(&mut f);
+        h.playback.pos = 318;
+        // An unset clock removes both hands. This also keeps the reference
+        // independent of a wall-clock rollover between the two renders.
+        h.device.time.clear();
+        h.down(352, 546, 10);
+        let bright = h.home_snap.clone().unwrap();
+        let dim = h.home_dim_snap.clone().unwrap();
+        h.cancel_touch();
+        h.invalidate_home();
+        h.render_home_snapshot(&mut f);
+        assert!(h.home_snap.as_ref().unwrap() == &bright);
+        assert!(h.home_dim_snap.as_ref().unwrap() == &dim);
+    }
+
+    #[test]
+    #[ignore = "requires R3_FONT and R3_UX_GLYPH_ASYNC=0"]
+    fn icon_launch_reuses_only_an_identical_unpressed_widget_snapshot() {
+        let mut h = Shell::new();
+        h.lock = 0;
+        h.route = Route::Home;
+        h.mem_available_kb = Some(18 * 1024);
+        assert!(h.restore_grid("v2 10 10 1 2 5 4 0 0 0 0 0 0"));
+        let mut f = Text::load().unwrap();
+        f.set_glyph_budget(u32::MAX);
+        h.render_home_snapshot(&mut f);
+        let bright = h.home_snap.clone();
+        let dim = h.home_dim_snap.clone();
+        h.down(352, 546, 10);
+        let mut frame = vec![0; W * H];
+        h.draw(&mut Canvas::new(&mut frame, W, 480, 720), &mut f, 70);
+        h.up(352, 546, 80);
+        assert!(h.surface.is_some() && h.home_snap.is_some() && h.home_dim_snap.is_some());
+        h.tick_anims(80);
+        assert!(h.home_snap == bright && h.home_dim_snap == dim);
+        h.invalidate_home();
+        h.render_home_snapshot(&mut f);
+        assert!(h.home_snap == bright && h.home_dim_snap == dim);
+        // Simulate the playback poll between input and the first launch frame.
+        h.surface = None;
+        h.down(352, 546, 110);
+        h.up(352, 546, 170);
+        assert!(h.home_snap.is_some());
+        h.playback.total = 1024;
+        h.playback.pos = 520;
+        h.tick_anims(170);
+        assert!(h.home_snap.is_none() && h.home_dim_snap.is_none());
+    }
+
+    #[test]
+    fn album_and_solid_wallpapers_match_full_size_pixels_across_pan_gaps() {
+        let h = Shell::new();
+        let mut full = vec![0; W * H];
+        for id in [2, 4] {
+            super::super::super::icons::wallpaper(
+                &mut Canvas::new(&mut full, W, 480, 720), &h, id, 0, 0, 480, 720, 0,
+            );
+            let bg = Backdrop::new(id, &h);
+            assert_eq!(bg.bytes(), H * crate::canvas::PIXEL_BYTES);
+            let mut got = vec![53; W * H];
+            for (a, b) in [(0, 0), (3, W - 1), (W + 17, 9 * W + 25), (11 * W, H * W)] {
+                bg.copy(&mut got, a, b);
+                assert_eq!(&got[a..b], &full[a..b]);
+            }
+            assert_eq!(got[W], 53);
+            let mut c = Canvas::new(&mut got, W, 480, 720);
+            c.set_clip(1, 1, 478, 717);
+            bg.paint(&mut c);
+            for y in 1..718 {
+                assert_eq!(&got[y * W + 1..y * W + 479], &full[y * W + 1..y * W + 479]);
+            }
+            assert_eq!(got[W], 53);
+        }
+    }
+
+    #[test]
+    fn pending_deck_survives_moderate_pressure_without_allocating_new_layout() {
+        let (mut a, mut h) = (HomeApp::new(), Shell::new());
+        h.prefs.set("paper", 0);
+        h.mem_available_kb=Some(12*1024);
+        assert!(a.deck.can_paint(&a,&h));
+        h.mem_available_kb=Some(12*1024-1);
+        assert!(!a.deck.can_paint(&a,&h));
+        let (layout,key)=Deck::signatures(&a,&h);
+        a.deck.layout=Some(layout);
+        a.deck.key=Some(key);
+        a.deck.retry_text=true;
+        assert!(!a.deck.ready());
+        assert!(a.deck.can_paint(&a,&h));
+        h.mem_available_kb=Some(8*1024);
+        assert!(!a.deck.can_paint(&a,&h));
+    }
     #[test]
     #[ignore = "requires R3_FONT and R3_UX_GLYPH_ASYNC=0"]
     fn trimmed_home_preserves_pressed_icons_and_live_clock() {
@@ -792,7 +1133,7 @@ mod tests {
         f.set_glyph_budget(u32::MAX);
         for material in 0..3 {
             h.prefs.set("glass", material);
-            h.prefs.set("paper", [0, 1, 4][material as usize]);
+            h.prefs.set("paper", [0, 3, 4][material as usize]);
             for page in 0..2 {
                 a.page = page;
                 let stride = W + 7;
@@ -813,7 +1154,11 @@ mod tests {
                     100,
                 );
                 assert!(a.deck.ready());
-                assert!(a.deck.bytes() <= 2250000);
+                // Two native desktops plus row spans and clean value strips.
+                // A third full-screen wallpaper must never fit this budget.
+                let budget = (2 * W * H + 160_000) * crate::canvas::PIXEL_BYTES;
+                assert!(a.deck.bytes() <= budget, "{} > {budget}", a.deck.bytes());
+                assert!(a.deck.paper.as_ref().unwrap().bytes() <= H * crate::canvas::PIXEL_BYTES);
                 let diff = got.iter().zip(&expected).filter(|(a, b)| a != b).count();
                 if t == h.wall() {
                     assert_eq!(diff, 0, "page {page}, material {material}")
@@ -881,13 +1226,9 @@ mod tests {
         assert_eq!(h.home_snap.as_ref().unwrap().as_ptr(), bright);
         assert_eq!(h.home_dim_snap.as_ref().unwrap().as_ptr(), dim);
         assert!(h.home_spares.iter().all(Option::is_none));
-        assert!(h
-            .home_snap
-            .as_ref()
-            .unwrap()
-            .iter()
-            .zip(h.home_dim_snap.as_ref().unwrap())
-            .all(|(&a, &b)| crate::canvas::shade(a, 191) == b));
+        let mut expected = vec![0; W * H];
+        crate::shell::backdrop::prepare(h.home_snap.as_ref().unwrap(), &mut expected);
+        assert!(h.home_dim_snap.as_ref().unwrap() == &expected);
         assert_eq!(
             &frame[60 * W..660 * W],
             &h.home_snap.as_ref().unwrap()[60 * W..660 * W]
@@ -1204,9 +1545,9 @@ mod tests {
         h.mem_available_kb = Some(18 * 1024);
         let mut f = Text::load().unwrap();
         f.set_glyph_budget(u32::MAX);
-        let mut expected = vec![0u16; W * H];
-        let mut output = vec![0u16; W * H];
-        let mut padded = vec![0u16; (W + 4) * H];
+        let mut expected = vec![Pixel::default(); W * H];
+        let mut output = vec![Pixel::default(); W * H];
+        let mut padded = vec![Pixel::default(); (W + 4) * H];
         assert!(Canvas::new(&mut padded, W + 4, 480, 720)
             .contiguous_full(W, H)
             .is_none());
@@ -1219,10 +1560,22 @@ mod tests {
             Grid([0, 0, 0, 0, 0, 0, 12, 12, 0, 0, 0, 0]),
         ] {
             a.grid = grid;
-            let paper = sky(false);
+            let paper = Backdrop::Image(sky());
             let mut layers = [Layer::default(), Layer::default()];
             for (i, l) in layers.iter_mut().enumerate() {
-                assert!(l.prepare(&a, i, &mut h, &mut f, paper));
+                assert!(l.prepare(&a, i, &mut h, &mut f, &paper));
+                for slot in i * 6..i * 6 + 6 {
+                    if !l.press(&mut output, slot) {
+                        assert!(!matches!(a.grid.0[slot], 1 | 4));
+                        continue;
+                    }
+                    paper.copy(&mut expected, 0, W * H);
+                    l.composite(&mut Canvas::new(&mut expected, W, 480, 720), 0,
+                        Some(slot), "18:23", 54, 763);
+                    l.details(&mut Canvas::new(&mut output, W, 480, 720), 0,
+                        Some(slot), "18:23", 54, 763);
+                    assert!(output == expected, "pressed slot {slot}");
+                }
             }
             let d = Deck {
                 layers,
@@ -1231,9 +1584,9 @@ mod tests {
             for x in [
                 1, 2, 21, 27, 50, 101, 172, 205, 227, 239, 240, 241, 330, 391, 450, 478, 479,
             ] {
-                expected.copy_from_slice(paper);
+                paper.copy(&mut expected, 0, W * H);
                 output.fill(0xaaaa);
-                d.pan(&mut output, paper, -x);
+                d.pan(&mut output, &paper, -x);
                 for i in 0..2 {
                     let dx = i as i32 * 480 - x;
                     d.layers[i].composite(
@@ -1349,7 +1702,7 @@ mod tests {
         let mut live = vec![0; W * H];
         for mode in [0, 1] {
             h.prefs.set("clock24", mode);
-            h.prefs.set("paper", if mode == 0 { 1 } else { 4 });
+            h.prefs.set("paper", if mode == 0 { 0 } else { 4 });
             h.prefs.set("glass", mode);
             let builds = a.deck.builds;
             for (n, time) in ["09:59", "10:00", "12:28", "23:10", "00:00", "01:01"]
@@ -1426,7 +1779,7 @@ mod tests {
                 .map(Track::from_path)
                 .collect(),
         );
-        for paper in [0, 1, 4] {
+        for paper in crate::shell::artwork::PAPER_IDS {
             h.prefs.set("paper", paper);
             let builds = a.deck.builds;
             for step in 0..7 {
@@ -1548,6 +1901,17 @@ mod tests {
         a.grid_frame(&mut h, &mut c, &mut f, 240);
         assert!(!a.deck.retry_text);
         assert_eq!(a.deck.key, Some(Deck::state(&a, &h, &f)));
+        let bg = a.deck.paper.as_ref().unwrap();
+        let mut fresh = Layer::default();
+        assert!(fresh.prepare(&a, 0, &mut h, &mut f, bg));
+        for slot in [4, 5] {
+            let mut live = vec![0; W * H];
+            assert!(a.deck.layers[0].press(&mut live, slot));
+            let mut expected = vec![0; W * H];
+            assert!(fresh.press(&mut expected, slot));
+            let top = (55 + 2 * 204) * W;
+            assert!(live[top..] == expected[top..], "stale label on slot {slot}");
+        }
     }
 
     #[test]
@@ -1560,7 +1924,7 @@ mod tests {
             ..Layer::default()
         };
         layer.image[83 * W + 100..83 * W + 104].fill(0x9595);
-        assert!(layer.index(&bg, &a, 0));
+        assert!(layer.index(&Backdrop::Strip(Box::new([0; H])), &a, 0));
         for x in [-104, -102, -22, -1, 1, 360, 379, 388] {
             let mut d = vec![0x4444; (W + 9) * H];
             let mut c = Canvas::new(&mut d, W + 9, 480, 720);

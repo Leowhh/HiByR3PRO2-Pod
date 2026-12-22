@@ -132,22 +132,113 @@ impl TouchVelocity {
 /// 惯性滑行的最大距离，防止极端甩动滚到列表尽头。
 pub const FLING_CAP: i32 = 4800;
 
-/// 手势末速度 → 惯性滑行距离。`v` 单位是 px/16ms，实测这块屏上手指
-/// 快速甩动也只有 30~35，所以按 6~40 的真实区间校准：距离与速度近似
-/// 平方关系，超过 18 之后再额外加权，快甩能到四千像素，和中速拉开差距。
-/// 所有带滚动列表的界面都走这一套，手感保持一致。
+/// Travel for the shared exponential coast. Motion starts at v px/16ms.
+/// Faster gestures get a longer time constant, up to about half a second.
 pub fn fling_dist(v: i32) -> i32 {
-    if v < 6 {
-        return 0;
-    }
-    let base = v * v * 7 / 8;
-    let boost = if v <= 18 { 8 } else { 8 + (v - 18) * 3 / 2 };
-    (((base as i64 * boost as i64) / 8) as i32).min(FLING_CAP)
+    if v < 6 { return 0; }
+    let v = v.min(400);
+    (v * (100 + 9*v).min(510) / 16).min(FLING_CAP)
 }
 
-/// 惯性收尾时长：轻滑四百毫秒左右停稳，快甩最长 1.8 秒。
-pub fn fling_dur(v: i32) -> u64 {
-    (200 + v * 4 + v * v).clamp(200, 1800) as u64
+#[derive(Clone, Copy, Debug)]
+enum Curve {
+    Cubic,
+    Coast,
+    Critical,
+}
+
+/// A release uses the last presented position, not a newly extrapolated one.
+/// Velocity is in the same units as the endpoints, per 16 ms.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Release {
+    from: i32,
+    pub to: i32,
+    t0: u64,
+    dur: u64,
+    tangent: i64,
+    curve: Curve,
+}
+
+// Q20. Approximate exp(-x) by (1 - x/1024)^1024 using ten squarings.
+// x is in Q10 and in [0, 9]. No floating point in the frame loop.
+fn decay(x: i64) -> i64 {
+    let mut y = (1 << 20) - x;
+    for _ in 0..10 { y = (y*y + (1 << 19)) >> 20; }
+    y
+}
+
+impl Release {
+    pub fn timed(from: i32, to: i32, velocity: i32, now: u64, dur: u64) -> Self {
+        let d = (to - from) as i64;
+        let slope = velocity as i64 * dur as i64 / 16;
+        // A zero end slope and an initial slope in [0,3] give a monotone cubic.
+        let tangent = (slope * d.signum()).clamp(0, 3*d.abs()) * d.signum();
+        Self { from, to, t0: now, dur: if d == 0 { 0 } else { dur }, tangent, curve: Curve::Cubic }
+    }
+    pub fn glide(from: i32, to: i32, velocity: i32, now: u64) -> Self {
+        let d = (to-from).abs();
+        let speed = (velocity*(to-from).signum()).max(0);
+        let dur = ((95+d*2/5).min(260)).min(40*d/speed.max(1)).max(48);
+        Self::timed(from,to,velocity,now,dur as u64)
+    }
+    pub fn panel(from: i32, to: i32, velocity: i32, now: u64) -> Self {
+        let d = (to-from).abs();
+        let dur = (160 + d*160/1024) as u64;
+        let mut t = Self::timed(from,to,velocity,now,dur);
+        t.curve = Curve::Critical;
+        t
+    }
+    pub fn done(&self, now: u64) -> bool { now.saturating_sub(self.t0) >= self.dur }
+    pub fn value(&self, now: u64) -> i32 {
+        if self.done(now) { return self.to; }
+        let dt = now.saturating_sub(self.t0);
+        let d = (self.to - self.from) as i64;
+        let u = (dt*65536/self.dur) as i64;
+        let delta = match self.curve {
+            Curve::Cubic => {
+                let v = 65536-u;
+                (d*((u*u*(65536+2*v))>>16) + self.tangent*((u*v*v)>>16)) / (1i64<<32)
+            }
+            Curve::Critical => {
+                // x(t) = end - (distance + (omega*distance - v0)*t) exp(-omega*t).
+                let x = 9*u/64;
+                d - (d*65536 + (9*d-self.tangent)*u)*decay(x) / (1i64<<36)
+            }
+            Curve::Coast => {
+                // Integrate exp(-5t) minus its terminal value. The velocity
+                // reaches zero at the target, even with a short runway.
+                let tail = decay(5*1024);
+                let x = 5*u/64;
+                let integral = (1<<20) - decay(x) - x*tail/1024;
+                d * integral / ((1<<20)-6*tail)
+            }
+        };
+        (self.from + delta as i32).clamp(self.from.min(self.to), self.from.max(self.to))
+    }
+}
+
+/// Shorten the decay time when near a boundary instead of scaling down
+/// the launch velocity. A finger already past the edge only rebounds.
+pub(crate) fn coast(scroll: i32, velocity: i32, max: i32, now: u64) -> Option<Release> {
+    let edge = scroll.clamp(0,max.max(0));
+    if edge != scroll { return Some(Release::timed(scroll,edge,velocity,now,195)); }
+    let speed = velocity.abs();
+    let to = (scroll + velocity.signum()*fling_dist(speed)).clamp(0,max.max(0));
+    let distance = (to-scroll).abs();
+    if distance == 0 { return None; }
+    let dur = (distance*77/speed).max(16) as u64;
+    let mut t = Release::timed(scroll,to,velocity,now,dur);
+    t.curve = Curve::Coast;
+    Some(t)
+}
+
+/// Invert the 1:3 resistance before a second grab, so the first MOVE
+/// never applies it twice to an already stretched list.
+pub(crate) fn rubber_scroll(start: i32, dy: i32, max: i32) -> i32 {
+    let edge = start.clamp(0,max);
+    let raw = edge + 3*(start-edge) - dy;
+    let bound = raw.clamp(0,max);
+    bound + (raw-bound)/3
 }
 
 /// 列表滚动的通用手势状态：跟手拖动、越界橡皮筋、松手惯性、收尾动画。
@@ -168,7 +259,8 @@ pub struct ScrollState {
     y0: i32,
     scroll0: i32,
     moved: bool,
-    anim: Option<Tween>,
+    braking: bool,
+    anim: Option<Release>,
 }
 
 // Quantize only once per input sample. Every display extent is < 1024,
@@ -194,20 +286,14 @@ impl ScrollState {
         self.y0 = y;
         self.scroll0 = scroll;
         self.moved = false;
-        self.anim = None;
+        self.braking = self.anim.take().is_some();
     }
 
     /// 拖动：超过 8px 才算滚动，越界用 1/3 位移做橡皮筋。
     pub fn mv(&mut self, scroll: &mut i32, y: i32, max: i32) -> bool {
         let dy = y - self.y0;
         if self.moved || dy.abs() > 8 {
-            let mut s = self.scroll0 - dy;
-            if s < 0 {
-                s /= 3;
-            } else if s > max {
-                s = max + (s - max) / 3;
-            }
-            *scroll = s;
+            *scroll = rubber_scroll(self.scroll0, dy, max);
             self.moved = true;
         }
         self.moved
@@ -217,21 +303,9 @@ impl ScrollState {
     pub fn up(&mut self, scroll: &mut i32, gvy: i32, max: i32, now: u64) -> bool {
         let moved = self.moved;
         self.moved = false;
-        if !moved {
-            return false;
-        }
-        let v = -gvy;
-        let fling = if v < 0 { -fling_dist(-v) } else { fling_dist(v) };
-        let target = (*scroll + fling).clamp(0, max);
-        if target != *scroll {
-            self.anim = Some(Tween {
-                from: *scroll,
-                to: target,
-                t0: now,
-                dur: fling_dur(v.abs()),
-                curve: ease_out,
-            });
-        }
+        let braking = std::mem::take(&mut self.braking);
+        if !moved && !braking { return false; }
+        self.anim = coast(*scroll, if moved { -gvy } else { 0 }, max, now);
         true
     }
 
@@ -253,6 +327,7 @@ impl ScrollState {
 
     /// 打断当前手势与动画（切页、返回上一级时调用）。
     pub fn cancel(&mut self) {
+        self.braking = false;
         self.moved = false;
         self.anim = None;
     }
@@ -483,5 +558,78 @@ mod tests {
         assert!(at_33 > 100 && at_33 < at_100 && at_100 < 900);
         assert_eq!(tw.value(1500), 900);
         assert_eq!(tw.value(9000), 900);
+    }
+}
+
+#[cfg(test)]
+mod release_tests {
+    use super::*;
+
+    #[test]
+    fn coast_inherits_velocity_brakes_at_the_edge_and_never_reverses() {
+        for v in [6, 12, 24, 36, 120, 400] {
+            let full = coast(0, v, 60_000, 100).unwrap();
+            assert!((full.value(116) - v).abs() <= 1 + v/20);
+            let clipped = coast(0, v, full.to/2, 100).unwrap();
+            assert!(clipped.dur < full.dur);
+            for t in [full,clipped] {
+                let mut pos = 0;
+                for now in 100..=100+t.dur {
+                    let next = t.value(now);
+                    assert!(next >= pos && next <= t.to, "{t:?} at {now}: {pos} -> {next}");
+                    pos = next;
+                }
+                assert_eq!(pos,t.to);
+            }
+        }
+        assert!(coast(90, 0, 100, 1).is_none());
+        assert!(coast(100, 42, 100, 1).is_none());
+    }
+
+    #[test]
+    fn touching_inertia_brakes_without_click_and_regrabbing_a_bounce_is_continuous() {
+        let mut s = ScrollState::new();
+        let mut y = 100;
+        s.start(y,300);
+        s.mv(&mut y,250,500);
+        assert!(s.up(&mut y,-18,500,40));
+        s.tick(&mut y,100);
+        let held = y;
+        s.start(y,305);
+        assert!(s.up(&mut y,0,500,160));
+        s.tick(&mut y,3000);
+        assert_eq!(y,held);
+        assert!(!s.animating());
+        for pos in [-45,545] {
+            y = pos;
+            s.start(y,240);
+            s.mv(&mut y,225,500);
+            assert_eq!(y,pos+5);
+            assert!(s.up(&mut y,-40,500,3001));
+            s.tick(&mut y,3300);
+            assert_eq!(y,pos.clamp(0,500));
+        }
+    }
+
+    #[test]
+    fn releases_are_monotone_in_both_directions_and_shorter_with_less_distance() {
+        for end in [0,1024] {
+            for velocity in [-400,-20,0,20,400] {
+                for start in [1,170,700,1023] {
+                    for t in [Release::panel(start,end,velocity,0),Release::glide(start,end,velocity,0)] {
+                        let mut last = start;
+                        for now in 0..=t.dur {
+                            let current = t.value(now);
+                            assert!((current-last)*(end-start) >= 0, "{t:?} at {now}: {last} -> {current}");
+                            last = current;
+                        }
+                        assert_eq!(last,end);
+                    }
+                }
+            }
+        }
+        assert!(Release::glide(440,480,0,0).dur < Release::glide(200,480,0,0).dur);
+        assert!(Release::glide(200,480,38,0).value(16) > Release::glide(200,480,0,0).value(16));
+        assert_eq!(Release::timed(800_000,0,0,0,360).value(180),400_000);
     }
 }

@@ -1,5 +1,6 @@
 //! Single-choice sheets use the normal page stack, so shortcuts, Back,
 //! edge gestures and safe hardware confirmations keep the same owner.
+use crate::canvas::Pixel;
 use super::*;
 use crate::shell::apps::{dial::Dial, home::bold, icons::symbol};
 
@@ -9,7 +10,7 @@ const ROW: i32 = 76;
 const FOOT: i32 = 24;
 #[derive(Default)]
 pub(super) struct Tray {
-    pub base: Option<Vec<u16>>,
+    pub base: Option<Vec<Pixel>>,
     pub press: Option<(i32, i32, i32)>,
     pub dy: i32,
     pub offset: i32,
@@ -112,13 +113,9 @@ impl SettingsApp {
                 });
             }
             self.slide_p = p;
-            self.tween = Some(Tween {
-                from: p,
-                to: if done { 1024 } else { 0 },
-                t0: now,
-                dur: 175,
-                curve: ease_in_out,
-            });
+            self.tween = Some(Release::glide(
+                crate::motion::pixels(p, W), if done { W } else { 0 }, h.gvy * W / height, now,
+            ));
             return true;
         }
         if y0 < self.option_top() + HEAD {
@@ -184,7 +181,7 @@ impl SettingsApp {
         let fg = h.th.text;
         let accent = h.accent();
         let bg = menu::surface(h);
-        let edge = crate::canvas::blend565(bg, fg, 22);
+        let edge = crate::canvas::blend_pixel(bg, fg, 22);
         c.rrect(0, y, W, H - y + 32, 30, bg);
         let title = f.ellipsize(self.choice.2, 28., 350);
         bold(f, c, 29, y + 54, &title, 28., fg);

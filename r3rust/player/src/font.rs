@@ -4,10 +4,12 @@
 //! firmware's other fonts. Glyphs are cached per (char, size) so a redraw only
 //! blends pre-rasterized coverage bitmaps.
 
+use crate::canvas::Pixel;
 use crate::canvas::Canvas;
 use ab_glyph::{Font, FontRef, GlyphId, PxScale, ScaleFont};
 use std::collections::HashMap;
 use std::os::unix::io::AsRawFd;
+use std::sync::Arc;
 
 /// 回退字库：主字体缺字时依次尝试，首次真正用到才载入内存。`hint` 是该字库
 /// 主打的码位区间，命中的字库排到最前试，免得一个泰文字先把 4MB 的韩文字库
@@ -36,7 +38,7 @@ const DEFERRED_JOB_CAP: usize = 512;
 /// 回退字库的载入状态；打不开或解析失败记为 `Failed`，不再反复去读闪存。
 enum Slot {
     Unloaded,
-    Loaded(FontRef<'static>),
+    Loaded(Arc<FontRef<'static>>),
     Failed,
 }
 
@@ -49,22 +51,23 @@ struct Glyph {
     cover: Vec<u8>,
     /// 只占了位、还没栅格化（本帧预算用完），下一帧补上。
     pending: bool,
+    recent: bool,
 }
 
 pub struct Text {
-    font: FontRef<'static>,
+    font: Arc<FontRef<'static>>,
     /// 与 `FALLBACKS` 同序的回退字库。
     fallbacks: Vec<Slot>,
     /// 提供字形的字库序号（0 表示主字库或所有字库都没有）。
     which: HashMap<char, usize>,
     reuse_metrics: bool,
     cache: HashMap<(char, u32), Glyph>,
+    // Only warm_status inserts outside this clock. Those keys stay pinned.
+    clock: std::collections::VecDeque<GlyphKey>,
     advance_cache: HashMap<(char, u32), i32>,
     /// 本帧允许花在字形栅格化上的时间（微秒），`u32::MAX` 表示不限。
     ///
-    /// 单核软浮点上栅格化一个汉字约 0.3~0.7ms，滑动时新行进视口要一次烘
-    /// 二三十个字，一帧就多出十几毫秒，正好撞在翻页等待里变成掉帧。滚动
-    /// 期间把这个时间限住，让新行的字分两三帧补齐（停下后立刻补全）。
+    /// 正常绘制不使用空白占位。显式有限预算供降级路径和回归测试使用。
     budget_us: u32,
     spent_us: u32,
     /// 字形缓存内容版本：新增占位、栅格化补全都会递增。调用方可据此
@@ -89,7 +92,42 @@ struct GlyphJob {
     key: GlyphKey,
     ch: char,
     px: f32,
-    font: FontRef<'static>,
+    // Retry queues move only a handle, not an entire parsed OpenType face.
+    font: Arc<FontRef<'static>>,
+    snapshot: bool,
+}
+
+// The firmware uses a soft-float Rust ABI. Keep parsing, font selection,
+// metrics and bounding boxes in ab_glyph. Only send outline geometry to
+// the FPU; never rely on the Rust enum layout or pass a float by value.
+#[cfg(r3_native_glyph)]
+fn native_mask(outline: &ab_glyph::Outline, scale: ab_glyph::PxScaleFactor,
+               bb: ab_glyph::Rect, mask: &mut [u8]) -> bool {
+    use ab_glyph::OutlineCurve::*;
+    #[repr(C)]
+    struct Segment { n: u32, points: [[f32; 2]; 4] }
+    extern "C" {
+        fn r3_glyph(segments: *const Segment, count: u32, transform: *const f32,
+                    w: u32, h: u32, scratch: *mut f32, mask: *mut u8) -> i32;
+    }
+    let (w, h) = (bb.width() as u32, bb.height() as u32);
+    if w == 0 || h == 0 || w >= 512 || h >= 512 || mask.len() != (w * h) as usize {
+        return false;
+    }
+    let xy = |p: ab_glyph::Point| [p.x, p.y];
+    let curves: Vec<_> = outline.curves.iter().map(|curve| match *curve {
+        Line(a, b) => Segment { n: 2, points: [xy(a), xy(b), [0.; 2], [0.; 2]] },
+        Quad(a, b, c) => Segment { n: 3, points: [xy(a), xy(b), xy(c), [0.; 2]] },
+        Cubic(a, b, c, d) => Segment { n: 4, points: [xy(a), xy(b), xy(c), xy(d)] },
+    }).collect();
+    let transform = [scale.horizontal, -scale.vertical, -bb.min.x, -bb.min.y];
+    let mut area = vec![0f32; mask.len() + 4];
+    // SAFETY: both output buffers have the exact sizes required by glyph.c,
+    // and all four allocations remain distinct and live through this call.
+    unsafe {
+        r3_glyph(curves.as_ptr(), curves.len() as u32, transform.as_ptr(), w, h,
+                 area.as_mut_ptr(), mask.as_mut_ptr()) == 1
+    }
 }
 
 /// 把字形轮廓栅格化成覆盖率图。
@@ -107,19 +145,26 @@ fn rasterize(font: &FontRef<'static>, ch: char, px: f32) -> Glyph {
         advance,
         cover: Vec::new(),
         pending: false,
+        recent: false,
     };
-    if let Some(outlined) = font.outline_glyph(gid.with_scale(scale)) {
-        let bb = outlined.px_bounds();
+    if let Some(outline) = font.outline(gid) {
+        let factor = sf.scale_factor();
+        let glyph = gid.with_scale(scale);
+        let bb = outline.px_bounds(factor, glyph.position);
         let w = bb.width().ceil() as i32;
         let h = bb.height().ceil() as i32;
         if w > 0 && h > 0 && w < 512 && h < 512 {
             let mut cover = vec![0u8; (w * h) as usize];
-            outlined.draw(|x, y, c| {
-                let (xx, yy) = (x as i32, y as i32);
-                if xx >= 0 && yy >= 0 && xx < w && yy < h {
-                    cover[(yy * w + xx) as usize] = (c * 255.0).round() as u8;
-                }
-            });
+            #[cfg(r3_native_glyph)]
+            let drawn = native_mask(&outline, factor, bb, &mut cover);
+            #[cfg(not(r3_native_glyph))]
+            let drawn = false;
+            if !drawn {
+                let outlined = ab_glyph::OutlinedGlyph::new(glyph, outline, factor);
+                outlined.draw(|x, y, c| {
+                    cover[y as usize * w as usize + x as usize] = (c * 255.0).round() as u8;
+                });
+            }
             g.w = w as usize;
             g.h = h as usize;
             g.left = bb.min.x.floor() as i32;
@@ -141,6 +186,7 @@ fn placeholder(advance: i32) -> Glyph {
         advance,
         cover: Vec::new(),
         pending: true,
+        recent: false,
     }
 }
 
@@ -224,12 +270,16 @@ impl Text {
     }
 
     pub fn load_from(path: &str) -> Option<Text> {
+        let glyph_async = std::env::var_os("R3_UX_LEGACY").map(|v| v == "0").unwrap_or(true)
+            && std::env::var_os("R3_UX_GLYPH_ASYNC").map(|v| v != "0").unwrap_or(true);
+        Self::load_with_worker(path, glyph_async)
+    }
+
+    pub(crate) fn load_with_worker(path: &str, glyph_async: bool) -> Option<Text> {
         let leaked = main_font_data(path)?;
         match FontRef::try_from_slice(leaked) {
             Ok(font) => {
                 eprintln!("font: loaded {} ({} bytes)", path, leaked.len());
-                let glyph_async = std::env::var_os("R3_UX_LEGACY").map(|v| v == "0").unwrap_or(true)
-                    && std::env::var_os("R3_UX_GLYPH_ASYNC").map(|v| v != "0").unwrap_or(true);
                 let (async_tx, async_rx) = if glyph_async {
                     // 界面侧只用 try_send/try_recv，绝不在 std mpsc 的槽位
                     // 忙等上被低优先级字形线程反向拖住。
@@ -239,9 +289,9 @@ impl Text {
                     let (done_tx, done_rx) = crate::ui_sync::channel(48);
                     std::thread::spawn(move || {
                         unsafe {
-                            // 音频线程 nice 0、界面 nice -12；字形线程降到 5：
-                            // 比后台写盘/扫描线程（15）更快补字，又不会压过音频。
-                            let _ = libc::setpriority(libc::PRIO_PROCESS, 0, 5);
+                            // Foreground labels precede cover decoding (5),
+                            // but still yield to audio (0) and the UI (-12).
+                            let _ = libc::setpriority(libc::PRIO_PROCESS, 0, 2);
                         }
                         while let Ok(job) = job_rx.recv() {
                             let g = rasterize(&job.font, job.ch, job.px);
@@ -255,13 +305,14 @@ impl Text {
                     (None, None)
                 };
                 let mut text = Text {
-                    font,
+                    font: Arc::new(font),
                     fallbacks: (0..FALLBACKS.len()).map(|_| Slot::Unloaded).collect(),
                     // 预分配：滚动时逐字形/逐行走哈希表扩容会在界面线程上做堆分配，
                     // 一旦与低优先级工作线程争用分配器锁就会造成几十毫秒卡顿。
                     which: HashMap::with_capacity(ADVANCE_CACHE_CAP),
-                    reuse_metrics: std::env::var_os("R3_UX_REUSE_METRICS").is_some_and(|v| v == "1"),
+                    reuse_metrics: std::env::var_os("R3_UX_REUSE_METRICS").is_none_or(|v| v != "0"),
                     cache: HashMap::with_capacity(GLYPH_CACHE_CAP),
+                    clock: std::collections::VecDeque::with_capacity(GLYPH_CACHE_CAP),
                     advance_cache: HashMap::with_capacity(ADVANCE_CACHE_CAP),
                     budget_us: u32::MAX,
                     spent_us: 0,
@@ -326,12 +377,27 @@ impl Text {
         let spec = &self.speculative;
         let deferred_keys = &mut self.deferred_keys;
         self.deferred_jobs.retain(|job| {
-            let keep = keys.contains(&job.key) || spec.contains(&job.key);
+            let keep = job.snapshot || keys.contains(&job.key) || spec.contains(&job.key);
             if !keep {
                 deferred_keys.remove(&job.key);
             }
             keep
         });
+    }
+
+    // A launch snapshot is drawn once, then scaled for many frames. Its
+    // missing letters will not be seen again by glyph() until the last
+    // frame. Keep at most one queue of overflow jobs across those frames.
+    // They only hold a shared font and metrics, never an app or a bitmap.
+    pub(crate) fn keep_snapshot_jobs(&mut self) {
+        let mut left = 24usize.saturating_sub(self.deferred_jobs.iter().filter(|j| j.snapshot).count());
+        for job in &mut self.deferred_jobs {
+            if left == 0 { break; }
+            if !job.snapshot && self.pending_keys.contains(&job.key) {
+                job.snapshot = true;
+                left -= 1;
+            }
+        }
     }
 
     /// 文本涉及的每个字形都已完成栅格化。只查询、不补字形，供位图缓存
@@ -402,19 +468,44 @@ impl Text {
     // Only submit to the existing glyph worker when no visible work is
     // backlogged. Never touch pending_touched or block waiting for a slot.
     pub(crate) fn can_prepare(&self) -> bool {
-        self.async_tx.is_some() && self.inflight.len() < 4 && self.deferred_jobs.is_empty()
-            && self.cache.len() + 8 < GLYPH_CACHE_CAP
+        self.has_room(4)
+    }
+
+    fn has_room(&self, limit: usize) -> bool {
+        self.async_tx.is_some() && self.inflight.len() < limit && self.deferred_jobs.is_empty()
             && self.fallbacks.iter().all(|s| !matches!(s, Slot::Unloaded))
     }
 
     pub(crate) fn prepare_char(&mut self, ch: char, size: u8) {
+        if self.can_prepare() { self.request_letter(ch, size); }
+    }
+
+    pub(crate) fn can_prepare_scroll(&self) -> bool {
+        self.has_room(12)
+    }
+
+    pub(crate) fn prepare_scroll_char(&mut self, ch: char, size: u8) -> bool {
+        if !self.can_prepare_scroll() { return false; }
+        self.request_letter(ch, size);
+        true
+    }
+
+    // The target of an opening animation is already known. Keep four
+    // slots for a new touch, even when preparing a whole index alphabet.
+    pub(crate) fn prepare_launch_char(&mut self, ch: char, size: u8) -> bool {
+        if !self.has_room(20) { return false; }
+        self.request_letter(ch, size);
+        true
+    }
+
+    fn request_letter(&mut self, ch: char, size: u8) {
         let key = (ch, u32::from(size)*4);
-        if !self.can_prepare() || self.cache.contains_key(&key) || self.glyph_job_pending(&key) {
+        if self.cache.get(&key).is_some_and(|g| !g.pending) || self.glyph_job_pending(&key) {
             return;
         }
         let slot = self.pick(ch);
         self.queue_async(key, ch, f32::from(size), self.at(slot).clone());
-        if self.inflight.contains(&key) { self.speculative.insert(key); }
+        if self.glyph_job_pending(&key) { self.speculative.insert(key); }
     }
 
     /// 只返回需要重绘的完成数，纯预热不生成额外帧。
@@ -430,10 +521,15 @@ impl Text {
                 match rx.try_recv() {
                     Ok((key, glyph)) => {
                         self.inflight.remove(&key);
-                        if self.speculative.remove(&key) && !self.cache.contains_key(&key) {
-                            // A visible lookup inserts a placeholder, even if a job is
-                            // already in flight. Otherwise no frame needs refreshing.
-                            if self.cache.len() < GLYPH_CACHE_CAP { self.cache.insert(key, glyph); }
+                        let speculative = self.speculative.remove(&key);
+                        if self.cache.get(&key).is_some_and(|g| !g.pending) {
+                            // A first paint overtook the worker. Don't replace a
+                            // ready bitmap, invalidate snapshots or wake the UI.
+                            continue;
+                        }
+                        if speculative && !self.cache.contains_key(&key) {
+                            self.make_room(key);
+                            self.cache.insert(key, glyph);
                         } else {
                             self.publish_glyph(key, glyph);
                             completed += 1;
@@ -482,17 +578,22 @@ impl Text {
     }
 
     fn make_room(&mut self, key: GlyphKey) {
-        // Evict before insertion: glyph() must still be able to return &cache[key].
-        if self.cache.len() >= GLYPH_CACHE_CAP && !self.cache.contains_key(&key) {
-            crate::shell::telemetry::count("evict", "glyphs", self.generation, self.cache.len(), 0);
-            self.cache.retain(|&(ch,size),g| !g.pending && match size {
-                96=>ch.is_ascii_digit() || ": AMP".contains(ch),
-                88=>ch.is_ascii_digit() || matches!(ch,'L'|'O'),
-                84=>ch.is_ascii_digit(),
-                72=>matches!(ch,'0'|'1'),
-                _=>false
-            });
+        if self.cache.contains_key(&key) { return; }
+        // Incremental second chance. Never drop all 4K masks on the frame
+        // where a new row arrives. Bound work even if every glyph was hot.
+        if self.cache.len() >= GLYPH_CACHE_CAP {
+            for skip in 0..=32 {
+                let old = self.clock.pop_front().expect("a full cache has non-status glyphs");
+                if skip < 32 && self.cache.get_mut(&old).is_some_and(|g| std::mem::take(&mut g.recent)) {
+                    self.clock.push_back(old);
+                    continue;
+                }
+                self.cache.remove(&old);
+                crate::shell::telemetry::count("evict", "glyphs", self.generation, 1, 0);
+                break;
+            }
         }
+        self.clock.push_back(key);
     }
 
     fn publish_glyph(&mut self, key: GlyphKey, glyph: Glyph) {
@@ -501,14 +602,14 @@ impl Text {
         self.generation = self.generation.wrapping_add(1);
     }
 
-    fn queue_async(&mut self, key: GlyphKey, ch: char, px: f32, font: FontRef<'static>) {
+    fn queue_async(&mut self, key: GlyphKey, ch: char, px: f32, font: Arc<FontRef<'static>>) {
         if self.inflight.contains(&key) || self.deferred_keys.contains(&key) {
             return;
         }
         let Some(tx) = self.async_tx.as_ref() else {
             return;
         };
-        match tx.try_send(GlyphJob { key, ch, px, font }) {
+        match tx.try_send(GlyphJob { key, ch, px, font, snapshot: false }) {
             Ok(()) => {
                 self.inflight.insert(key);
             }
@@ -551,6 +652,8 @@ impl Text {
 
     /// 把本帧记录过的占位字形键排空到调用方已有集合，双方容量都保持不变。
     pub fn take_pending_keys_into(&mut self, out: &mut std::collections::HashSet<GlyphKey>) {
+        // Cached library headers, like snapshots, are not drawn every frame.
+        self.keep_snapshot_jobs();
         out.clear();
         out.extend(self.pending_keys.drain());
     }
@@ -562,7 +665,7 @@ impl Text {
     }
 
     /// 第 `i` 个字库：0 是主字体，n+1 是 `FALLBACKS[n]`。
-    fn at(&self, i: usize) -> &FontRef<'static> {
+    fn at(&self, i: usize) -> &Arc<FontRef<'static>> {
         match i.checked_sub(1).and_then(|n| match &self.fallbacks[n] {
             Slot::Loaded(f) => Some(f),
             _ => None,
@@ -594,7 +697,7 @@ impl Text {
                 },
             };
             self.fallbacks[i] = match loaded {
-                Some(f) => Slot::Loaded(f),
+                Some(f) => Slot::Loaded(Arc::new(f)),
                 None => Slot::Failed,
             };
         }
@@ -641,61 +744,39 @@ impl Text {
 
     fn glyph(&mut self, ch: char, px: f32) -> &Glyph {
         let key = (ch, (px * 4.0) as u32);
-        let allow = self.spent_us < self.budget_us;
-        let async_on = self.async_tx.is_some();
-        let cached = self.cache.get(&key);
-        let pending = cached.is_some_and(|g| g.pending);
-        // A placeholder still requires rasterization. Count only ready glyphs.
+        let cached = self.cache.get_mut(&key);
         let present = cached.is_some();
-        crate::shell::telemetry::Cache::Glyphs.lookup(present && !pending);
-        if pending {
-            self.pending_touched = true;
-            self.pending_hits = self.pending_hits.saturating_add(1);
-            self.pending_keys.insert(key);
-        }
-        if pending && async_on {
-            if !self.reuse_metrics || !self.glyph_job_pending(&key) {
-                let i = self.pick(ch);
-                let font = self.at(i).clone();
-                self.queue_async(key, ch, px, font);
+        let ready = cached.is_some_and(|g| {
+            g.recent = true;
+            !g.pending
+        });
+        crate::shell::telemetry::Cache::Glyphs.lookup(ready);
+        if ready { return &self.cache[&key]; }
+
+        // Only a draw (never measurement) gets here. A snapshot might stay
+        // on screen for the whole transition without another draw. Resolve
+        // visible misses locally, even if a speculative job is in flight.
+        // Don't wait on the worker or spend a frame with a blank advance.
+        let i = self.pick(ch);
+        if self.budget_us == u32::MAX || self.spent_us < self.budget_us {
+            let start = (self.budget_us != u32::MAX).then(std::time::Instant::now);
+            let mut g = rasterize(self.at(i), ch, px);
+            if let Some(t) = start {
+                self.spent_us = self.spent_us.saturating_add(t.elapsed().as_micros() as u32);
             }
-        } else if present {
-            // 同步回退：之前只占位的字形，预算够就趁这一帧补上。
-            if allow && pending {
-                let i = self.pick(ch);
-                let font = self.at(i);
-                let t = std::time::Instant::now();
-                let g = rasterize(font, ch, px);
-                let elapsed = t.elapsed().as_micros() as u32;
-                self.spent_us = self.spent_us.saturating_add(elapsed);
-                self.publish_glyph(key, g);
-            }
-        } else if async_on || !allow {
-            self.pending_touched = true;
-            self.pending_hits = self.pending_hits.saturating_add(1);
-            self.pending_keys.insert(key);
-            let i = self.pick(ch);
-            let font = self.at(i).clone();
-            // Measure and draw use the same GlyphKey. A pending glyph must
-            // reserve exactly the width used by ellipsize and alignment.
-            let measured = if self.reuse_metrics { self.advance_cache.get(&key).copied() } else { None };
-            let g = placeholder(measured.unwrap_or_else(|| {
-                font.as_scaled(PxScale::from(px)).h_advance(font.glyph_id(ch)).round() as i32
-            }));
-            self.make_room(key);
-            self.cache.insert(key, g);
-            self.generation = self.generation.wrapping_add(1);
-            if async_on {
-                self.queue_async(key, ch, px, font);
-            }
-        } else {
-            let i = self.pick(ch);
-            let font = self.at(i);
-            let t = std::time::Instant::now();
-            let g = rasterize(font, ch, px);
-            let elapsed = t.elapsed().as_micros() as u32;
-            self.spent_us = self.spent_us.saturating_add(elapsed);
+            g.recent = true;
             self.publish_glyph(key, g);
+        } else {
+            self.pending_touched = true;
+            self.pending_hits = self.pending_hits.saturating_add(1);
+            self.pending_keys.insert(key);
+            if !present {
+                let advance = self.advance(ch, px);
+                self.publish_glyph(key, placeholder(advance));
+            }
+            if self.async_tx.is_some() && !self.glyph_job_pending(&key) {
+                self.queue_async(key, ch, px, self.at(i).clone());
+            }
         }
         &self.cache[&key]
     }
@@ -774,7 +855,7 @@ impl Text {
         baseline: i32,
         s: &str,
         px: f32,
-        color: u16,
+        color: Pixel,
         alpha: u32,
     ) {
         let alpha = alpha.min(255);
@@ -800,7 +881,7 @@ impl Text {
         baseline: i32,
         s: &str,
         px: f32,
-        lut: &[u16; 256],
+        lut: &[Pixel; 256],
     ) {
         let mut pen = x;
         for ch in s.chars() {
@@ -824,7 +905,7 @@ impl Text {
         baseline: i32,
         s: &str,
         px: f32,
-        color: u16,
+        color: Pixel,
         alpha: u32,
     ) {
         let tw = self.width(s, px);
@@ -841,7 +922,7 @@ impl Text {
         baseline: i32,
         s: &str,
         px: f32,
-        color: u16,
+        color: Pixel,
         alpha: u32,
     ) {
         let tw = self.width(s, px);
@@ -854,12 +935,17 @@ impl Text {
 fn glyph_insert_at_capacity_retains_new_glyph() {
     let mut font = Text::load().unwrap();
     assert!(font.text_ready("9:41 AM",24.));
+    let _ = font.glyph('音', 44.);
     for i in 0..=GLYPH_CACHE_CAP {
+        if i % 16 == 0 { let _ = font.glyph('音', 44.); }
         let ch = char::from_u32(0x4000 + i as u32).unwrap();
         let glyph = font.glyph(ch, 12.0);
         assert!(!glyph.pending);
         assert!(font.cache.len() <= GLYPH_CACHE_CAP);
     }
+    assert!(font.text_ready("音", 44.));
+    assert_eq!(font.cache.len(), GLYPH_CACHE_CAP);
+    assert!(font.clock.len() < GLYPH_CACHE_CAP);
     assert!(font.text_ready("17:19",24.) && font.text_ready("100",18.) && font.text_ready("99",21.));
 }
 
@@ -905,6 +991,7 @@ fn shared_fixture_uses_one_primary_allocation() {
 #[ignore = "requires R3_FONT and R3_UX_GLYPH_ASYNC=0"]
 fn full_queue_retries_in_order_and_disconnection_recovers_visible_text() {
     let mut text = Text::load().unwrap();
+    text.set_glyph_budget(0);
     let (tx, jobs) = crate::ui_sync::channel(1);
     let (done, rx) = crate::ui_sync::channel(1);
     text.async_tx = Some(tx);
@@ -934,8 +1021,59 @@ fn full_queue_retries_in_order_and_disconnection_recovers_visible_text() {
 #[cfg(test)]
 #[test]
 #[ignore = "requires R3_FONT and R3_UX_GLYPH_ASYNC=0"]
+fn frozen_page_preserves_a_bounded_tail_but_scroll_jobs_are_still_cancelled() {
+    let mut text = Text::load().unwrap();
+    text.set_glyph_budget(0);
+    let (tx, jobs) = crate::ui_sync::channel(1);
+    let (_done, rx) = crate::ui_sync::channel(1);
+    text.async_tx = Some(tx);
+    text.async_rx = Some(rx);
+    for ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ".chars() { assert!(text.glyph(ch, 28.).pending); }
+    text.keep_snapshot_jobs();
+    assert!(text.take_pending_touched());
+    assert!(text.glyph('a', 28.).pending);
+    assert!(text.take_pending_touched());
+    text.keep_pending_jobs();
+    assert_eq!(text.deferred_jobs.len(), 24);
+    assert!(!text.glyph_job_pending(&('a', 112)));
+    assert!(!text.glyph_job_pending(&('Z', 112)));
+    let first = jobs.try_recv().unwrap();
+    assert_eq!(first.ch, 'A');
+    assert!(Arc::ptr_eq(&first.font, &text.font));
+    text.pump_async();
+    assert_eq!(jobs.try_recv().unwrap().ch, 'B');
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires R3_FONT"]
+fn visible_glyph_overtakes_stalled_preload_without_a_second_paint() {
+    let mut t = Text::load_with_worker(&std::env::var("R3_FONT").unwrap(), false).unwrap();
+    let (tx, jobs) = crate::ui_sync::channel(1);
+    let (done, rx) = crate::ui_sync::channel(1);
+    t.async_tx = Some(tx);
+    t.async_rx = Some(rx);
+    t.prepare_char('乐', 44);
+    let job = jobs.try_recv().unwrap();
+    assert!(!t.text_ready("乐", 44.));
+    let expected = rasterize(&job.font, job.ch, job.px);
+    let g = t.glyph('乐', 44.);
+    assert!(!g.pending && g.cover.iter().any(|&a| a != 0));
+    assert_eq!(g.cover, expected.cover);
+    assert!(!t.take_pending_touched());
+    let generation = t.generation();
+    done.send((job.key, expected)).unwrap();
+    assert_eq!(t.pump_async(), 0);
+    assert_eq!(generation, t.generation());
+    assert!(!t.async_waiting() && t.speculative.is_empty());
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires R3_FONT and R3_UX_GLYPH_ASYNC=0"]
 fn idle_letter_work_is_bounded_quiet_and_promotes_a_visible_lookup() {
     let mut text = Text::load().unwrap();
+    text.set_glyph_budget(0);
     let (tx, jobs) = crate::ui_sync::channel(24);
     let (done, rx) = crate::ui_sync::channel(64);
     text.async_tx = Some(tx);
@@ -963,4 +1101,34 @@ fn idle_letter_work_is_bounded_quiet_and_promotes_a_visible_lookup() {
     drop(done);
     assert_eq!(text.pump_async(), 0);
     assert!(!text.can_prepare() && text.speculative.is_empty());
+}
+
+#[cfg(all(test, r3_native_glyph))]
+#[test]
+#[ignore = "requires R3_FONT"]
+fn native_glyph_mask_matches_stock_font_pixel_for_pixel() {
+    let text = Text::load().unwrap();
+    let mut checked = 0;
+    for size in [17., 20., 24., 26., 28., 32., 38., 40., 44., 72.] {
+        let factor = text.font.as_scaled(size).scale_factor();
+        let letters = "设置音乐唱片架…ÅgQa9·ゅホ。".chars()
+            .chain((0x4e00..0x9fa5).step_by(97).filter_map(char::from_u32));
+        for ch in letters {
+            let id = text.font.glyph_id(ch);
+            let Some(source) = text.font.outline(id) else { continue };
+            let reference = text.font.outline_glyph(id.with_scale(size)).unwrap();
+            let bb = reference.px_bounds();
+            let width = bb.width() as usize;
+            let mut expected = vec![0; width * bb.height() as usize];
+            if expected.is_empty() { continue; }
+            reference.draw(|x,y,c| expected[y as usize * width + x as usize] = (255. * c).round() as u8);
+            let mut actual = vec![0; expected.len()];
+            assert!(native_mask(&source, factor, bb, &mut actual));
+            if let Some(i) = expected.iter().zip(&actual).position(|(a,b)| a != b) {
+                panic!("glyph {ch} at {size} sample {i}: {} vs {}", actual[i], expected[i]);
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked > 2000);
 }

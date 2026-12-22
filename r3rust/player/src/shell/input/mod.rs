@@ -5,9 +5,10 @@
 //! 「看着上下文输入」的场景都能用同一套控件。确认后宿主调用发起者的
 //! `App::on_input`，输入服务本身不认识任何具体 APP。
 //!
-//! 三种输入法：中文（拼音全拼 + 候选栏）、英文（直接上屏）、符号数字。
+//! 中文全键与九键共用候选栏，另有英文、数字符号及曲库数字直搜。
 //! 密码类字段（`mask`）默认起在英文模式——Wi-Fi 密码不会是拼音。
 
+use crate::canvas::Pixel;
 mod dict;
 mod pinyin;
 
@@ -22,7 +23,7 @@ use crate::canvas::Canvas;
 use crate::font::Text;
 use crate::motion::{ease_out, Tween};
 use crate::shell::{Rect, Route, H, W};
-use crate::theme::Theme;
+use crate::theme::{icon, Icon, Theme};
 
 // ---- 版面 ----------------------------------------------------------------
 //
@@ -50,18 +51,21 @@ const PAD: i32 = 13;
 const GAP: i32 = 6;
 /// 一排 10 个键时的键宽。
 const KW: i32 = (W - 2 * PAD - 9 * GAP) / 10;
-/// 候选栏一屏显示的个数。
-const CANDS: usize = 6;
-/// 候选栏最多生成多少个（4 页），左右滑动/箭头翻页。
 const CANDS_MAX: usize = 24;
-/// 候选栏左右两侧的翻页箭头宽度。
-const CAND_NAV: i32 = 26;
+const CAND_NAV: i32 = 34;
+const CAND_WIDTH: i32 = CAND_ROW.w - 2 * CAND_NAV;
+const CAND_PX: i32 = 24;
 
-const M_CN: u8 = 0;
-const M_EN: u8 = 1;
-const M_SYM: u8 = 2;
-const M_NINE: u8 = 3;
-const NINE_LETTERS:[&str;10]=["","","ABC","DEF","GHI","JKL","MNO","PQRS","TUV","WXYZ"];
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Mode {
+    Pinyin,
+    English,
+    Symbols,
+    Digits, // 曲库数字直搜，包含 0 和 1。
+    NinePinyin,
+}
+
+const NINE_LETTERS: [&str; 10] = ["", "", "ABC", "DEF", "GHI", "JKL", "MNO", "PQRS", "TUV", "WXYZ"];
 
 // ---- 请求与结果 ----------------------------------------------------------
 
@@ -128,9 +132,39 @@ enum Key {
     Shift,
     Back,
     Space,
-    Mode,
+    Switch(Mode),
     Cancel,
     Ok,
+}
+
+struct Candidate {
+    word: String,
+    page: usize,
+    rect: Rect,
+}
+
+// 字典和曲库候选均为汉字。按全角字宽分配触区，绘制时再用实际字体校验宽度。
+fn layout_candidates(words: Vec<String>) -> Vec<Candidate> {
+    let mut page = 0;
+    let mut used = 0;
+    words
+        .into_iter()
+        .map(|word| {
+            let count = word.chars().take((CAND_WIDTH / CAND_PX) as usize).count() as i32;
+            let w = (count * CAND_PX + 20).clamp(60, CAND_WIDTH);
+            if used + w > CAND_WIDTH {
+                used = 0;
+                page += 1;
+            }
+            let rect = Rect {
+                x: CAND_ROW.x + CAND_NAV + used,
+                w,
+                ..CAND_ROW
+            };
+            used += w;
+            Candidate { word, page, rect }
+        })
+        .collect()
 }
 
 struct Session {
@@ -144,11 +178,11 @@ struct Session {
     text: String,
     /// 正在输入的拼音串。
     comp: String,
-    cands: Vec<String>,
-    /// 候选栏当前页（每页 `CANDS` 个）。
+    cands: Vec<Candidate>,
+    /// 候选栏当前页，页内数量随词长变化。
     cand_page: usize,
     upper: bool,
-    mode: u8,
+    mode: Mode,
     press: Option<(Key, Rect)>,
 }
 
@@ -167,16 +201,19 @@ impl Session {
 
     fn refresh(&mut self) {
         self.cand_page = 0;
-        self.cands = if self.mode == M_CN && !self.comp.is_empty() {
-            pinyin::candidates(&self.comp, CANDS_MAX)
-        } else {
-            Vec::new()
-        };
+        self.cands = layout_candidates(match self.mode {
+            Mode::Pinyin => pinyin::candidates(&self.comp, CANDS_MAX),
+            Mode::NinePinyin => pinyin::nine_candidates(&self.comp, CANDS_MAX),
+            _ => Vec::new(),
+        });
     }
 
-    /// 候选一共几页。
     fn pages(&self) -> usize {
-        (self.cands.len() + CANDS - 1) / CANDS
+        self.cands.last().map_or(0, |c| c.page + 1)
+    }
+
+    fn library_search(&self) -> bool {
+        self.owner == Route::Library && self.accept == "搜索" && !self.mask
     }
 
     fn turn_page(&mut self, delta: i32) {
@@ -189,11 +226,12 @@ impl Session {
 
     /// 把候选 `i` 上屏（拼音串随之清空）。
     fn commit(&mut self, i: usize) {
-        if let Some(c) = self.cands.get(i).cloned() {
-            self.push_str(&c);
-        }
+        let Some(c) = self.cands.get_mut(i) else { return };
+        let word = std::mem::take(&mut c.word);
+        self.push_str(&word);
         self.comp.clear();
         self.cands.clear();
+        self.cand_page = 0;
     }
 
     /// 空格 / 确认键：有候选就上屏第一个，否则把拼音原样留下（总比丢掉强）。
@@ -201,28 +239,18 @@ impl Session {
         if self.comp.is_empty() {
             return;
         }
-        if self.cands.is_empty() {
-            // 没候选就原样上屏字母，隔音符别带进正文。
-            let raw: String = self.comp.chars().filter(|c| *c != '\'').collect();
-            self.push_str(&raw);
-            self.comp.clear();
+        if let Some(i) = self.cands.iter().position(|c| c.page == self.cand_page) {
+            self.commit(i);
         } else {
-            // 空格上屏当前页的第一个候选。
-            self.commit(self.cand_page * CANDS);
-        }
-    }
-
-    fn mode_label(&self) -> &'static str {
-        match self.mode {
-            M_CN => "中",
-            M_EN => "英",
-            _ => "123",
+            // 隔音符只在绘制时加入，未匹配时直接保留原始字母或数字。
+            let raw = std::mem::take(&mut self.comp);
+            self.push_str(&raw);
         }
     }
 
     /// 当前三排字母键的内容。
     fn letters(&self) -> (&'static str, &'static str, &'static str) {
-        if self.mode == M_SYM {
+        if self.mode == Mode::Symbols {
             ("1234567890", "!@#$%^&*()", "-_+=/;.'")
         } else {
             ("qwertyuiop", "asdfghjkl", "zxcvbnm")
@@ -231,7 +259,7 @@ impl Session {
 
     /// 某个字母键实际显示的字形（英文模式下的上档）。
     fn shown(&self, ch: char) -> char {
-        if self.upper && self.mode == M_EN && ch.is_ascii_alphabetic() {
+        if self.upper && self.mode == Mode::English && ch.is_ascii_alphabetic() {
             ch.to_ascii_uppercase()
         } else {
             ch
@@ -241,16 +269,60 @@ impl Session {
     /// 所有按键的位置。`dy` 用于绘制滑入动画；命中测试先把触摸换算成
     /// 面板逻辑坐标再传 0，与当前画面上的按键位置保持一致。
     fn key_rects(&self, dy: i32) -> Vec<(Rect, Key)> {
-        let mut out = Vec::with_capacity(40);
-        if self.mode==M_NINE{
+        use Mode::*;
+        if matches!(self.mode, Digits | NinePinyin) {
             use Key::*;
-            let keys=[Ch('1'),Ch('2'),Ch('3'),Back,Ch('4'),Ch('5'),Ch('6'),Mode,
-                      Ch('7'),Ch('8'),Ch('9'),Cancel,Shift,Ch('0'),Space,Ok];
-            return keys.into_iter().enumerate().map(|(n,k)|{
-                let col=(n%4)as i32;
-                (Rect{x:10+col*120,y:410+dy+73*(n as i32/4),w:if col==3{100}else{111},h:64},k)
-            }).collect();
+            let direct = self.mode == Digits;
+            let second = Switch(if direct { NinePinyin } else { English });
+            let third = if direct {
+                Cancel
+            } else if self.library_search() {
+                Switch(Digits)
+            } else {
+                Switch(Symbols)
+            };
+            let keys = [
+                Ch('1'),
+                Ch('2'),
+                Ch('3'),
+                Back,
+                Ch('4'),
+                Ch('5'),
+                Ch('6'),
+                second,
+                Ch('7'),
+                Ch('8'),
+                Ch('9'),
+                third,
+                Switch(Pinyin),
+                Ch('0'),
+                Space,
+                Ok,
+            ];
+            return keys
+                .into_iter()
+                .enumerate()
+                .map(|(n, k)| {
+                    let col = (n % 4) as i32;
+                    let row = n / 4;
+                    let (y, h) = if direct {
+                        (410 + 73 * row as i32, 64)
+                    } else {
+                        (ROW_Y[row], KEY_H)
+                    };
+                    (
+                        Rect {
+                            x: 10 + col * 120,
+                            y: y + dy,
+                            w: if col == 3 { 100 } else { 111 },
+                            h,
+                        },
+                        k,
+                    )
+                })
+                .collect();
         }
+        let mut out = Vec::with_capacity(40);
         let (r1, r2, r3) = self.letters();
         for (i, ch) in r1.chars().enumerate() {
             out.push((
@@ -263,7 +335,7 @@ impl Session {
                 Key::Ch(ch),
             ));
         }
-        let x2 = (W - (9 * KW + 8 * GAP)) / 2;
+        let x2 = (W + GAP - r2.len() as i32 * (KW + GAP)) / 2;
         for (i, ch) in r2.chars().enumerate() {
             out.push((
                 Rect {
@@ -275,8 +347,8 @@ impl Session {
                 Key::Ch(ch),
             ));
         }
-        // 第三排：换档 + 7 个字母 + 退格，整排居中。
-        let wide = 56;
+        // 第三排符号比字母多一键，缩窄两侧功能键，避免越界。
+        let wide = if self.mode == Symbols { KW } else { 56 };
         let count = r3.chars().count() as i32;
         let total = wide * 2 + GAP * 2 + count * KW + (count - 1) * GAP;
         let mut x = (W - total) / 2;
@@ -288,7 +360,11 @@ impl Session {
                 w: wide,
                 h: KEY_H,
             },
-            Key::Shift,
+            match self.mode {
+                Pinyin => Key::Switch(NinePinyin),
+                Symbols => Key::Switch(English),
+                _ => Key::Shift,
+            },
         ));
         x += wide + GAP;
         for ch in r3.chars() {
@@ -312,7 +388,7 @@ impl Session {
             },
             Key::Back,
         ));
-        // 第四排：输入法切换、分词符、空格、确认。
+        // 第四排：输入法切换、数字符号、空格、确认。
         let y4 = ROW_Y[3] + dy;
         let mw = 60;
         let qw = 50;
@@ -324,7 +400,7 @@ impl Session {
                 w: mw,
                 h: KEY_H,
             },
-            Key::Mode,
+            Key::Switch(if self.mode == Pinyin { English } else { Pinyin }),
         ));
         let qx = PAD + mw + GAP;
         out.push((
@@ -334,7 +410,13 @@ impl Session {
                 w: qw,
                 h: KEY_H,
             },
-            Key::Ch('\''),
+            if self.mode != Symbols {
+                Key::Switch(Symbols)
+            } else if self.library_search() {
+                Key::Switch(Digits)
+            } else {
+                Key::Ch('?')
+            },
         ));
         let sx = qx + qw + GAP;
         out.push((
@@ -356,19 +438,6 @@ impl Session {
             Key::Ok,
         ));
         out
-    }
-
-    /// 候选格子的位置（中间 `CANDS` 格，两侧留给翻页箭头）。
-    fn cand_rect(&self, i: usize) -> Rect {
-        let ix = CAND_ROW.x + CAND_NAV;
-        let iw = CAND_ROW.w - 2 * CAND_NAV;
-        let cw = iw / CANDS as i32;
-        Rect {
-            x: ix + i as i32 * cw,
-            y: CAND_ROW.y,
-            w: cw,
-            h: CAND_ROW.h,
-        }
     }
 
     /// 候选栏左右两侧的翻页箭头区域。
@@ -451,7 +520,7 @@ impl InputService {
 
     pub fn open(&mut self, owner: Route, req: InputRequest, now: u64) {
         self.cancel_press();
-        let mode = if req.mask { M_EN } else if owner==Route::Library && req.accept=="搜索" && req.initial.chars().all(|c|c.is_ascii_digit()){M_NINE}else { M_CN };
+        let mode = if req.mask { Mode::English } else { Mode::Pinyin };
         let mut s = Session {
             owner,
             title: req.title,
@@ -467,7 +536,9 @@ impl InputService {
             mode,
             press: None,
         };
-        s.refresh();
+        if s.library_search() && s.text.chars().all(|c| c.is_ascii_digit()) {
+            s.mode = Mode::Digits;
+        }
         self.s = Some(s);
         self.p = 0;
         self.tween = Some(Tween {
@@ -545,7 +616,7 @@ impl InputService {
                 .find(|(r, _)| r.contains(x, py))
                 .map(|(r, k)| (k, r))
         };
-        self.key_start = (self.key_feedback && s.press.is_some_and(|(key,_)| key != Key::Cancel))
+        self.key_start = (self.key_feedback && s.press.is_some_and(|(_, r)| r != s.cancel_rect()))
             .then_some(now);
         self.key_mix = if self.key_start.is_some() { 36 } else { 72 };
     }
@@ -566,7 +637,7 @@ impl InputService {
             if self.cand_moved || dx.abs()>(py-ay).abs().max(6) {
                 self.cand_moved=true;
                 self.cand_offset=if dx<0 && s.cand_page+1<s.pages() || dx>0 && s.cand_page>0 {
-                    dx.clamp(-CAND_ROW.w+2*CAND_NAV,CAND_ROW.w-2*CAND_NAV)
+                    dx.clamp(-CAND_WIDTH,CAND_WIDTH)
                 } else {0};
             }
         }
@@ -592,7 +663,7 @@ impl InputService {
                 if let Some(s)=self.s.as_mut() {
                     let before=s.cand_page;
                     if dx.abs()>=40 { s.turn_page(if dx<0 {1} else {-1}); }
-                    let from=offset+(s.cand_page as i32-before as i32)*(CAND_ROW.w-2*CAND_NAV);
+                    let from=offset+(s.cand_page as i32-before as i32)*CAND_WIDTH;
                     if from!=0 {
                         self.cand_offset=from;
                         self.cand_slide=Some(Tween{from,to:0,t0:now,dur:160,curve:ease_out});
@@ -617,13 +688,10 @@ impl InputService {
                     }
                     return None;
                 }
-                let ix = CAND_ROW.x + CAND_NAV;
-                let iw = CAND_ROW.w - 2 * CAND_NAV;
-                let cw = iw / CANDS as i32;
-                let i = ((x - ix).max(0) / cw) as usize;
-                let gi = s.cand_page * CANDS + i;
-                if i < CANDS && gi < s.cands.len() && s.cand_rect(i).contains(ax, ay) {
-                    s.commit(gi);
+                if let Some(i) = s.cands.iter().position(|c| {
+                    c.page == s.cand_page && c.rect.contains(ax, ay) && c.rect.contains(x, py)
+                }) {
+                    s.commit(i);
                 }
                 return None;
             }
@@ -641,24 +709,21 @@ impl InputService {
         let s = self.s.as_mut()?;
         match k {
             Key::Ch(ch) => {
-                let upper = s.upper && ch.is_ascii_alphabetic();
-                if s.mode == M_CN && !upper {
-                    // 中文模式下字母进拼音串，凑够一个音节就出候选；
-                    // 每按一个键都重新标注音节边界，框里直接显示 ni'hao。
-                    if s.comp.chars().count() < 32 {
+                let full = s.mode == Mode::Pinyin && ch.is_ascii_alphabetic();
+                let nine = s.mode == Mode::NinePinyin && matches!(ch, '2'..='9');
+                if full || nine {
+                    if s.comp.len() < 32 {
                         s.comp.push(ch.to_ascii_lowercase());
-                        s.comp = pinyin::auto_separate(&s.comp);
+                        s.refresh();
                     }
-                    s.refresh();
-                } else if upper {
-                    s.push(ch.to_ascii_uppercase());
                 } else {
-                    s.push(ch);
+                    // 0、1 是字面数字，不是选词序号。
+                    s.commit_first();
+                    s.push(s.shown(ch));
                 }
                 s.upper = false;
                 None
             }
-            Key::Shift if s.mode==M_NINE=>{s.mode=M_EN;None}
             Key::Shift => {
                 s.upper = !s.upper;
                 None
@@ -666,11 +731,6 @@ impl InputService {
             Key::Back => {
                 if !s.comp.is_empty() {
                     s.comp.pop();
-                    // 删掉字母后如果剩下一个孤立的分隔符，一起删掉。
-                    if s.comp.ends_with('\'') {
-                        s.comp.pop();
-                    }
-                    s.comp = pinyin::auto_separate(&s.comp);
                     s.refresh();
                 } else {
                     s.text.pop();
@@ -678,24 +738,17 @@ impl InputService {
                 None
             }
             Key::Space => {
-                if s.mode == M_CN {
-                    if !s.comp.is_empty() {
-                        s.commit_first();
-                    } else {
-                        s.push(' ');
-                    }
-                } else {
+                if s.comp.is_empty() {
                     s.push(' ');
+                } else {
+                    s.commit_first();
                 }
                 None
             }
-            Key::Mode => {
-                s.mode = if s.owner==Route::Library && s.accept=="搜索" && !s.mask{
-                    (s.mode+1)%4
-                }else{(s.mode+1)%3};
+            Key::Switch(mode) => {
+                s.commit_first();
+                s.mode = mode;
                 s.upper = false;
-                s.comp.clear();
-                s.refresh();
                 None
             }
             Key::Cancel => Some(Outcome::Cancel),
@@ -732,7 +785,7 @@ impl InputService {
             cands: Vec::new(),
             cand_page: 0,
             upper: false,
-            mode: M_EN,
+            mode: Mode::English,
             press: None,
         });
         input.p = 1024;
@@ -749,34 +802,23 @@ impl InputService {
 
     pub fn draw(&self, t: &Theme, c: &mut Canvas, font: &mut Text) {
         let Some(s) = &self.s else { return };
-        let dy = (1024 - self.p.clamp(0, 1024)) * (H - PANEL_Y) / 1024;
-        draw_panel(c, PANEL_Y + dy, (self.p.clamp(0, 1024) * 140 / 1024) as u32,
-                   t.surf, self.skip_occluded_dim);
+        let dy = panel_dy(self.p);
+        draw_panel(
+            c,
+            PANEL_Y + dy,
+            (self.p.clamp(0, 1024) * 140 / 1024) as u32,
+            t.surf,
+            self.skip_occluded_dim,
+        );
 
         // 标题 + 取消。
-        font.draw(
-            c,
-            20,
-            TITLE_BASE + dy,
-            &s.title,
-            22.0,
-            t.text2,
-            235,
-        );
+        let title = font.ellipsize(&s.title, 22., s.cancel_rect().x - 32);
+        font.draw(c, 20, TITLE_BASE + dy, &title, 22., t.text, 255);
         let cr = s.cancel_rect();
-        if s.press.is_some_and(|(key,_)| key == Key::Cancel) {
+        if s.press.is_some_and(|(_, r)| r == cr) {
             c.rrect(cr.x, cr.y + dy, cr.w, cr.h, 12, t.surf3);
         }
-        font.draw_center(
-            c,
-            cr.x,
-            cr.x + cr.w,
-            cr.y + 30 + dy,
-            "取消",
-            22.0,
-            t.accent,
-            255,
-        );
+        font.draw_center(c, cr.x, cr.x + cr.w, cr.y + 30 + dy, "取消", 22.0, t.accent, 255);
 
         // 输入框：已上屏文本 + 正在输入的拼音 + 光标。
         let fr = Rect {
@@ -790,123 +832,201 @@ impl InputService {
             s.text.clone()
         };
         let base = fr.y + 37;
-        let mut x = fr.x + 14;
-        if shown.is_empty() && s.comp.is_empty() {
-            font.draw(c, x, base, &s.hint, 24.0, t.text3, 200);
-        } else if !shown.is_empty() {
-            font.draw(c, x, base, &shown, 26.0, t.text, 255);
-            x += font.width(&shown, 26.0);
-        }
-        if !s.comp.is_empty() {
-            font.draw(c, x, base, &s.comp, 26.0, t.accent, 255);
-            x += font.width(&s.comp, 26.0);
-        }
-        if x < fr.x + fr.w - 20 {
-            c.rrect(x + 1, base - 26, 2, 30, 1, t.accent);
-        }
-
-        // 候选栏。
-        if s.cands.is_empty() {
-            let hint = if s.mode == M_CN {
-                "拼音输入，如 nihao"
+        let comp = if s.mode == Mode::Pinyin {
+            pinyin::auto_separate(&s.comp)
+        } else {
+            s.comp.clone()
+        };
+        let left = fr.x + 14;
+        let inner = fr.w - 28;
+        let comp_width = font.width(&comp, 26.);
+        let width = font.width(&shown, 26.) + comp_width;
+        let cursor = left + width.min(inner - 4);
+        let x = cursor - width;
+        c.set_clip(left, fr.y, inner, fr.h);
+        if shown.is_empty() && comp.is_empty() {
+            let hint = if s.mode == Mode::NinePinyin && s.library_search() {
+                "九键拼音，如 64426 输入你好"
+            } else if s.library_search() && s.mode != Mode::Digits {
+                "输入歌名、歌手或专辑"
             } else {
-                ""
+                &s.hint
+            };
+            let hint = font.ellipsize(hint, 24., inner - 8);
+            font.draw(c, left + 6, base, &hint, 24., t.text2, 255);
+        } else {
+            font.draw(c, x, base, &shown, 26., t.text, 255);
+            font.draw(c, cursor - comp_width, base, &comp, 26., t.accent, 255);
+        }
+        c.rrect(cursor + 1, base - 26, 2, 30, 1, t.accent);
+        c.clear_clip();
+
+        if s.cands.is_empty() {
+            let hint = match s.mode {
+                Mode::Pinyin => "全键拼音 · 支持全拼和首字母",
+                Mode::NinePinyin if s.comp.is_empty() => "九键拼音 · 每个字母按一次",
+                Mode::NinePinyin => "没有匹配，退格修改或直接输入数字",
+                _ => "",
             };
             if !hint.is_empty() && !s.mask {
-                font.draw(
-                    c,
-                    CAND_ROW.x + 6,
-                    CAND_ROW.y + 32 + dy,
-                    hint,
-                    20.0,
-                    t.text3,
-                    170,
-                );
+                font.draw(c, CAND_ROW.x + 6, CAND_ROW.y + 32 + dy, hint, 20., t.text2, 255);
             }
         } else {
-            let pages = s.pages();
-            let dx=self.cand_offset;
-            let width=CAND_ROW.w-2*CAND_NAV;
-            c.set_clip(CAND_ROW.x+CAND_NAV,CAND_ROW.y+dy,width,CAND_ROW.h);
-            let lo=s.cand_page.saturating_sub(usize::from(dx>0))*CANDS;
-            let hi=((s.cand_page+1+usize::from(dx<0))*CANDS).min(s.cands.len());
-            for gi in lo..hi {
-                let cand=&s.cands[gi];
-                let mut r=s.cand_rect(gi%CANDS);
-                r.x+=dx+(gi as i32/CANDS as i32-s.cand_page as i32)*width;
-                let first=gi==0;
-                if first {
-                    c.rrect(r.x, r.y + dy, r.w - 4, r.h, 12, t.surf3);
+            let left = CAND_ROW.x + CAND_NAV;
+            let top = CAND_ROW.y + dy;
+            c.set_clip(left, top, CAND_WIDTH, CAND_ROW.h);
+
+            for cand in &s.cands {
+                let r = cand.rect;
+                let dx = self.cand_offset + (cand.page as i32 - s.cand_page as i32) * CAND_WIDTH;
+                let x = r.x + dx;
+                let selected = cand.page == s.cand_page && r.x == left;
+                if x + r.w <= left || x >= left + CAND_WIDTH {
+                    continue;
                 }
+                if selected {
+                    c.rrect(
+                        x + 2,
+                        top + 2,
+                        r.w - 4,
+                        r.h - 4,
+                        11,
+                        crate::canvas::mix(t.surf, t.accent, 42),
+                    );
+                }
+                let label = font.ellipsize(&cand.word, CAND_PX as f32, r.w - 12);
                 font.draw_center(
                     c,
-                    r.x,
-                    r.x + r.w - 4,
-                    r.y + 33 + dy,
-                    cand,
-                    26.0,
-                    if first { t.text } else { t.text2 },
+                    x,
+                    x + r.w,
+                    top + 32,
+                    &label,
+                    CAND_PX as f32,
+                    if selected { t.accent } else { t.text },
                     255,
                 );
             }
             c.clear_clip();
-            // 前后还有候选时，两侧给个可点的箭头；也支持直接左右滑动。
-            let a = if s.cand_page > 0 { 255 } else { 70 };
-            let b = if s.cand_page + 1 < pages { 255 } else { 70 };
-            let lr = s.nav_rect(false);
-            font.draw_center(c, lr.x, lr.x + lr.w, lr.y + 33 + dy, "<", 26.0, t.text2, a);
-            let rr = s.nav_rect(true);
-            font.draw_center(c, rr.x, rr.x + rr.w, rr.y + 33 + dy, ">", 26.0, t.text2, b);
+            if s.pages() > 1 {
+                for right in [false, true] {
+                    let r = s.nav_rect(right);
+                    let enabled = if right {
+                        s.cand_page + 1 < s.pages()
+                    } else {
+                        s.cand_page > 0
+                    };
+                    icon(
+                        c,
+                        if right { Icon::ChevronRight } else { Icon::Back },
+                        r.x + r.w / 2,
+                        top + r.h / 2,
+                        42,
+                        if enabled { t.text } else { t.text3 },
+                    );
+                }
+            }
         }
 
         // 键面。
         for (r, k) in s.key_rects(dy) {
-            if s.mode==M_NINE{
-                let pressed=s.press.is_some_and(|(key,_)|key==k);
-                let bg=if k==Key::Ok{t.accent}else if pressed{t.surf3}else{t.surf2};
-                c.rrect(r.x,r.y,r.w,r.h,12,bg);
-                if let Key::Ch(ch)=k{
-                    let abc=NINE_LETTERS[ch as usize-'0' as usize];
-                    font.draw_center(c,r.x,r.x+if abc.is_empty(){r.w}else{46},r.y+43,&ch.to_string(),29.,t.text,255);
-                    font.draw_center(c,r.x+40,r.x+r.w-5,r.y+40,abc,16.,t.text2,255);
-                }else{
-                    let label=match k{Key::Mode=>"拼音",Key::Shift=>"全键",Key::Back=>"删除",Key::Cancel=>"收起",Key::Space=>"空格",_=>"搜索"};
-                    font.draw_center(c,r.x,r.x+r.w,r.y+41,label,22.,if k==Key::Ok{t.on_accent}else{t.text},255);
-                }
-                continue
-            }
-            let (label, primary) = match k {
-                Key::Ch(ch) => (s.shown(ch).to_string(), false),
-                Key::Shift => ("Aa".to_string(), s.upper),
-                Key::Back => ("删除".to_string(), false),
-                Key::Space => ("空格".to_string(), false),
-                Key::Mode => (s.mode_label().to_string(), s.mode != M_CN),
-                Key::Cancel => ("取消".to_string(), false),
-                Key::Ok => (s.accept.clone(), true),
-            };
-            let mut bg = if primary { t.accent } else { t.surf2 };
-            if s.press.is_some_and(|(key, rect)| key == k && rect.x == r.x && rect.y + dy == r.y) {
-                bg = crate::canvas::mix(bg, if primary { t.text } else { t.accent }, self.key_mix);
-            }
-            c.rrect(r.x, r.y, r.w, r.h, 10, bg);
-            let fg = if primary { t.on_accent } else { t.text };
-            let px = if matches!(k, Key::Back | Key::Mode | Key::Space) {
-                19.0
+            // Nine-key "收起" and the header share Key::Cancel, but only the
+            // physical key under this finger should light up.
+            let pressed = s
+                .press
+                .is_some_and(|(key, rect)| key == k && rect.x == r.x && rect.y + dy == r.y);
+            let primary = k == Key::Ok || (k == Key::Shift && s.upper);
+            let bg = if primary {
+                t.text
+            } else if matches!(k, Key::Ch(_)) {
+                t.surf3
             } else {
-                22.0
+                t.surf2
             };
-            font.draw_center(
-                c,
-                r.x,
-                r.x + r.w,
-                r.y + r.h / 2 + 8,
-                &label,
-                px,
-                fg,
-                255,
-            );
+            let bg = if pressed {
+                crate::canvas::mix(bg, t.accent, self.key_mix)
+            } else {
+                bg
+            };
+            let fg = if primary { t.bg } else { t.text };
+            let mid = r.y + r.h / 2;
+            c.rrect(r.x, r.y, r.w, r.h, 12, bg);
+            if k == Key::Back {
+                draw_backspace(c, r.x + r.w / 2, mid, fg);
+                continue;
+            }
+            if matches!(s.mode, Mode::Digits | Mode::NinePinyin) {
+                if let Key::Ch(ch) = k {
+                    let abc = NINE_LETTERS[ch as usize - '0' as usize];
+                    if !abc.is_empty() {
+                        let direct = s.mode == Mode::Digits;
+                        let (num, letters) = if direct { (28, 17) } else { (18, 22) };
+                        font.draw_center(
+                            c,
+                            r.x + 4,
+                            r.x + 36,
+                            mid + num / 3,
+                            &ch.to_string(),
+                            num as f32,
+                            if direct { t.text } else { t.text2 },
+                            255,
+                        );
+                        font.draw_center(
+                            c,
+                            r.x + 30,
+                            r.x + r.w - 4,
+                            mid + letters / 3,
+                            abc,
+                            letters as f32,
+                            if direct { t.text2 } else { t.text },
+                            255,
+                        );
+                        continue;
+                    }
+                }
+            }
+            let label = match k {
+                Key::Ch(ch) => s.shown(ch).to_string(),
+                Key::Shift => "Aa".into(),
+                Key::Space => "空格".into(),
+                Key::Switch(Mode::NinePinyin) if s.mode == Mode::Digits => "拼音".into(),
+                Key::Switch(Mode::NinePinyin) => "九键".into(),
+                Key::Switch(Mode::Digits) => "直搜".into(),
+                Key::Switch(Mode::Pinyin) if matches!(s.mode, Mode::Digits | Mode::NinePinyin) => {
+                    "全键".into()
+                }
+                Key::Switch(Mode::Pinyin) => "中文".into(),
+                Key::Switch(Mode::English) => "ABC".into(),
+                Key::Switch(Mode::Symbols) => "123".into(),
+                Key::Cancel => "收起".into(),
+                Key::Ok => s.accept.clone(),
+                Key::Back => unreachable!(),
+            };
+            let px = if matches!(k, Key::Ch(_)) {
+                25
+            } else if r.w <= 60 {
+                19
+            } else {
+                22
+            };
+            let label = if k == Key::Ok {
+                font.ellipsize(&label, px as f32, r.w - 8)
+            } else {
+                label
+            };
+            font.draw_center(c, r.x, r.x + r.w, mid + px / 3, &label, px as f32, fg, 255);
         }
     }
+}
+
+fn draw_backspace(c: &mut Canvas, x: i32, y: i32, color: Pixel) {
+    let points = [(-15, 0), (-6, -10), (14, -10), (14, 10), (-6, 10), (-15, 0)];
+    for edge in points.windows(2) {
+        let (a, b) = edge[0];
+        let (d, e) = edge[1];
+        c.line(x + a, y + b, x + d, y + e, 2, color);
+    }
+    c.line(x, y - 4, x + 8, y + 4, 2, color);
+    c.line(x, y + 4, x + 8, y - 4, 2, color);
 }
 
 /// 面板滑入时绘制顶部的垂直偏移；命中测试用同一偏移换算逻辑坐标。
@@ -916,7 +1036,7 @@ fn panel_dy(p: i32) -> i32 {
 
 /// Only the four antialiased corners can expose dimmed background under the
 /// opaque sheet. Keep those rows, including the rounded lower corners.
-fn draw_panel(c: &mut Canvas, top: i32, alpha: u32, color: u16, skip: bool) {
+fn draw_panel(c: &mut Canvas, top: i32, alpha: u32, color: Pixel, skip: bool) {
     const R: i32 = 28;
     if skip {
         c.dim_outside(0, top + R, W, H - PANEL_Y - 2 * R, alpha);
@@ -963,6 +1083,26 @@ mod tests {
     }
 
     #[test]
+    fn nine_key_press_does_not_delay_search_or_confuse_the_header_cancel() {
+        let mut input = InputService::for_test();
+        input.key_feedback = true;
+        input.s.as_mut().unwrap().mode = super::Mode::Digits;
+        input.down(60, 440, 0);
+        assert!(input.animating());
+        assert!(input.release(60, 440, 8).is_none());
+        input.down(420, 660, 10);
+        assert!(input.animating());
+        assert!(matches!(input.release(420, 660, 15), Some(Outcome::Accept(s)) if s == "1"));
+        assert!(!input.animating());
+        input.down(420, 585, 16);
+        assert!(input.animating());
+        assert!(input.release(420, 320, 20).is_none());
+        input.down(420, 320, 23);
+        assert!(!input.animating());
+        assert!(matches!(input.release(420, 320, 26), Some(Outcome::Cancel)));
+    }
+
+    #[test]
     fn cancel_button_press_and_release() {
         let mut input = InputService::for_test();
         let (x, y) = (425, 320);
@@ -986,8 +1126,8 @@ mod tests {
         input.mv(33, 485);
         assert!(input.up(33, 485).is_none());
         assert!(input.s.as_ref().unwrap().text.is_empty());
-        input.s.as_mut().unwrap().cands = vec!["候选".into()];
-        let c = input.s.as_ref().unwrap().cand_rect(0);
+        input.s.as_mut().unwrap().cands = super::layout_candidates(vec!["候选".into()]);
+        let c = input.s.as_ref().unwrap().cands[0].rect;
         input.down(33, 485, 0);
         assert!(input.up(c.x+4, c.y+4).is_none());
         assert!(input.s.as_ref().unwrap().text.is_empty());
@@ -1013,7 +1153,7 @@ mod tests {
     #[test]
     fn occluded_panel_dimming_matches_all_pixels_including_clipped_corners() {
         let stride = super::W as usize + 3;
-        let pixels: Vec<_> = (0..stride*super::H as usize).map(|i| (i as u16).wrapping_mul(37)).collect();
+        let pixels: Vec<_> = (0..stride*super::H as usize).map(|i| (i as super::Pixel).wrapping_mul(37)).collect();
         for p in [0,1,63,212,511,901,995,1023,1024] {
             let top = super::PANEL_Y + ((1024-p)*(super::H-super::PANEL_Y))/1024;
             for clip in [false,true] {
@@ -1032,7 +1172,7 @@ mod tests {
     #[test]
     fn letter_still_types_after_cancel_fix() {
         let mut input = InputService::for_test();
-        // M_EN 下 q 位于第一排；使用真实命中矩形而不是硬编码中心。
+        // Mode::English 下 q 位于第一排；使用真实命中矩形而不是硬编码中心。
         let (r, _) = input.s.as_ref().unwrap().key_rects(0)
             .into_iter()
             .find(|(_, k)| matches!(k, super::Key::Ch('q')))
@@ -1049,7 +1189,7 @@ mod tests {
 #[test]
 fn candidate_drag_reversal_never_commits_text() {
     let mut k=InputService::for_test();
-    k.s.as_mut().unwrap().cands=vec!["好".into();14];
+    k.s.as_mut().unwrap().cands=layout_candidates(vec!["好".into();14]);
     k.down(254,430,10);
     for x in [230,96,250,254] {k.mv(x,429);assert_eq!(k.cand_offset,x-254);}
     assert!(k.release(254,430,80).is_none());
@@ -1066,4 +1206,148 @@ fn library_keypad_keeps_one_and_submits_digits(){
     }
     input.down(405,657,800);
     assert!(matches!(input.up(405,657),Some(Outcome::Accept(v)) if v=="1397"));
+}
+
+#[cfg(test)]
+mod keyboard_tests {
+    use super::*;
+
+    fn tap(input: &mut InputService, key: Key) -> Option<Outcome> {
+        let (r, _) = input
+            .s
+            .as_ref()
+            .unwrap()
+            .key_rects(0)
+            .into_iter()
+            .find(|(_, k)| *k == key)
+            .unwrap();
+        let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+        input.down(x, y, 250);
+        input.up(x, y)
+    }
+
+    #[test]
+    fn nine_pinyin_types_and_edits_through_touch_targets() {
+        let mut input = InputService::new();
+        input.open(
+            Route::Library,
+            InputRequest::new("搜索音乐库", "").accept("搜索"),
+            0,
+        );
+        input.tick(200);
+        tap(&mut input, Key::Switch(Mode::NinePinyin));
+        for ch in "64425".chars() {
+            tap(&mut input, Key::Ch(ch));
+        }
+        tap(&mut input, Key::Back);
+        tap(&mut input, Key::Ch('6'));
+        let s = input.s.as_ref().unwrap();
+        assert_eq!(s.comp, "64426");
+        assert!(s.text.is_empty());
+        assert_eq!(s.cands[0].word, "你好");
+        tap(&mut input, Key::Space);
+        for ch in "1094664486".chars() {
+            tap(&mut input, Key::Ch(ch));
+        }
+        assert!(matches!(tap(&mut input, Key::Ok), Some(Outcome::Accept(s)) if s == "你好10中国"));
+    }
+
+    #[test]
+    fn playlist_and_password_keep_their_defaults() {
+        let mut input = InputService::new();
+        input.open(Route::Library, InputRequest::new("新建歌单", "").max_len(3), 0);
+        input.tick(200);
+        assert_eq!(input.s.as_ref().unwrap().mode, Mode::Pinyin);
+        tap(&mut input, Key::Switch(Mode::NinePinyin));
+        input.debug_type("64426");
+        tap(&mut input, Key::Switch(Mode::Pinyin));
+        tap(&mut input, Key::Switch(Mode::Symbols));
+        input.debug_type("12");
+        assert!(matches!(tap(&mut input, Key::Ok), Some(Outcome::Accept(s)) if s == "你好1"));
+
+        input.open(Route::Settings, InputRequest::new("Wi-Fi", "").mask(true), 0);
+        input.tick(200);
+        assert_eq!(input.s.as_ref().unwrap().mode, Mode::English);
+        tap(&mut input, Key::Shift);
+        input.debug_type("ab");
+        tap(&mut input, Key::Switch(Mode::Symbols));
+        tap(&mut input, Key::Ch(')'));
+        assert!(matches!(tap(&mut input, Key::Ok), Some(Outcome::Accept(s)) if s == "Ab)"));
+    }
+
+    #[test]
+    fn every_key_is_on_screen_and_clear_of_other_targets() {
+        let mut input = InputService::for_test();
+        let s = input.s.as_mut().unwrap();
+        for mode in [
+            Mode::Digits,
+            Mode::NinePinyin,
+            Mode::Pinyin,
+            Mode::English,
+            Mode::Symbols,
+        ] {
+            s.mode = mode;
+            let keys = s.key_rects(0);
+            for (i, (r, _)) in keys.iter().enumerate() {
+                assert!(r.x >= 0 && r.x + r.w <= W && r.y + r.h <= H);
+                if mode != Mode::Digits {
+                    assert!(r.y >= CAND_ROW.y + CAND_ROW.h);
+                }
+                for (other, _) in &keys[..i] {
+                    assert!(
+                        other.x + other.w <= r.x
+                            || r.x + r.w <= other.x
+                            || other.y + other.h <= r.y
+                            || r.y + r.h <= other.y
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn variable_width_pages_share_tap_swipe_and_space_targets() {
+        let mut input = InputService::for_test();
+        let s = input.s.as_mut().unwrap();
+        s.mode = Mode::Pinyin;
+        s.comp = "hb".into();
+        let long = "黑板情书".repeat(10);
+        s.cands = layout_candidates(vec![
+            "好吧".into(),
+            "祝你幸福和平".into(),
+            "黑白".into(),
+            "黑帮".into(),
+            long.clone(),
+            "海边".into(),
+        ]);
+        assert_eq!(s.pages(), 3);
+        for pair in s.cands.windows(2) {
+            let (a, b) = (&pair[0], &pair[1]);
+            assert!(a.page < b.page || a.rect.x + a.rect.w <= b.rect.x);
+        }
+        let wide = s.cands[1].rect;
+        assert!(wide.w >= CAND_PX * 6);
+        let next = s.nav_rect(true);
+        input.down(next.x + 5, 430, 0);
+        input.up(next.x + 5, 430);
+        assert_eq!(input.s.as_ref().unwrap().cand_page, 1);
+        input.down(300, 430, 0);
+        input.mv(100, 430);
+        input.up(100, 430);
+        input.tick(200);
+        assert_eq!(input.s.as_ref().unwrap().cand_page, 2);
+        tap(&mut input, Key::Space);
+        assert_eq!(input.s.as_ref().unwrap().text, "海边");
+
+        let s = input.s.as_mut().unwrap();
+        s.cands = layout_candidates(vec!["好吧".into(), "祝你幸福和平".into(), long.clone()]);
+        let x = wide.x + wide.w - 5;
+        input.down(x, 430, 0);
+        input.up(x, 430);
+        assert_eq!(input.s.as_ref().unwrap().text, "海边祝你幸福和平");
+        input.s.as_mut().unwrap().cands = layout_candidates(vec![long.clone()]);
+        input.down(330, 430, 0);
+        input.up(330, 430);
+        assert!(input.s.as_ref().unwrap().text.ends_with(&long));
+    }
 }

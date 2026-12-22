@@ -136,6 +136,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pure_bypasses_even_monitor_and_preserves_the_draft() {
+        let p=Profile::new(|k| match k {"rate"=>7,"rg"=>2,"fade"|"pure"|"tone"|"mono"|"dacVol"=>1,_=>0});
+        let draft=Monitor(Profile{pure:false,..p},true,[6;5],-6);
+        let saved=Monitor(p,true,[2;5],-3);
+        let Monitor(clean,on,g,pre)=effective(saved,Some(draft));
+        assert!(clean.pure && clean.dac_volume && !on && !clean.fade);
+        assert_eq!(clean.bands(48000,on,g,pre).1,0);
+        assert_eq!((clean.speed,clean.rg,clean.matrix),(100,0,[32768,0,0,32768]));
+        assert!(effective(draft,Some(draft))==draft);
+    }
+
+    #[test]
     fn auto_preamp_cancels_boost() {
         assert_eq!(auto_preamp([0, 0, 0, 0, 0]), 0);
         assert_eq!(auto_preamp([6, 0, 0, 0, 0]), -6);
@@ -179,6 +191,9 @@ mod tests {
 // on a version change and never hold the mutex while processing samples.
 #[derive(Clone, Copy, Default, PartialEq)]
 pub struct Profile {
+    pub pure: bool,
+    pub dac_volume: bool,
+    pub manual: bool,
     pub kind: i32,
     pub studio:Option<Param>,
     pub voice:Option<Voice>,
@@ -205,9 +220,22 @@ pub fn monitor(m:Option<Monitor>){
     if *slot!=m{*slot=m;VERSION.fetch_add(1,Ordering::Release);}
 }
 pub fn monitoring()->bool { MONITOR.lock().unwrap_or_else(|e|e.into_inner()).is_some() }
+static MANUAL: AtomicBool = AtomicBool::new(false);
+pub fn set_manual(manual:bool) {
+    if MANUAL.swap(manual,Ordering::Release)!=manual { VERSION.fetch_add(1,Ordering::Release); }
+}
+fn effective(saved:Monitor, temp:Option<Monitor>)->Monitor {
+    if saved.0.pure {
+        return Monitor(Profile { pure:true, dac_volume:saved.0.dac_volume, speed:100,
+            matrix:[32768,0,0,32768], ..Profile::default() },false,[0;5],0);
+    }
+    temp.unwrap_or(saved)
+}
 pub fn active()->Monitor {
     let temp=*MONITOR.lock().unwrap_or_else(|e|e.into_inner());
-    temp.unwrap_or_else(||Monitor(profile(),enabled(),gains(),preamp()))
+    let mut p=profile();
+    p.manual=MANUAL.load(Ordering::Acquire);
+    effective(Monitor(p,enabled(),gains(),preamp()),temp)
 }
 static PROFILE: std::sync::Mutex<Option<Profile>> = std::sync::Mutex::new(None);
 pub fn publish(p: Profile) {
@@ -230,6 +258,8 @@ pub fn profile() -> Profile {
 impl Profile {
     pub fn new(v: impl Fn(&str) -> i32) -> Self {
         let mut p = Self {
+            pure: v("pure")==1,
+            dac_volume: v("dacVol")==1,
             kind: v("eqType"),
             ..Self::default()
         };

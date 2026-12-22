@@ -1,5 +1,6 @@
 //! Rev6 launcher. The working copy lives here until Done, never in the settings file.
-use super::icons::{sky, symbol, tile};
+use crate::canvas::Pixel;
+use super::icons::{draw_glass, sky, symbol, tile};
 use crate::{
     canvas::{rgb, Canvas},
     font::Text,
@@ -8,7 +9,7 @@ use crate::{
 };
 #[path="pager.rs"]
 mod pager;
-const WHITE: u16 = 0xffff;
+const WHITE: Pixel = crate::canvas::WHITE;
 const GRID: [u8; 12] = [10, 10, 1, 2, 3, 4, 0, 0, 0, 0, 0, 0];
 const GROUPS: [&[u8]; 3] = [&[10, 12, 13, 17, 14, 18, 19, 20], &[1, 2, 3, 4, 5], &[6, 7, 8, 9, 16]];
 fn title(id: u8) -> &'static str {
@@ -92,12 +93,44 @@ impl Grid {
         true
     }
     fn swap(&mut self, i: usize, j: usize) {
+        let single_onto_pair = !wide(self.0[i]) && wide(self.0[j]);
         if wide(self.0[i]) || wide(self.0[j]) {
             self.0.swap(i & !1, j & !1);
             self.0.swap(i | 1, j | 1);
+            // Exchange whole rows, but keep the dragged icon in the column
+            // the user actually chose. Its former neighbour takes the other.
+            if single_onto_pair && i % 2 != j % 2 {
+                self.0.swap(j, j ^ 1);
+            }
         } else {
             self.0.swap(i, j)
         }
+    }
+}
+const EDIT_GLIDE_MS: u64 = 190;
+const PAGE_HOLD_MS: u64 = 420;
+
+#[derive(Clone, Copy)]
+struct Lift {
+    before: Grid,
+    source: usize,
+    target: usize,
+    anchor: Rect,
+    edge_at: Option<u64>,
+}
+
+// Neighbours move in the two-page grid. Only the dropped item starts in
+// screen coordinates, so turning the page cannot pull it out of the hand.
+#[derive(Clone, Copy)]
+struct Glide {
+    x: i32,
+    y: i32,
+    start: u64,
+    screen: bool,
+}
+impl Glide {
+    fn duration(self) -> u64 {
+        if self.screen { pager::SETTLE_MS } else { EDIT_GLIDE_MS }
     }
 }
 #[derive(Clone, Copy, PartialEq)]
@@ -116,17 +149,20 @@ struct Press {
     horizontal: bool,
     feedback: bool,
     carry: i32,
+    caught_tap: bool,
 }
 pub struct HomeApp {
     deck:pager::Deck,
+    check_launch_snapshot: bool,
     contacts: pager::Contacts,
     grid: Grid,
     saved: Grid,
-    undo: Vec<Grid>,
+    saved_page: usize,
+    undo: Vec<(Grid, usize)>,
     page: usize,
     slide: Option<(i32, u64, i32)>,
     overlay: Option<(View,bool,Tween)>,
-    list_frame: Vec<u16>,
+    list_frame: Vec<Pixel>,
     view: View,
     adding: u8,
     scroll: i32,
@@ -135,8 +171,9 @@ pub struct HomeApp {
     next_redraw: Option<u64>,
     press: Option<Press>,
     finger: (i32, i32),
-    lift: Option<usize>,
-    settle: Option<(usize, Rect, u64)>,
+    lift: Option<Lift>,
+    glides: [Option<Glide>; 12],
+    settle: Option<usize>,
     last: Option<(Route, Rect)>,
 }
 fn progress_fill(c:&mut Canvas,x:i32,y:i32,w:i32,ht:i32,progress:i32) {
@@ -147,11 +184,11 @@ fn listening_bars(times:&[u32;7])->[i32;7] {
     let max=times.iter().copied().max().unwrap_or(0).max(1);
     times.map(|v|(84*v as i64/max as i64).max(5) as i32)
 }
-fn plus(c: &mut Canvas, x: i32, y: i32, col: u16) {
+fn plus(c: &mut Canvas, x: i32, y: i32, col: Pixel) {
     c.rrect(x - 10, y - 1, 21, 3, 1, col);
     c.rrect(x - 1, y - 10, 3, 21, 1, col);
 }
-pub(crate) fn bold(f: &mut Text, c: &mut Canvas, x: i32, y: i32, s: &str, sz: f32, col: u16) {
+pub(crate) fn bold(f: &mut Text, c: &mut Canvas, x: i32, y: i32, s: &str, sz: f32, col: Pixel) {
     f.draw(c, x, y, s, sz, col, 255);
     f.draw(c, x + 1, y, s, sz, col, 155);
 }
@@ -159,9 +196,11 @@ impl HomeApp {
     pub fn new() -> Self {
         Self {
             deck:pager::Deck::default(),
+            check_launch_snapshot: false,
             contacts: pager::Contacts::default(),
             grid: Grid(GRID),
             saved: Grid(GRID),
+            saved_page: 0,
             undo: vec![],
             page: 0,
             slide: None,
@@ -175,6 +214,7 @@ impl HomeApp {
             press: None,
             finger: (0, 0),
             lift: None,
+            glides: [None; 12],
             settle: None,
             last: None,
         }
@@ -182,6 +222,7 @@ impl HomeApp {
     fn edit(&mut self) {
         self.scroll=0;self.picker.cancel();
         self.saved = self.grid;
+        self.saved_page = self.page;
         self.undo.clear();
         self.view = View::Edit;
         self.next_jiggle = 0;
@@ -189,7 +230,8 @@ impl HomeApp {
     }
     fn finish(&mut self, h: &mut Shell, save: bool) {
         if !save {
-            self.grid = self.saved
+            self.grid = self.saved;
+            self.page = self.saved_page;
         } else if self.grid != self.saved {
             h.push_action(Action::HomeLayout(self.grid.encode()));
             self.saved = self.grid
@@ -197,6 +239,7 @@ impl HomeApp {
         self.view = View::Desk;
         self.last = None;
         self.lift = None;
+        self.glides.fill(None);
         self.settle = None;
         self.adding = 0;
         if self.grid.0[6..] == [0; 6] {
@@ -204,12 +247,12 @@ impl HomeApp {
         }
         h.invalidate_home();
     }
-    fn log(&mut self, before: Grid) {
+    fn log(&mut self, before: Grid, page: usize) {
         if before != self.grid {
             if self.undo.len() >= 32 {
                 self.undo.remove(0);
             }
-            self.undo.push(before)
+            self.undo.push((before, page))
         }
     }
     fn first(&self) -> usize {
@@ -271,6 +314,105 @@ impl HomeApp {
         }
         let i = self.first() + ((y - top) / step) as usize * 2 + usize::from(x >= 240);
         Some(if wide(self.grid.0[i]) { i & !1 } else { i })
+    }
+
+    fn edit_rect(&self, i: usize, now: u64) -> Rect {
+        let mut r = self.rect(i);
+        let left = self.slide_offset(now) - 480 * self.page as i32;
+        // During an arrow drop, aim at the final slot, not the incoming
+        // page's moving edge. Otherwise the item first flies off-screen.
+        let dropping = self.glides[i].is_some_and(|g| g.screen)
+            && self.slide.is_some() && i / 6 == self.page;
+        if !dropping { r.x += 480 * (i / 6) as i32 + left; }
+        if let Some(g) = self.glides[i] {
+            let t = now.saturating_sub(g.start).min(g.duration());
+            let x = if g.screen { g.x } else { g.x + left };
+            let from = Rect { x, y: g.y, ..r };
+            r = lerp_rect(from, r, ease_out((t * 1024 / g.duration()) as i32));
+        }
+        r
+    }
+
+    fn flip_edit_page(&mut self, page: usize, now: u64) {
+        if self.page == page { return; }
+        let dx = self.slide_offset(now) + 480 * (page as i32 - self.page as i32);
+        self.slide = (dx != 0).then_some((dx, now, 0));
+        self.page = page;
+    }
+
+    fn begin_lift(&mut self, i: usize, now: u64) {
+        let anchor = self.edit_rect(i, now);
+        self.lift = Some(Lift {
+            before: self.grid, source: i, target: i, anchor, edge_at: None,
+        });
+        self.glides[i] = None;
+        if self.settle == Some(i) { self.settle = None; }
+    }
+
+    fn drag_target(&self, lift: Lift) -> usize {
+        let (x, y) = self.finger;
+        let pair = wide(lift.before.0[lift.source]);
+        if !(0..480).contains(&x) { return lift.source; }
+        if (625..720).contains(&y) {
+            // The page arrows are also quick-drop targets. A full page
+            // trades slots or rows on the two pages without evicting items.
+            let first = usize::from(x >= 240) * 6;
+            return (first..first + 6).find(|&i| {
+                lift.before.0[i] == 0 && (!pair || lift.before.0[i ^ 1] == 0)
+            }).unwrap_or(first + lift.source % 6);
+        }
+        if !(111..588).contains(&y) { return lift.source; }
+        let row = ((y - 111) / 159) as usize;
+        let prev = lift.target;
+        let old_row = prev % 6 / 2;
+        // A few pixels of hysteresis prevent jitter from reversing a swap.
+        if prev / 6 == self.page && ((row == old_row && (x - 240).abs() < 8)
+            || (row.abs_diff(old_row) == 1 && (y - 111 - row.max(old_row) as i32 * 159).abs() < 8))
+        {
+            return prev;
+        }
+        self.first() + row * 2 + usize::from(!pair && x >= 240)
+    }
+
+    fn track_lift(&mut self, now: u64) {
+        let Some(mut lift) = self.lift else { return };
+        let (x, y) = self.finger;
+        if (111..588).contains(&y) && (0..480).contains(&x) && ((self.page == 0 && x >= 453)
+            || (self.page == 1 && x <= 27))
+        {
+            let at = lift.edge_at.get_or_insert(now + PAGE_HOLD_MS);
+            if now >= *at {
+                self.flip_edit_page(self.page ^ 1, now);
+                lift.edge_at = None;
+            }
+        } else {
+            lift.edge_at = None;
+        }
+        let target = self.drag_target(lift);
+        if target != lift.target {
+            // Make every preview from the original draft. Crossing three
+            // destinations is still one exchange and one undo operation.
+            let mut next = lift.before;
+            next.swap(lift.source, target);
+            let left = self.slide_offset(now) - self.page as i32 * 480;
+            let mut glides = [None; 12];
+            for (i, &id) in next.0.iter().enumerate() {
+                if id == 0 || i == target || (wide(id) && i % 2 != 0) { continue; }
+                if let Some(j) = self.grid.0.iter().position(|&v| v == id) {
+                    if j == i {
+                        glides[i] = self.glides[i];
+                    } else {
+                        let r = self.edit_rect(j, now);
+                        glides[i] = Some(Glide { x: r.x - left, y: r.y, start: now, screen: false });
+                    }
+                }
+            }
+            self.glides = glides;
+            self.settle = None;
+            self.grid = next;
+            lift.target = target;
+        }
+        self.lift = Some(lift);
     }
     fn rect(&self, i: usize) -> Rect {
         let wide = wide(self.grid.0[i]);
@@ -383,20 +525,9 @@ impl HomeApp {
             } else {
                 (x, y, r.w, r.h)
             };
-            if h.prefs.get("paper")<2 {c.blit_crop_rrect(
-                sky(true),
-                480,
-                x.clamp(0, 480 - w),
-                y.clamp(0, 720 - ht),
-                w,
-                ht,
-                x,
-                y,
-                w,
-                ht,
-                35,
-                250,
-            );}
+            if h.prefs.get("paper") == 0 {
+                draw_glass(c, x, y, x, y, w, ht, 35, 250);
+            }
             c.rrect_alpha(x, y, w, ht, 35, rgb(26, 30, 54), 83);
             c.rrect_alpha(x, y, w, ht, 35, WHITE, 24);
             c.rrect_outline(x, y, w, ht, 35, WHITE, 158);
@@ -418,20 +549,19 @@ impl HomeApp {
                 let tx=x+size+43;
                 symbol(c,"queue",tx+13,cy-40,WHITE);
                 f.draw(c,tx+37,cy-33,"接下来",21.,WHITE,224);
-                let path=if let Some(t)=next.and_then(|j|h.tracks.get(j)) {
+                if let Some(i)=next.filter(|&i|i<h.tracks.len()) {
+                    let t=&h.tracks[i];
                     let title=f.ellipsize(&t.title,29.,x+w-tx-17);
                     let artist=f.ellipsize(&t.artist,22.,x+w-tx-17);
                     bold(f,c,tx,cy+13,&title,29.,WHITE);
                     f.draw(c,tx,cy+46,&artist,22.,WHITE,223);
-                    Some(t.path.clone())
+                    h.draw_track_thumbnail(c,i,x+22,cy-size/2,size);
                 }else{
-                    bold(f,c,tx,cy+19,"队列为空",28.,WHITE);None
-                };
-                if let Some(path)=path{
-                    h.with_app(Route::Library,|app,_|app.thumbnail(c,&path,x+22,cy-size/2,size,false));
-                }else if let Some(a)=h.art().filter(|_|h.playback.is_loaded()){
-                    c.blit_scaled_rrect(&a.big,ART_B as usize,ART_B as usize,x+22,cy-size/2,size,size,18,255);
-                }else{tile(c,13,x+22+size/2,cy,size,&h.device.time,h.prefs.get("glass"));}
+                    bold(f,c,tx,cy+19,"队列为空",28.,WHITE);
+                    if let Some(a)=h.art().filter(|_|h.playback.is_loaded()){
+                        c.blit_scaled_rrect(&a.big,ART_B as usize,ART_B as usize,x+22,cy-size/2,size,size,18,255);
+                    }else{tile(c,13,x+22+size/2,cy,size,&h.device.time,h.prefs.get("glass"));}
+                }
             } else {
                 let size = if edit { 116 } else { 128 };
                 let ax = x + 19;
@@ -498,8 +628,8 @@ impl HomeApp {
             let w=if edit{178}else{r.w};
             let ht=r.h;
             let x=cx-w/2;
-            if h.prefs.get("paper")<2{
-                c.blit_crop_rrect(sky(true),480,x.clamp(0,480-w),y.clamp(0,720-ht),w,ht,x,y,w,ht,35,250);
+            if h.prefs.get("paper") == 0 {
+                draw_glass(c, x, y, x, y, w, ht, 35, 250);
             }
             c.rrect_alpha(x,y,w,ht,35,rgb(26,30,54),83);
             c.rrect_alpha(x,y,w,ht,35,WHITE,28);
@@ -651,11 +781,20 @@ impl HomeApp {
         }
         if !all { c.clear_clip(); }
     }
+    fn launch_rect(route: Route, rect: Rect) -> Rect {
+        if route == Route::NowPlaying && rect.w == 438 {
+            Rect{x:rect.x+19,y:rect.y+22,w:128,h:128}
+        } else { rect }
+    }
     fn open(&mut self, h: &mut Shell, id: u8, rect: Rect, now: u64) {
         let r = route(id);
         self.view = View::Desk;
         if r == Route::NowPlaying && (id==19 || h.playback.is_loaded()) {
-            h.open_player(now);
+            let rect = Self::launch_rect(r, rect);
+            self.last = Some((r, rect));
+            h.modal_from = Route::Home;
+            h.launch(r, now);
+            if let Some(s) = &mut h.surface { s.rect = rect; }
             if matches!(id,13|19) {
                 h.with_app(r, |a, h| a.shortcut(h, if id==19{15}else{13}, now));
             }
@@ -667,12 +806,19 @@ impl HomeApp {
             r
         };
         let shortcut=match id{17=>33,18=>34,20=>28,_=>id};
-        if matches!(id, 6..=9|16..=18|20) || matches!(r, Route::Files | Route::Books | Route::Clock) {
-            h.with_app(r, |a, h| a.shortcut(h, shortcut, now));
-            h.last_frames.retain(|(k, _)| *k != r);
-            h.snap_cache.retain(|(k, _)| *k != r);
-            if h.snap_route == Some(r) {
-                h.snap_route = None;
+        if matches!(id, 6..=9|16..=18|20) || (matches!(r, Route::Files | Route::Books | Route::Clock)
+            && !h.recent_contains(r)) {
+            let reused = h.with_app(r, |a, h| {
+                let ready = a.refresh_launch_frame(h, shortcut);
+                a.shortcut(h, shortcut, now);
+                ready
+            });
+            if reused != Some(true) {
+                h.last_frames.retain(|(k, _)| *k != r);
+                h.snap_cache.retain(|(k, _)| *k != r);
+                if h.snap_route == Some(r) {
+                    h.snap_route = None;
+                }
             }
         }
         self.last = Some((r, rect));
@@ -754,6 +900,8 @@ impl HomeApp {
                 }
             }
             View::Edit => {
+                self.glides.fill(None);
+                self.settle = None;
                 if y < 111 {
                     if x < 90 {
                         if self.adding != 0 {
@@ -762,8 +910,9 @@ impl HomeApp {
                             self.finish(h, false)
                         }
                     } else if x < 177 {
-                        if let Some(g) = self.undo.pop() {
-                            self.grid = g
+                        if let Some((g, page)) = self.undo.pop() {
+                            self.grid = g;
+                            self.page = page;
                         }
                         self.adding = 0
                     } else if x < 338 {
@@ -795,7 +944,7 @@ impl HomeApp {
                     } else if x < r.x + 56 && y < r.y + 58 {
                         self.grid.remove(i);
                     }
-                    self.log(old);
+                    self.log(old, self.page);
                 }
             }
             View::Desk => {
@@ -832,7 +981,7 @@ impl HomeApp {
         if h.mem_available_kb.is_some_and(|n|n<9*1024) {
             self.deck=Default::default()
         } else if self.view==View::Desk && self.lift.is_none() && self.settle.is_none() &&
-            (self.deck.ready() || h.mem_available_kb.is_some_and(|n|n>=12*1024)){
+            (self.deck.ready() || self.deck.can_paint(self,h)){
             // Resolve the frame before temporarily borrowing the layers.
             // tracking_page() must see the real deck, not its empty stand-in.
             let offset=self.display_offset(now);
@@ -855,7 +1004,7 @@ impl HomeApp {
     }
     fn live_grid(&mut self,h:&mut Shell,c:&mut Canvas,f:&mut Text,now:u64) {
         let paper=h.prefs.get("paper");
-        if paper==0||paper==1{c.blit(sky(paper==1),480)}else{super::icons::wallpaper(c,h,paper,0,0,480,720,0);}
+        if paper == 0 { c.blit(sky(), 480) } else { super::icons::wallpaper(c,h,paper,0,0,480,720,0); }
         let edit = self.view == View::Edit;
         if edit {
             for (x, w, s) in [
@@ -912,26 +1061,31 @@ impl HomeApp {
             crate::theme::icon(c, crate::theme::Icon::ChevronRight, 440, 665, 32, WHITE);
         }
         let offset = self.slide_offset(now);
+        if let Some(lift) = self.lift {
+            let r = self.edit_rect(lift.target, now);
+            c.rrect_alpha(r.x, r.y, r.w, r.h, 30, WHITE, 40);
+            c.rrect_outline(r.x, r.y, r.w, r.h, 30, WHITE, 160);
+        }
         for i in 0..12 {
-            if i / 6 != self.page && offset == 0 {
+            if i / 6 != self.page && offset == 0 && self.glides[i].is_none() {
                 continue;
             }
             if i % 2 != 0 && wide(self.grid.0[i])
-                || self.lift == Some(i)
-                || self.settle.map(|s| s.0) == Some(i)
+                || self.lift.is_some_and(|lift| lift.target == i)
+                || self.settle == Some(i)
             {
                 continue;
             }
-            let mut r = self.rect(i);
+            let mut r = if edit { self.edit_rect(i, now) } else { self.rect(i) };
             if edit && wide(self.adding) && self.grid.0[i] == 0 && self.grid.0[i ^ 1] == 0 {
                 if i % 2 == 1 { continue; }
                 r.w = 434;
             }
-            r.x += (i as i32 / 6 - self.page as i32) * 480 + offset;
+            if !edit { r.x += (i as i32 / 6 - self.page as i32) * 480 + offset; }
             if r.x + r.w < -40 || r.x > 520 {
                 continue;
             }
-            if edit && self.grid.0[i] != 0 {
+            if edit && self.grid.0[i] != 0 && self.glides[i].is_none() {
                 r.y += if (now / 130 + i as u64) % 2 == 0 {
                     1
                 } else {
@@ -958,31 +1112,13 @@ impl HomeApp {
             }
             self.item(h, c, f, i, r)
         }
-        if let Some(i) = self.lift {
-            self.item(
-                h,
-                c,
-                f,
-                i,
-                if self.press.as_ref().is_some_and(|p| p.moved) {
-                    self.floating(i)
-                } else {
-                    self.rect(i)
-                },
-            )
+        if let Some(i) = self.settle {
+            self.item(h, c, f, i, self.edit_rect(i, now));
         }
-        if let Some((i, from, t)) = self.settle {
-            self.item(
-                h,
-                c,
-                f,
-                i,
-                lerp_rect(
-                    from,
-                    self.rect(i),
-                    ease_out((now.saturating_sub(t).min(190) * 1024 / 190) as i32),
-                ),
-            )
+        if let Some(lift) = self.lift {
+            let r = self.floating(lift.target);
+            c.rrect_alpha(r.x, r.y + 6, r.w, r.h, 30, 0, 66);
+            self.item(h, c, f, lift.target, r);
         }
         self.dots(c,edit);
     }
@@ -1009,7 +1145,9 @@ impl App for HomeApp {
         Route::Home
     }
     fn discard_transient(&mut self){self.deck=Default::default()}
-    fn debug_mem_bytes(&self)->usize{self.deck.bytes()+2*self.list_frame.capacity()}
+    fn debug_mem_bytes(&self) -> usize {
+        self.deck.bytes() + self.list_frame.capacity() * crate::canvas::PIXEL_BYTES
+    }
     fn set_home_layout(&mut self, b: bool, order: [usize; 4]) {
         let mut g = Grid(GRID);
         let start = if b { 0 } else { 2 };
@@ -1021,6 +1159,9 @@ impl App for HomeApp {
         }
         self.grid = g;
         self.saved = g;
+    }
+    fn desktop_gesture(&self) -> bool {
+        self.view == View::Desk && self.overlay.is_none() && self.lift.is_none()
     }
     fn on_wallpaper(&self) -> bool {
         matches!(self.view, View::Desk | View::Edit)
@@ -1043,16 +1184,16 @@ impl App for HomeApp {
         self.edit()
     }
     fn home_slot(&self, r: Route) -> Option<Rect> {
-        if let Some((k, b)) = self.last {
-            if k == r {
-                return Some(b);
-            }
-        }
-        (self.first()..self.first() + 6)
-            .find(|&i| self.grid.0[i] != 0 && route(self.grid.0[i]) == r)
-            .map(|i| self.rect(i))
+        let mut slots = (self.first()..self.first() + 6)
+            .filter(|&i| self.grid.0[i] != 0 && route(self.grid.0[i]) == r)
+            .map(|i| Self::launch_rect(r,self.rect(i)));
+        let first = slots.next()?;
+        Some(slots.find(|&b| self.last == Some((r, b))).unwrap_or(first))
     }
     fn draw(&mut self, h: &mut Shell, c: &mut Canvas, f: &mut Text, now: u64) {
+        if h.rendering_snapshot() {
+            self.deck.snapshot = None;
+        }
         // Only the visible live dial needs a second tick. Do not wake the
         // display for clocks on other pages or when an overlay covers them.
         self.next_redraw=None;
@@ -1085,15 +1226,33 @@ impl App for HomeApp {
         }
         self.grid_frame(h,c,f,now)
     }
-    fn touch_down(&mut self, _: &mut Shell, x: i32, y: i32, now: u64) -> bool {
+    fn touch_down(&mut self, h: &mut Shell, x: i32, y: i32, now: u64) -> bool {
+        if self.lift.is_some() { self.touch_cancel(); }
         if self.view==View::Picker(0)&&y>=249{self.picker.start(self.scroll,y);}
         self.contacts.reset(now, x);
+        // Grab a moving item at its visible position, including a just
+        // dropped item crossing its neighbour. Never hit its delete badge.
+        if self.view == View::Edit && (111..588).contains(&y) {
+            let hit = self.settle.into_iter().chain((0..12).rev()).find(|&i| {
+                self.glides[i].is_some_and(|g| now.saturating_sub(g.start) < g.duration())
+                    && self.edit_rect(i, now).contains(x, y)
+                    && i / 6 == self.page
+            });
+            if let Some(i) = hit { self.begin_lift(i, now); }
+        }
         // A touch can arrive while FBIOPAN is blocked. Stop where the
         // last submitted image actually is, not at a later tween sample.
-        let carry=if self.slide.is_some() {
+        let carry=if self.slide.is_some() && self.lift.is_none()
+            && !(self.view == View::Edit && y < 111) {
             self.parked_offset().unwrap_or_else(||self.slide_offset(now))
         }else{0};
-        self.slide = None;
+        if carry == 0 && self.view == View::Desk && self.overlay.is_none() {
+            if let Some(id @ (1 | 4)) = self.slot(x, y).map(|i| self.grid.0[i]) {
+                self.prepare_icon(h);
+                h.set_prefetch(route(id));
+            }
+        }
+        if self.lift.is_none() { self.slide = None; }
         self.overlay=None;
         self.list_frame=Vec::new();
         self.press = Some(Press {
@@ -1105,9 +1264,9 @@ impl App for HomeApp {
             horizontal:carry!=0,
             feedback:false,
             carry,
+            caught_tap: carry != 0 && self.view == View::Desk,
         });
         self.finger = (x, y);
-        self.settle = None;
         true
     }
     fn touch_move(&mut self, _: &mut Shell, x: i32, y: i32, now: u64) {
@@ -1115,6 +1274,7 @@ impl App for HomeApp {
         let Some(p) = self.press.as_mut() else { return };
         self.contacts.record(now, x);
         let (dx,dy)=((p.x-x).abs(),(p.y-y).abs());
+        if dx.max(dy) > 7 { p.caught_tap = false; }
         // Small horizontal movements already update the picture. Use the
         // original tap slop for committing a gesture, independent of paint.
         if !p.moved {
@@ -1128,13 +1288,17 @@ impl App for HomeApp {
         if p.moved && !p.horizontal && p.y>=249 && self.view==View::Picker(0){
             self.picker.mv(&mut self.scroll,y,GROUPS[0].len() as i32*82-448);
         }
-        if p.moved && self.view == View::Edit && self.lift.is_none() && self.adding == 0 {
+        if p.moved && self.view == View::Edit && self.lift.is_none() && self.adding == 0 && p.carry == 0 {
             let (sx, sy) = (p.x, p.y);
             if let Some(i) = self.slot(sx, sy) {
                 if self.grid.0[i] != 0 {
-                    self.lift = Some(i)
+                    if let Some(p) = self.press.as_mut() { p.horizontal = false; }
+                    self.begin_lift(i, now);
                 }
             }
+        }
+        if self.lift.is_some() && self.press.as_ref().is_some_and(|p| p.moved) {
+            self.track_lift(now);
         }
     }
     fn touch_up(&mut self, h: &mut Shell, x: i32, y: i32, now: u64) {
@@ -1145,44 +1309,49 @@ impl App for HomeApp {
         // would show now, avoiding a one-frame catch-up jump on lift.
         let visible = if offset!=0 && offset.abs()<480 {self.display_offset(now)} else {offset};
         let overlay=self.list_position(now);
-        let from=self.lift.map(|i| self.floating(i));
+        if self.lift.is_some() && self.press.as_ref().is_some_and(|p| p.moved) {
+            self.track_lift(now);
+        }
+        let from=self.lift.map(|lift| self.floating(lift.target));
         let old_page = self.page;
         let Some(p) = self.press.take() else { return };
         // Launching from a grid of apps does not change the layout. Keep the
         // clean, unpressed backdrop for the first frame of the transition.
-        if self.view != View::Desk || p.moved || p.held || overlay.is_some()
-            || self.grid.0[self.first()..self.first()+6].iter().any(|id| matches!(id, 10 | 12..=14 | 17..=20))
-        {
+        if self.view != View::Desk || p.moved || p.held || overlay.is_some() {
             h.invalidate_home();
+        } else if self.grid.0[self.first()..self.first()+6].iter().any(|id| matches!(id, 10 | 12..=14 | 17..=20)) {
+            let icon = self.slot(x, y).is_some_and(|i| matches!(self.grid.0[i], 1..=5));
+            if icon && self.deck.snapshot_current(self, h) {
+                self.check_launch_snapshot = true;
+            } else {
+                h.invalidate_home();
+            }
         }
         if self.view==View::Picker(0)&&p.y>=249&&!p.horizontal &&
             self.picker.up(&mut self.scroll,h.gvy,GROUPS[0].len()as i32*82-448,now){return;}
         let (dx, dy) = (x - p.x, y - p.y);
-        if let Some(i) = self.lift.take() {
-            if p.moved {
-                let before = self.grid;
-                let from = from.unwrap_or_else(||self.rect(i));
-                let mut j = self.slot(x, y).unwrap_or(i);
-                if y >= 625 {
-                    self.page = usize::from(x >= 240);
-                    j = self.first() + i % 6;
-                    if let Some(empty) = (self.first()..self.first() + 6).find(|&k| {
-                        self.grid.0[k] == 0 && (!wide(self.grid.0[i]) || self.grid.0[k ^ 1] == 0)
-                    }) {
-                        j = empty
-                    }
-                }
-                self.grid.swap(i, j);
-                if wide(self.grid.0[j]) {
-                    j &= !1
-                }
-                self.log(before);
-                self.settle = Some((j, from, now));
+        if let (Some(lift), Some(from)) = (self.lift.take(), from) {
+            let i = lift.target;
+            self.flip_edit_page(i / 6, now);
+            self.log(lift.before, lift.source / 6);
+            if p.moved || from != self.edit_rect(i, now) {
+                self.glides[i] = Some(Glide { x: from.x, y: from.y, start: now, screen: true });
+                self.settle = Some(i);
             }
             return;
         }
         if p.held {
             return;
+        }
+        if p.caught_tap && dx.abs().max(dy.abs()) <= 7 && now.saturating_sub(p.at) < 450 {
+            // Resolve a tap against the two visible pages at DOWN. Keep the
+            // page that owns that icon as its return destination.
+            let grid_x = old_page as i32 * 480 + p.x - p.carry;
+            if (0..960).contains(&grid_x) && self.slot(p.x, p.y).is_some() {
+                self.page = (grid_x / 480) as usize;
+                self.tap(h, grid_x % 480, p.y, now);
+                return;
+            }
         }
         if let Some((list,side,pos))=overlay {
             let go=if side {finish(pos,h.gvx,66)} else {finish(720-pos,-h.gvy,67)};
@@ -1211,10 +1380,19 @@ impl App for HomeApp {
         self.overlay=None;
         self.list_frame=Vec::new();
         self.slide = None;
-        self.lift = None;
+        if let Some(lift) = self.lift.take() {
+            self.grid = lift.before;
+            self.page = lift.source / 6;
+        }
+        self.glides.fill(None);
         self.settle = None;
     }
     fn tick(&mut self, h: &mut Shell, now: u64) {
+        // Playback can advance between UP and draw_frame's poll_playback.
+        // Validate once before the launch, then keep its backdrop frozen.
+        if std::mem::take(&mut self.check_launch_snapshot) && !self.deck.snapshot_current(self, h) {
+            h.invalidate_home();
+        }
         if self.picker.animating(){ self.picker.tick(&mut self.scroll,now);h.invalidate_home(); }
         if self.overlay.is_some_and(|(_,_,t)| t.done(now)) {
             self.overlay=None;
@@ -1238,11 +1416,18 @@ impl App for HomeApp {
             }
             h.invalidate_home();
         }
-        if self
-            .settle
-            .is_some_and(|(_, _, t)| now.saturating_sub(t) >= 190)
-        {
-            self.settle = None;
+        if self.view == View::Edit {
+            for (i, glide) in self.glides.iter_mut().enumerate() {
+                if glide.is_some_and(|g| now.saturating_sub(g.start) >= g.duration()) {
+                    *glide = None;
+                    if self.settle == Some(i) { self.settle = None; }
+                    h.invalidate_home();
+                }
+            }
+            if self.lift.and_then(|l| l.edge_at).is_some_and(|at| now >= at) {
+                self.track_lift(now);
+                h.invalidate_home();
+            }
         }
         if let Some(p)=self.press.as_mut() {
             // Debounce the 3-pixel vertical press. A page swipe should
@@ -1255,7 +1440,7 @@ impl App for HomeApp {
             let (x, y) = (p.x, p.y);
             let item = self.slot(x, y).filter(|&i| self.grid.0[i] != 0);
             self.edit();
-            self.lift = item;
+            if let Some(i) = item { self.begin_lift(i, now); }
             h.invalidate_home();
         }
         // Repaint the two-pixel edit wobble only on its phase boundary.
@@ -1271,20 +1456,29 @@ impl App for HomeApp {
     }
     fn home_left(&self)->Option<i32>{self.deck.painted_left}
     fn deck_ready(&self)->bool{self.deck.ready()}
+    fn deck_stale(&self, host: &Shell) -> bool {
+        self.view == View::Desk && self.press.is_none() && self.slide.is_none()
+            && self.overlay.is_none() && self.lift.is_none() && self.settle.is_none()
+            && self.deck.stale(self, host)
+    }
     fn tracking_page(&self, now: u64) -> bool {
         self.view==View::Desk && self.deck.ready() && self.grid.0[6..]!=[0;6]
             && (self.slide.is_some() || (self.press.as_ref().is_some_and(|p|p.horizontal)
                 && self.contacts.active(now)))
     }
     fn animating(&self, now: u64) -> bool {
-        self.tracking_page(now) || self.picker.animating() || self.overlay.is_some() || self.slide.is_some() || self.settle.is_some() || self.wake_after_ms(now) == Some(0)
+        self.tracking_page(now) || self.picker.animating() || self.overlay.is_some() || self.slide.is_some()
+            || (self.view == View::Edit && self.glides.iter().any(Option::is_some))
+            || self.wake_after_ms(now) == Some(0)
     }
     fn wake_after_ms(&self, now: u64) -> Option<u64> {
         if self.view == View::Edit {
             let start = self.first();
-            return self.grid.0[start..start + 6]
+            let jiggle = self.grid.0[start..start + 6]
                 .iter().any(|&id| id != 0)
                 .then(|| self.next_jiggle.saturating_sub(now));
+            let edge = self.lift.and_then(|l| l.edge_at).map(|at| at.saturating_sub(now));
+            return jiggle.into_iter().chain(edge).min();
         }
         let press=self.long_press_delay(now);
         if self.view==View::Desk {
@@ -1314,7 +1508,7 @@ impl HomeApp {
             .map(|p| p.at.saturating_add(460).saturating_sub(now))
     }
     fn floating(&self, i: usize) -> Rect {
-        let mut r = self.rect(i);
+        let mut r = self.lift.map_or_else(|| self.rect(i), |lift| lift.anchor);
         if let Some(p)=&self.press {
             r.x+=self.finger.0-p.x;
             r.y+=self.finger.1-p.y;
@@ -1367,11 +1561,24 @@ mod tests {
             if a.animating(ms) { a.tick(&mut h,ms); count+=1; }
         }
         assert_eq!(count,8);
-        assert_eq!(a.lift,None);
+        assert!(a.lift.is_none());
         tap(&mut a,&mut h,410,73);
         let Some(Action::HomeLayout(s))=h.actions().pop() else {panic!("missing layout")};
         assert_eq!(Grid::parse(&s),Some(a.grid));
         assert_eq!(a.wake_after_ms(2000),None);
+    }
+    #[test]
+    fn tap_during_page_slide_opens_the_tile_under_the_finger() {
+        for (x, page, route) in [(110, 0, Route::Books), (355, 1, Route::Library)] {
+            let (mut a, mut h) = (HomeApp::new(), Shell::new());
+            a.grid = Grid([10, 10, 1, 2, 5, 4, 17, 17, 1, 4, 14, 20]);
+            a.page = 1;
+            a.slide = Some((240, 500, 0));
+            tap(&mut a, &mut h, x, 343);
+            assert_eq!(a.page, page);
+            assert!(a.slide.is_none());
+            assert_eq!(h.surface.unwrap().route, route);
+        }
     }
     #[test]
     fn second_page_follows_finger_and_settles_in_both_directions() {
@@ -1472,6 +1679,151 @@ mod tests {
         assert_eq!(&a.grid.0[..6], &[2, 1, 4, 3, 10, 10]);
         a.grid.swap(4, 1);
         assert_eq!(&a.grid.0[..6], &[10, 10, 4, 3, 2, 1]);
+    }
+
+    #[test]
+    fn live_swap_retargets_from_visible_position_without_mutating_saved_layout() {
+        let (mut a, mut h) = (HomeApp::new(), Shell::new());
+        a.edit();
+        a.touch_down(&mut h, 130, 345, 0);
+        a.touch_move(&mut h, 340, 345, 20);
+        assert_eq!(&a.grid.0[2..4], &[2, 1]);
+        assert_eq!(a.edit_rect(2, 20).x, a.rect(3).x);
+        assert_eq!(a.floating(3).x, a.rect(2).x + 210);
+        assert!(a.animating(21));
+        let x = a.edit_rect(2, 80).x;
+        assert!(a.rect(2).x < x && x < a.rect(3).x);
+        a.touch_move(&mut h, 237, 345, 80);
+        assert_eq!(a.lift.unwrap().target, 3);
+        a.touch_move(&mut h, 190, 345, 80);
+        assert_eq!(a.grid.0, GRID);
+        assert_eq!(a.edit_rect(3, 80).x, x);
+        a.touch_move(&mut h, 325, 490, 100);
+        assert_eq!(a.saved_grid(), Some(Grid(GRID).encode()));
+        assert!(a.undo.is_empty());
+        a.touch_up(&mut h, 325, 490, 110);
+        assert_eq!(a.edit_rect(5, 110).x, a.rect(2).x + 195);
+        assert_eq!(&a.grid.0[..6], &[10, 10, 4, 2, 3, 1]);
+        assert_eq!(a.undo.len(), 1);
+        a.tick(&mut h, 341);
+        assert!(a.glides.iter().all(Option::is_none));
+        assert!(!a.animating(342));
+        assert!(h.actions().is_empty());
+    }
+
+    #[test]
+    fn dragging_over_a_wide_widget_respects_the_requested_column_and_regrab() {
+        let (mut a, mut h) = (HomeApp::new(), Shell::new());
+        a.edit();
+        a.touch_down(&mut h, 345, 345, 0);
+        a.touch_move(&mut h, 185, 225, 30);
+        assert_eq!(&a.grid.0[..4], &[2, 1, 10, 10]);
+        a.touch_up(&mut h, 185, 225, 40);
+        assert_eq!(a.settle, Some(0));
+        let r = a.edit_rect(0, 65);
+        a.touch_down(&mut h, r.x + 35, r.y + 40, 65);
+        assert_eq!(a.lift.unwrap().source, 0);
+        assert!(a.floating(0) == r);
+        a.touch_move(&mut h, 340, 495, 75);
+        a.touch_cancel();
+        assert_eq!(&a.grid.0[..4], &[2, 1, 10, 10]);
+        assert_eq!(a.undo.len(), 1);
+        assert_eq!(Grid::parse(&a.grid.encode()), Some(a.grid));
+    }
+
+    #[test]
+    fn holding_edge_turns_page_once_and_cancellation_restores_source_and_history() {
+        let (mut a, mut h) = (HomeApp::new(), Shell::new());
+        a.grid = Grid([10, 10, 1, 2, 3, 4, 5, 6, 7, 8, 12, 12]);
+        a.edit();
+        let original = a.grid;
+        a.touch_down(&mut h, 75, 176, 0);
+        a.touch_move(&mut h, 465, 335, 40);
+        a.touch_move(&mut h, 419, 335, 300);
+        a.tick(&mut h, 460);
+        assert_eq!(a.page, 0);
+        a.touch_move(&mut h, 465, 335, 470);
+        a.tick(&mut h, 889);
+        assert_eq!(a.wake_after_ms(889), Some(1));
+        let anchor = a.floating(2);
+        a.tick(&mut h, 890);
+        assert_eq!(a.page, 1);
+        assert_eq!(a.slide_offset(890), 480);
+        assert!(a.floating(8) == anchor);
+        assert_eq!(&a.grid.0[8..10], &[10, 10]);
+        assert_eq!(&a.grid.0[..2], &[7, 8]);
+        a.tick(&mut h, 1480);
+        assert_eq!(a.page, 1);
+        assert_eq!(a.slide_offset(1480), 0);
+        a.touch_cancel();
+        assert_eq!((a.page, a.grid), (0, original));
+        assert!(a.undo.is_empty());
+        assert!(a.glides.iter().all(Option::is_none));
+        a.touch_down(&mut h, 75, 176, 1500);
+        a.touch_move(&mut h, 465, 335, 1550);
+        a.tick(&mut h, 1970);
+        a.touch_move(&mut h, 335, 490, 2210);
+        a.touch_up(&mut h, 335, 490, 2220);
+        assert_eq!(a.page, 1);
+        assert_eq!(&a.grid.0[10..], &[10, 10]);
+        assert_eq!(&a.grid.0[..2], &[12, 12]);
+        assert_eq!(Grid::parse(&a.grid.encode()), Some(a.grid));
+        a.touch_down(&mut h, 134, 66, 2225);
+        a.touch_up(&mut h, 134, 66, 2250);
+        assert_eq!((a.page, a.grid), (0, original));
+        assert!(a.undo.is_empty());
+    }
+
+    #[test]
+    fn off_grid_release_rolls_back_and_page_arrow_finds_a_complete_free_row() {
+        let (mut a, mut h) = (HomeApp::new(), Shell::new());
+        a.grid.0[7] = 5;
+        a.edit();
+        a.touch_down(&mut h, 110, 155, 1);
+        a.touch_move(&mut h, 420, 491, 10);
+        a.touch_up(&mut h, 410, 82, 20);
+        assert_eq!(a.grid, a.saved);
+        assert!(a.undo.is_empty());
+        a.tick(&mut h, 240);
+        a.touch_down(&mut h, 110, 155, 250);
+        a.touch_move(&mut h, 432, 653, 300);
+        a.touch_up(&mut h, 432, 653, 312);
+        assert_eq!((a.page, &a.grid.0[6..10]), (1, &[0, 5, 10, 10][..]));
+        let mut prev = a.edit_rect(8, 312).x;
+        for t in (1..=pager::SETTLE_MS).step_by(10) {
+            let x = a.edit_rect(8, 312 + t).x;
+            assert!((a.rect(8).x..=prev).contains(&x));
+            prev = x;
+        }
+        a.touch_down(&mut h, 50, 64, 320);
+        a.touch_up(&mut h, 50, 64, 333);
+        assert_eq!((a.page, a.grid), (0, a.saved));
+        assert!(h.actions().is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires R3_FONT and deterministic glyph rasterization"]
+    fn cross_page_drag_clips_moving_widgets_and_cancel_restores_pixels() {
+        let (mut a, mut h) = (HomeApp::new(), Shell::new());
+        h.mem_available_kb = Some(8 * 1024);
+        a.grid = Grid([17, 17, 1, 2, 5, 4, 13, 13, 12, 12, 6, 7]);
+        a.edit();
+        let mut font = Text::load().unwrap();
+        let mut frame = |a: &mut HomeApp, h: &mut Shell, now| {
+            let mut buf = vec![0xdeadbeef; 483 * 720];
+            a.grid_frame(h, &mut Canvas::new(&mut buf, 483, 480, 720), &mut font, now);
+            assert!(buf.chunks_exact(483).all(|row| row[480..] == [0xdeadbeef; 3]));
+            buf
+        };
+        let first = frame(&mut a, &mut h, 0);
+        a.touch_down(&mut h, 130, 165, 1);
+        a.touch_move(&mut h, 462, 331, 12);
+        for now in [80, 432, 530, 700] {
+            a.tick(&mut h, now);
+            assert!(frame(&mut a, &mut h, now) != first);
+        }
+        a.touch_cancel();
+        assert!(frame(&mut a, &mut h, 1040) == first);
     }
 }
 

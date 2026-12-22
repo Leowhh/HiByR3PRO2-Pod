@@ -20,7 +20,6 @@ pub(crate) fn available() -> bool {
 
 // A compact polyphase low pass. Source time, EQ and tempo stay at the
 // original rate. Keep phase and the filter history across decoder blocks.
-const TAPS: usize = 64;
 const SCALE: i64 = 1 << 22;
 struct Converter {
     src: u32,
@@ -29,15 +28,20 @@ struct Converter {
     wide: bool,
     bits: u32,
     phase: u32,
-    hist: [[i32; 2]; TAPS * 2],
+    hist: Vec<[i32;2]>,
+    taps: usize,
     index: usize,
-    coeff: Vec<[i32; TAPS]>,
+    coeff: Vec<Vec<i32>>,
 }
 impl Converter {
     fn new(src: u32, channels: usize, wide: bool, dst: u32, bits: u32) -> Self {
+        // Keep transition bandwidth roughly constant in output Hz. The
+        // old 64-tap window spread across 384 kHz leaked ultrasonic content.
+        let ratio=src.div_ceil(dst) as usize;
+        let taps=if src<=dst {64} else {(ratio * if dst==44100 {72} else {48}).clamp(64,648)};
         let mut coeff = Vec::new();
         if src != dst {
-            let cutoff = (dst as f64 / src as f64).min(1.0) * 0.94;
+            let cutoff = (dst as f64 / src as f64).min(1.0) * if src>dst && dst==44100 {0.958} else {0.94};
             // Use every distinct fractional position for standard rates (160
             // for 44.1 -> 48 kHz). Bound memory for nonstandard file rates.
             let (mut a, mut b) = (src, dst);
@@ -46,20 +50,22 @@ impl Converter {
             }
             let phases = (dst / a).min(320) as usize;
             for p in 0..phases {
-                let mut row = [0.; TAPS];
+                let mut row = vec![0.; taps];
                 for (i, x) in row.iter_mut().enumerate() {
-                    // Oldest tap is n-(TAPS-1). The output clock advances
-                    // from n-TAPS/2 towards the next sample as phase rises.
-                    let t = i as f64 - (TAPS / 2 - 1) as f64 - p as f64 / phases as f64;
+                    // Oldest tap is n-(taps-1). The output clock advances
+                    // from n-taps/2 towards the next sample as phase rises.
+                    let t = i as f64 - (taps / 2 - 1) as f64 - p as f64 / phases as f64;
                     let u = t * std::f64::consts::PI;
                     *x = if t == 0. {
                         cutoff
                     } else {
                         (u * cutoff).sin() / u
-                    } * (0.5 + 0.5 * (u / (TAPS / 2) as f64).cos());
+                    } * (0.5 + 0.5 * (u / (taps / 2) as f64).cos());
                 }
                 let norm = SCALE as f64 / row.iter().sum::<f64>();
-                coeff.push(row.map(|x| (norm * x).round() as i32));
+                let mut row:Vec<i32>=row.into_iter().map(|x| (norm*x).round() as i32).collect();
+                row[taps/2]+=SCALE as i32-row.iter().sum::<i32>();
+                coeff.push(row);
             }
         }
         Self {
@@ -69,7 +75,8 @@ impl Converter {
             wide,
             bits,
             phase: 0,
-            hist: [[0; 2]; 2 * TAPS],
+            taps,
+            hist: vec![[0; 2]; 2 * taps],
             index: 0,
             coeff,
         }
@@ -85,7 +92,7 @@ impl Converter {
             for n in v {
                 let n = n.clamp(-8388608, 8388607);
                 if self.bits == 16 {
-                    out.extend_from_slice(&((n >> 8) as i16).to_le_bytes());
+                    out.extend_from_slice(&(((n+128-i32::from(n<0))>>8).min(32767) as i16).to_le_bytes());
                 } else {
                     out.extend_from_slice(&(n << 8).to_le_bytes());
                 }
@@ -106,12 +113,13 @@ impl Converter {
                 continue;
             }
             self.hist[self.index] = pair;
-            self.hist[self.index + TAPS] = pair;
-            self.index = (self.index + 1) % TAPS;
+            self.hist[self.index + self.taps] = pair;
+            self.index+=1;
+            if self.index==self.taps {self.index=0;}
             while self.phase < self.dst {
                 let row = &self.coeff[(self.phase * self.coeff.len() as u32 / self.dst) as usize];
                 let (mut l, mut r) = (0i64, 0i64);
-                for (&k, x) in row.iter().zip(&self.hist[self.index..self.index + TAPS]) {
+                for (&k, x) in row.iter().zip(&self.hist[self.index..self.index + self.taps]) {
                     l += k as i64 * x[0] as i64;
                     r += k as i64 * x[1] as i64;
                 }
@@ -350,7 +358,7 @@ mod tests {
                 let (mut signal, mut error) = (0., 0.);
                 for (i, f) in out.chunks_exact(4).enumerate().skip(128) {
                     assert_eq!(f[..2], f[2..]);
-                    let y = sine(i as f64 / dst as f64 - (TAPS / 2) as f64 / src as f64);
+                    let y = sine(i as f64 / dst as f64 - (c.taps / 2) as f64 / src as f64);
                     let actual = i16::from_le_bytes([f[0], f[1]]) as f64;
                     signal += y * y;
                     error += (actual - y).powi(2);
@@ -369,6 +377,8 @@ mod tests {
             (48000, 44100),
             (48000, 48000),
             (96000, 44100),
+            (192000, 48000),
+            (384000, 44100),
         ] {
             let input = [12345i16.to_le_bytes(), (-12345i16).to_le_bytes()]
                 .concat()
@@ -407,6 +417,29 @@ mod tests {
         }
     }
     #[test]
+    fn high_ratio_response() {
+        for src in [96000,192000,384000] {
+            for dst in [44100,48000] {
+                let mut c=Converter::new(src,1,true,dst,32);
+                for hz in [20000,26000] {
+                    let input:Vec<u8>=(0..src/10).flat_map(|i|
+                        ((4000000.*(std::f64::consts::TAU*hz as f64*i as f64/src as f64).sin()).round() as i32).to_le_bytes()).collect();
+                    let mut buf=vec![];
+                    c.reset();
+                    c.block(&input,&mut buf);
+                    let tail=&buf[buf.len()/2..];
+                    let power=tail.chunks_exact(8).map(|x| {
+                        let s=i32::from_le_bytes(x[..4].try_into().unwrap()) as f64 / (4000000.*256.);
+                        s*s
+                    }).sum::<f64>()*16./tail.len() as f64;
+                    let db=10.*power.log10();
+                    assert!(if hz==20000 {db.abs()<0.3} else {db < -55.},"{src}->{dst} {hz}Hz {db}dB");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn reject_ultrasonic_alias() {
         let mut c = Converter::new(192000, 1, false, 48000, 16);
         let mut buf = vec![];
@@ -416,7 +449,7 @@ mod tests {
                 .repeat(1024),
             &mut buf,
         );
-        assert!(buf[96..]
+        assert!(buf[c.taps..]
             .chunks_exact(2)
             .all(|p| i16::from_le_bytes([p[0], p[1]]).abs() < 30));
     }

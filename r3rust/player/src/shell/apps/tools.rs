@@ -1,7 +1,7 @@
 //! 工具类小页面：连接（Wi-Fi/蓝牙开关）、电池、存储、关于。
 //! 除“连接”上的两个开关外都是纯展示；返回键、状态栏与页面过渡由宿主负责。
 
-use crate::canvas::{blend565, mix, shade, Canvas};
+use crate::canvas::{blend_pixel, mix, shade, Canvas};
 use crate::font::Text;
 use crate::shell::app::App;
 use crate::shell::{
@@ -283,7 +283,7 @@ pub(crate) fn battery_page(host: &Shell, c: &mut Canvas, font: &mut Text) {
             font.draw(c, cr.x + 28, y, k, 22.0, t.text3, 255);
             font.draw_right(c, cr.x + cr.w - 28, y, v, 26.0, t.text, 245);
             if i + 1 < rows.len() {
-                c.rect(cr.x + 28, y + 16, cr.w - 56, 1, blend565(t.bg, t.rim, 12));
+                c.rect(cr.x + 28, y + 16, cr.w - 56, 1, blend_pixel(t.bg, t.rim, 12));
             }
         }
     }
@@ -428,7 +428,7 @@ pub(crate) fn about_page(host: &Shell, c: &mut Canvas, font: &mut Text) {
         let rows = [
             ("型号", "HiBy R3 PRO II".to_string()),
             ("CPU 型号", "君正 X1600E".to_string()),
-            ("系统版本", host.device.build.clone()),
+            ("LYRA OS", host.device.build.clone()),
             ("DAC 芯片", "CS43198 × 2".to_string()),
             ("内核", "Linux 4.4.94".to_string()),
             ("内存", "56 MB".to_string()),
@@ -440,7 +440,7 @@ pub(crate) fn about_page(host: &Shell, c: &mut Canvas, font: &mut Text) {
             let v = font.ellipsize(v, 25.0, cr.w - 160);
             font.draw_right(c, cr.x + cr.w - 28, y, &v, 25.0, t.text, 245);
             if i + 1 < rows.len() {
-                c.rect(cr.x + 28, y + 18, cr.w - 56, 1, blend565(t.bg, t.rim, 12));
+                c.rect(cr.x + 28, y + 18, cr.w - 56, 1, blend_pixel(t.bg, t.rim, 12));
             }
         }
         font.draw_center(c, 0, W, 684, "为音乐而生 · 全面屏手势", 20.0, t.text3, 220);

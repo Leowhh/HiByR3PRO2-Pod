@@ -7,55 +7,6 @@ use std::env;
 use std::path::PathBuf;
 use std::process::Command;
 
-#[allow(dead_code)]
-#[path = "src/canvas.rs"]
-mod canvas;
-#[path = "src/shell/artwork.rs"]
-mod artwork;
-
-fn pack(pixels: &[u16]) -> Vec<u8> {
-    // A deterministic first-use palette. Future artwork with more colours
-    // uses the runtime renderer instead of losing any RGB565 precision.
-    let mut colors = std::collections::BTreeMap::<u16, u8>::new();
-    let mut encoded = vec![0; 512];
-    let (pairs, tail) = pixels.as_chunks::<2>();
-    if !tail.is_empty() { return vec![]; }
-    for group in pairs.chunk_by(|a, b| a == b) {
-        for &color in &group[0] {
-            if !colors.contains_key(&color) {
-                let i = colors.len();
-                if i >= 256 { return vec![]; }
-                encoded[2*i..2*i+2].copy_from_slice(&color.to_le_bytes());
-                colors.insert(color, i as u8);
-            }
-        }
-        for run in group.chunks(255) {
-            let [a, b] = run[0];
-            encoded.extend_from_slice(&[run.len() as u8, colors[&a], colors[&b]]);
-        }
-    }
-    encoded
-}
-
-fn prepare_art(out: &std::path::Path) {
-    println!("cargo:rerun-if-changed=src/canvas.rs");
-    println!("cargo:rerun-if-changed=src/shell/artwork.rs");
-    println!("cargo:rustc-check-cfg=cfg(r3_prepared_art)");
-    println!("cargo:rustc-cfg=r3_prepared_art");
-    let mut index = String::from("const PACKED_ART: &[&[u8]] = &[\n");
-    for size in artwork::SIZES {
-        for id in 0..artwork::VARIANTS {
-            let style = artwork::art_style_for_hash(id as u32);
-            let pixels = artwork::render_style(style, size, size, false);
-            let name = format!("art-{style}-{size}.bin");
-            std::fs::write(out.join(&name), pack(&pixels)).unwrap();
-            index.push_str(&format!("    include_bytes!({name:?}),\n"));
-        }
-    }
-    index.push_str("];\n");
-    std::fs::write(out.join("art_index.rs"), index).unwrap();
-}
-
 fn main() {
     println!("cargo:rerun-if-changed=Cargo.toml");
     let version = env::var("CARGO_PKG_VERSION").unwrap();
@@ -63,18 +14,27 @@ fn main() {
     build.parse::<u32>().expect("numeric build number");
     println!("cargo:rustc-env=R3_SYSTEM_VERSION={release}.{build}");
     println!("cargo:rerun-if-changed=r3eq/kernel.inc");
+    println!("cargo:rerun-if-changed=r3eq/headroom.inc");
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
-    prepare_art(&out);
+    println!("cargo:rerun-if-changed=assets");
     println!("cargo:rerun-if-env-changed=CC_mipsel_unknown_linux_musl");
     let target = env::var("TARGET").unwrap_or_default();
+    println!("cargo:rustc-check-cfg=cfg(r3_native_blend)");
+    println!("cargo:rustc-check-cfg=cfg(r3_native_glyph)");
     if target != "mipsel-unknown-linux-musl" {
         if target.contains("linux") && env::var("HOST")==Ok(target.clone()){
+            build_blend(&out, "cc", "ar", false);
+            build_glyph(&out, "cc", "ar", false);
             println!("cargo:rerun-if-changed=minimp3/r3_mp3.c");
             println!("cargo:rerun-if-changed=minimp3/minimp3.h");
             run(Command::new("cc").args(["-O2","-c","minimp3/r3_mp3.c","-o"]).arg(out.join("mp3.o")));
             run(Command::new("ar").arg("rcs").arg(out.join("libminimp3.a")).arg(out.join("mp3.o")));
             println!("cargo:rustc-link-search=native={}",out.display());
             println!("cargo:rustc-link-lib=static=minimp3");
+            println!("cargo:rerun-if-changed=r3eq/r3_eq.c");
+            run(Command::new("cc").args(["-O3","-c","r3eq/r3_eq.c","-o"]).arg(out.join("eq.o")));
+            run(Command::new("ar").arg("rcs").arg(out.join("libr3eq.a")).arg(out.join("eq.o")));
+            println!("cargo:rustc-link-lib=static=r3eq");
         }
         return;
     }
@@ -82,6 +42,8 @@ fn main() {
         .unwrap_or_else(|_| "mipsel-linux-muslsf-gcc".to_string());
     let ar = env::var("AR_mipsel_unknown_linux_musl")
         .unwrap_or_else(|_| "mipsel-linux-muslsf-ar".to_string());
+    build_blend(&out, &cc, &ar, true);
+    build_glyph(&out, &cc, &ar, true);
     let dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("minimp3");
     let obj = out.join("r3_mp3.o");
     let lib = out.join("libminimp3.a");
@@ -125,6 +87,37 @@ fn main() {
     run(Command::new(&ar).arg("rcs").arg(&eqlib).arg(&eqobj));
     println!("cargo:rustc-link-lib=static=r3eq");
     println!("cargo:rerun-if-changed={}", eqdir.join("r3_eq.c").display());
+}
+
+// Isolate the small integer compositor from the hard-float audio kernels.
+fn build_blend(out: &std::path::Path, cc: &str, ar: &str, mips: bool) {
+    let mut compiler = Command::new(cc);
+    if mips {
+        // Scheduling before register allocation spills the unrolled loop
+        // on the X1600 toolchain. Keep the normal post-allocation pass.
+        compiler.args(["-march=mips32r2", "-msoft-float", "-fno-schedule-insns"]);
+    }
+    println!("cargo:rerun-if-changed=src/shell/blend.c");
+    run(compiler.args(["-std=c99", "-O3", "-Wall", "-c", "src/shell/blend.c", "-o"])
+        .arg(out.join("blend.o")));
+    run(Command::new(ar).arg("rcs").arg(out.join("libr3blend.a")).arg(out.join("blend.o")));
+    println!("cargo:rustc-link-lib=static=r3blend");
+    println!("cargo:rustc-cfg=r3_native_blend");
+}
+
+// Like the audio kernels, only pass pointers and integers over the soft/hard
+// float boundary. No calls into the soft-float libm, and no fused rounding.
+fn build_glyph(out: &std::path::Path, cc: &str, ar: &str, mips: bool) {
+    let mut compiler = Command::new(cc);
+    if mips {
+        compiler.args(["-march=mips32r2", "-mhard-float"]);
+    }
+    println!("cargo:rerun-if-changed=src/glyph.c");
+    run(compiler.args(["-std=c99", "-O3", "-Wall", "-fno-math-errno", "-ffp-contract=off",
+                       "-c", "src/glyph.c", "-o"]).arg(out.join("glyph.o")));
+    run(Command::new(ar).arg("rcs").arg(out.join("libr3glyph.a")).arg(out.join("glyph.o")));
+    println!("cargo:rustc-link-lib=static=r3glyph");
+    println!("cargo:rustc-cfg=r3_native_glyph");
 }
 
 fn run(c: &mut Command) {

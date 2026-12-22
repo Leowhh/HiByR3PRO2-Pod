@@ -1,5 +1,6 @@
 //! TF selections are relative to the card, never to the host filesystem.
 //! Neither scanning nor decoding a selected photo runs on the input thread.
+use crate::canvas::Pixel;
 use std::{
     path::{Component, Path, PathBuf},
     sync::{
@@ -113,8 +114,8 @@ impl super::Shell {
 #[derive(Default)]
 pub struct Slideshow {
     current: Option<(String, usize, String)>,
-    pending: Option<Receiver<Option<Vec<u16>>>>,
-    pub pixels: Option<Vec<u16>>,
+    pending: Option<Receiver<Option<Vec<Pixel>>>>,
+    pub pixels: Option<Vec<Pixel>>,
 }
 impl Slideshow {
     pub fn load(&mut self, root: &str, i: usize, path: &str) {

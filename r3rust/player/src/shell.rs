@@ -1,12 +1,13 @@
 //! 口袋系统 Shell：一个 APP 宿主（AppHost）。宿主负责导航、转场动画和各类
 //! 覆盖层（播放器抽屉、快捷面板、锁屏、HUD、状态栏），以及所有 APP 共享的
 //! 服务（主题、设备信息、播放状态、曲目、封面）。每个屏幕都是一个 `App`
-//! （见 `shell/app.rs`），在 `Shell::build_apps` 里注册；APP 之间互相不可见，
+//! （见 `shell/app.rs`），由 `Shell::build_app` 按需创建；APP 之间互相不可见，
 //! 各自的状态不会串。
 //! 绘制全部是整数运算并只经由 `canvas`/`font`；副作用以 `Action` 返回，
 //! 因此同一份代码既能跑在电脑预览工具里，也能跑在设备上。
 
-use crate::canvas::{blend565, mix, rgb, shade, Canvas};
+use crate::canvas::Pixel;
+use crate::canvas::{blend_pixel, mix, rgb, shade, Canvas};
 use crate::eq;
 use crate::font::Text;
 use crate::media::{
@@ -99,6 +100,12 @@ mod resume_tests;
 mod artwork;
 #[path = "shell/app.rs"]
 mod app;
+#[path = "shell/switcher.rs"]
+mod switcher;
+#[path = "shell/thumbnails.rs"]
+mod thumbnails;
+#[path = "shell/backdrop.rs"]
+mod backdrop;
 #[path="shell/preferences.rs"]
 pub(crate) mod preferences;
 #[path = "shell/apps/mod.rs"]
@@ -114,6 +121,8 @@ use app::App;
 use input::{InputRequest, InputService, Outcome};
 use apps::home::HomeApp;
 use apps::library::LibraryApp;
+#[cfg(test)]
+pub(crate) use apps::library::check_fixture_views;
 use apps::player::PlayerApp;
 use apps::settings::SettingsApp;
 use apps::clock::ClockApp;
@@ -121,6 +130,7 @@ use apps::tools::{AboutApp, BatteryApp, ConnectApp, StorageApp};
 
 pub const W: i32 = 480;
 pub const H: i32 = 720;
+pub(crate) const ROOT_TITLE_SIZE: u8 = 44;
 
 /// 主页指示条（home indicator）的 y。
 /// 关机：优先用系统的 poweroff（会走 PMU 断电），失败再退回 reboot 系统调用。
@@ -137,16 +147,17 @@ const POW_W: i32 = 360;
 const POW_H: i32 = 72;
 const POW_KNOB: i32 = 64;
 const POW_Y: i32 = 320;
-const HOME_PILL_Y: i32 = H - 10;
+const HOME_PILL_Y: i32 = H - 12;
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Track {
     pub path: String,
     pub title: String,
-    pub artist: String,
-    pub ext: String,
-    pub album: String,
-    pub album_artist: String,
+    // Shared within a library generation. These always compare by content.
+    pub artist: Arc<str>,
+    pub ext: Arc<str>,
+    pub album: Arc<str>,
+    pub album_artist: Arc<str>,
     pub number:u16,
     pub disc:u16,
     pub seconds:u32,
@@ -158,25 +169,31 @@ pub struct Track {
 
 impl Track {
     pub fn from_path(p: &str) -> Track {
-        let stem = std::path::Path::new(p)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("?")
-            .to_string();
-        let ext = std::path::Path::new(p)
+        Self::from_cue(p, "", "", 0, 0)
+    }
+
+    /// CUE 分轨：同一个音频文件，按时间切段。未填写的标签沿用文件名。
+    pub fn from_cue(p: &str, title: &str, artist: &str, start_ms: u32, end_ms: u32) -> Track {
+        let path = std::path::Path::new(p);
+        let ext = path
             .extension()
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_ascii_uppercase();
-        let (artist, title) = split_name(stem.as_str());
+        let (title, artist) = (title.trim(), artist.trim());
+        let (fallback_artist, fallback_title) = if title.is_empty() || artist.is_empty() {
+            split_name(path.file_stem().and_then(|s| s.to_str()).unwrap_or("?"))
+        } else {
+            (String::new(), String::new())
+        };
         Track {
             path: p.to_string(),
-            title,
-            artist,
-            ext,
-            album:String::new(),album_artist:String::new(),number:0,disc:0,seconds:0,
-            start_ms: 0,
-            end_ms: 0,
+            title: if title.is_empty() { fallback_title } else { title.to_owned() },
+            artist: if artist.is_empty() { fallback_artist.into() } else { artist.into() },
+            ext: ext.into(),
+            album: Arc::default(), album_artist: Arc::default(), number:0, disc:0, seconds:0,
+            start_ms,
+            end_ms,
         }
     }
 
@@ -184,11 +201,11 @@ impl Track {
         let cue=self.start_ms!=0 || self.end_ms!=0 || self.number!=0;
         if !cue {
             if !t.title.is_empty(){self.title=t.title.clone()}
-            if !t.artist.is_empty(){self.artist=t.artist.clone()}
+            if !t.artist.is_empty(){self.artist=Arc::from(t.artist.as_str())}
             self.number=t.number;
-        }else if self.artist.is_empty(){self.artist=t.artist.clone()}
-        if self.album.is_empty(){self.album=t.album.clone()}
-        if self.album_artist.is_empty(){self.album_artist=t.owner.clone()}
+        }else if self.artist.is_empty(){self.artist=Arc::from(t.artist.as_str())}
+        if self.album.is_empty(){self.album=Arc::from(t.album.as_str())}
+        if self.album_artist.is_empty(){self.album_artist=Arc::from(t.owner.as_str())}
         self.disc=t.disc;
         self.seconds=if self.end_ms>self.start_ms {(self.end_ms-self.start_ms)/1000}
         else{t.seconds.saturating_sub(self.start_ms/1000)};
@@ -200,21 +217,7 @@ impl Track {
         format!("{}\u{1f}{}",self.album,self.owner())
     }
     pub fn in_album(&self,key:&str)->bool {
-        if self.album.is_empty(){key.is_empty()}else{key.split_once('\u{1f}')==Some((self.album.as_str(),self.owner()))}
-    }
-
-    /// CUE 分轨：同一个音频文件，按时间切段。
-    pub fn from_cue(p: &str, title: &str, artist: &str, start_ms: u32, end_ms: u32) -> Track {
-        let mut t = Track::from_path(p);
-        if !title.trim().is_empty() {
-            t.title = title.trim().to_string();
-        }
-        if !artist.trim().is_empty() {
-            t.artist = artist.trim().to_string();
-        }
-        t.start_ms = start_ms;
-        t.end_ms = end_ms;
-        t
+        if self.album.is_empty(){key.is_empty()}else{key.split_once('\u{1f}')==Some((self.album.as_ref(),self.owner()))}
     }
 }
 
@@ -420,8 +423,7 @@ impl std::fmt::Display for DiagFlags<'_> {
             Drag::None => "none",
             Drag::Pending => "pending",
             Drag::App => "app",
-            Drag::HomeSwipe { .. } => "home",
-            Drag::Back { .. } => "back",
+            Drag::Window => "window",
             Drag::Detail { .. } => "detail",
             Drag::SheetOpen { .. } => "sheet_open",
             Drag::SheetClose { .. } => "sheet_close",
@@ -538,7 +540,6 @@ pub(crate) fn lerp_rect(a: Rect, b: Rect, t: i32) -> Rect {
 
 #[derive(Clone, Copy)]
 struct Surface {
-    axis: Edge,
     route: Route,
     rect: Rect,
     p: i32,
@@ -553,8 +554,8 @@ const SHEET_H: i32 = 658;
 struct DetailSlide {
     route: Route,
     dx: i32,
-    release: Option<Tween>,
-    frame: Vec<u16>,
+    release: Option<Release>,
+    frame: Vec<Pixel>,
 }
 
 /// 当前触摸由谁持有。
@@ -565,10 +566,8 @@ enum Drag {
     Pending,
     /// APP 接管了这次触摸（`App::touch_down` / `App::drag_begin` 返回 true）。
     App,
-    /// 从底边上滑：当前 APP 缩回桌面图标。
-    HomeSwipe { y0: i32, p0: i32 },
-    /// 从左边右滑：返回。
-    Back { x0: i32, p0: i32 },
+    /// 底边跟手或最近应用卡片。
+    Window,
     Detail { x0:i32 },
     /// 下拉状态栏打开快捷面板。
     SheetOpen { y0: i32 },
@@ -576,8 +575,8 @@ enum Drag {
     SheetClose { y0: i32, p0: i32 },
     /// 下拉播放器抽屉。
     Modal { y0: i32, p0: i32, moved: bool },
-    /// 上滑解锁。
-    Unlock { y0: i32, p0: i32 },
+    /// Returning to the starting point after a swipe is not a transport tap.
+    Unlock { y0: i32, p0: i32, moved: bool },
     /// 快捷面板里的开关。
     Chip { rect: Rect, id: IconId },
     /// 快捷面板里的亮度/音量条拖动。
@@ -597,21 +596,29 @@ enum HudKind {
     Brightness,
 }
 
-/// 当前曲目的封面位图缓存（key = 曲目路径）。
+/// 只有缺封面时，缓存才随主屏壁纸变化。
 pub(crate) struct Art {
     key: String,
-    big: Vec<u16>,
-    player: std::sync::OnceLock<Vec<u16>>,
+    fallback: Option<i32>,
+    big: Arc<Vec<Pixel>>,
+    player: std::sync::OnceLock<Vec<Pixel>>,
 }
 
-/// 解码后封面的边长（ART_B x ART_B 的 RGB565）。
+/// 解码后封面的边长，像素按 XRGB8888 存储。
 pub(crate) const ART_B: i32 = 336;
+
+pub(crate) struct AdjacentCover {
+    pub path: String,
+    pub image: Option<crate::cover::Cover>,
+    pub probe_only: bool,
+}
 
 pub struct Shell {
     pub(crate) prefs:preferences::Preferences,
     pub(crate) backup:Option<String>,
     pub(crate) collection:preferences::Collection,
     pub route: Route,
+    switcher: switcher::Switcher,
     pub home_page: i32,
     pub page_off: i32,
     page_anim: Option<Tween>,
@@ -653,8 +660,8 @@ pub struct Shell {
     /// 记单调时钟而不是 `now`：`now` 只在绘制帧更新，暂停久了就严重滞后。
     seek_hold: Option<(u32, std::time::Instant, Arc<SeekRequest>)>,
     sync_seek: bool,
-    /// 刚提交了新的 Play，等解码服务切到新 generation 再采信其状态。
-    await_gen: bool,
+    /// 最新媒体命令预期的代次。连续点歌、划掉播放卡、重播可能同时排队。
+    await_gen: Option<u32>,
     /// 已经提示过的播放错误序号，用来避免同一条错误反复弹。
     err_seq_seen: u32,
     /// 底部文本提示（内容, 出现时刻）。用单调时钟，暂停时也能正常计时。
@@ -695,15 +702,19 @@ pub struct Shell {
     now: u64,
     surface: Option<Surface>,
     modal_p: i32,
+    // Resolve after the source app returns its borrowed slot, then keep
+    // the route fixed across redraws, direction changes and re-grabs.
+    shared_track: Option<bool>,
+    shared_label: Vec<Pixel>,
     /// 播放器抽屉是从哪个页面拉起来的（收起时画在底下）。
     player_link:Option<(Route,Route)>,
     modal_from: Route,
-    modal_anim: Option<Tween>,
+    modal_anim: Option<Release>,
     sheet_p: i32,
     sheet_bottom: bool,
     detail: Option<DetailSlide>,
-    parent_frame: Option<(Route,usize,Vec<u16>)>,
-    sheet_anim: Option<Tween>,
+    parent_frame: Option<(Route,usize,Vec<Pixel>)>,
+    sheet_anim: Option<Release>,
     /// 宿主自己的按压状态：页面返回键、快捷面板里的行。
     pressed: Option<(IconId, Rect, u64)>,
     drag: Drag,
@@ -726,28 +737,40 @@ pub struct Shell {
     art: Option<Art>,
     cover_revision: u64,
     /// 当前曲目的内嵌封面（路径 key、ART_B² 像素、主色）。
-    pub cover: Option<(String, Vec<u16>, (u16, u16))>,
+    pub cover: Option<(String, Arc<Vec<Pixel>>, (Pixel, Pixel))>,
+    /// Playback window only. An empty result suppresses repeated speculative
+    /// reads while visible, never an actual playback request.
+    pub(crate) adjacent_covers: Vec<AdjacentCover>,
+    pub(crate) player_cover_pending: bool,
     /// 下一帧显示后要预渲染快照的 APP，这样点按启动动画一开始就有热快照。
     prefetch: Option<Route>,
     /// 锁屏进度：1024 = 完全锁住，0 = 已解锁。
     pub saver_since:Option<u64>,
     pub lock: i32,
-    lock_anim: Option<Tween>,
+    lock_anim: Option<Release>,
     /// 系统输入浮层（软键盘 + 拼音输入法），所有 APP 共用。
     input: InputService,
     /// 关机页：`Some(pos)` 表示正在显示，`pos` 是滑块位置 0..1024。
     power: Option<i32>,
     power_drag: bool,
 
-    home_snap: Option<Vec<u16>>,
-    home_dim_snap: Option<Vec<u16>>,
-    // Invalidated images are not presentable. Retain only their two backing
-    // allocations, so a finger-up never has to unmap a pair of 675 KiB buffers.
-    home_spares: [Option<Vec<u16>>; 2],
+    home_snap: Option<Vec<Pixel>>,
+    home_dim_snap: Option<Vec<Pixel>>,
+    // Filtered rows belonging to the full-size dim buffer, including when
+    // that buffer is parked in home_spares for the next snapshot.
+    home_filter: Vec<Pixel>,
+    // The soft copy is stored as a small grid under memory pressure.
+    // Park invalid images for reuse, never for presentation.
+    home_spares: [Option<Vec<Pixel>>; 2],
     /// 用户实际看到的上一个画面（按 APP 存），再次打开时显示离开时的
     /// 那一帧（类似 iOS 的冻结画面）。
-    last_frames: Vec<(Route, Vec<u16>)>,
+    last_frames: Vec<(Route, crate::canvas::WindowPreview)>,
     draw_serial: u64,
+    rendering_snapshot: bool,
+    // Temporarily lend a settled frame to the window compositor. Only
+    // the painted system strips need a backup, not another entire frame.
+    window_loan: Option<(Route, usize)>,
+    window_strips: Vec<Pixel>,
     last_library_capture: Option<(u64,usize)>,
     pub(crate) diag_capture_us: u64,
     pub(crate) diag_capture_count: u32,
@@ -756,9 +779,9 @@ pub struct Shell {
     /// 仅含占位字形的快照需要补画，正常快照不轮询。
     home_retry: Option<SnapshotRetry>,
     last_input: u64,
-    snap: Option<Vec<u16>>,
+    snap: Option<Vec<Pixel>>,
     snap_route: Option<Route>,
-    snap_cache: Vec<(Route, Vec<u16>)>,
+    snap_cache: Vec<(Route, Vec<Pixel>)>,
     /// 因含占位字形而跳过的 APP 快照及其字形代次。
     snap_retry: Vec<(Route, SnapshotRetry)>,
     /// 压力回收节流：避免后台预热与封面解码反复创建/释放同一份快照。
@@ -770,38 +793,43 @@ pub struct Shell {
     /// 释放桌面大缓冲造成丢帧。
     last_activity_ms: Option<u64>,
     actions: Vec<Action>,
-    /// APP 注册表，见 `Shell::build_apps`。
-    apps: Vec<Option<Box<dyn App>>>,
+    // Only the launcher is permanent. A temporarily borrowed slot must not
+    // be mistaken for an unopened app during a nested callback.
+    apps: [Option<Box<dyn App>>; APP_ROUTES.len()],
+    borrowed: [bool; APP_ROUTES.len()],
+    retired: Vec<Box<dyn App>>,
+    thumbnails: thumbnails::Thumbnails,
 }
 
+const APP_ROUTES: [Route; 11] = [
+    Route::Home, Route::Library, Route::NowPlaying, Route::Settings, Route::Connect,
+    Route::Battery, Route::Clock, Route::Storage, Route::About, Route::Books, Route::Files,
+];
+
 impl Shell {
-    /// APP 注册表。新增 APP = 给 `Route` 加一个变体 + 写一个实现 `App`
-    /// 的 struct + 在这里加一行。槽位按 `App::id` 查找，顺序无所谓。
-    fn build_apps() -> Vec<Option<Box<dyn App>>> {
-        vec![
-            Some(Box::new(HomeApp::new()) as Box<dyn App>),
-            Some(Box::new(LibraryApp::new())),
-            Some(Box::new(PlayerApp::new())),
-            Some(Box::new(SettingsApp::new())),
-            Some(Box::new(ConnectApp::new())),
-            Some(Box::new(BatteryApp::new())),
-            Some(Box::new(ClockApp::new())),
-            Some(Box::new(StorageApp::new())),
-            Some(Box::new(AboutApp::new())),
-            Some(Box::new(apps::shelf::Shelf::new(Route::Books))),
-            Some(Box::new(apps::shelf::Shelf::new(Route::Files))),
-        ]
+    fn build_app(route: Route) -> Box<dyn App> {
+        match route {
+            Route::Home => Box::new(HomeApp::new()),
+            Route::Library => Box::new(LibraryApp::new()),
+            Route::NowPlaying => Box::new(PlayerApp::new()),
+            Route::Settings => Box::new(SettingsApp::new()),
+            Route::Connect => Box::new(ConnectApp::new()),
+            Route::Battery => Box::new(BatteryApp::new()),
+            Route::Clock => Box::new(ClockApp::new()),
+            Route::Storage => Box::new(StorageApp::new()),
+            Route::About => Box::new(AboutApp::new()),
+            Route::Books | Route::Files => Box::new(apps::shelf::Shelf::new(route)),
+        }
     }
 
-    /// 注册表里该 APP 的下标（只有个位数条目，线性查找足够）。
     fn slot(&self, route: Route) -> Option<usize> {
-        self.apps
-            .iter()
-            .position(|a| a.as_ref().map_or(false, |a| a.id() == route))
+        APP_ROUTES.iter().position(|&r| r == route)
     }
 
-    /// 把一个 APP 从注册表里暂时取出交给 `f`，避免 `&mut app` 与
-    /// `&mut self` 借用冲突；`f` 结束后原样放回。
+    fn resident(&self, route: Route) -> bool {
+        self.slot(route).is_some_and(|i| self.apps[i].is_some())
+    }
+
     pub(crate) fn diag_capture(&self) -> (u64, u32) {
         (self.diag_capture_us, self.diag_capture_count)
     }
@@ -814,48 +842,122 @@ impl Shell {
 
     pub(crate) fn input_visible(&self) -> bool { self.input.active() }
 
+    /// Charge a shared full-size image to current_cover only. While waiting for a
+    /// different track, its placeholder and the previous cover can both be live.
+    fn cover_cache_bytes(&self) -> (usize, usize, usize) {
+        let current = self.cover.as_ref().map(|(_, px, _)| px);
+        let art = self.art.as_ref();
+        let other = art.filter(|a| !current.is_some_and(|px| Arc::ptr_eq(px, &a.big)));
+        let bytes = crate::canvas::PIXEL_BYTES;
+        (current.map_or(0, |px| px.len() * bytes),
+         other.map_or(0, |a| a.big.len() * bytes),
+         art.and_then(|a| a.player.get()).map_or(0, |p| p.len() * bytes))
+    }
+
+    fn adjacent_bytes(&self) -> usize {
+        self.adjacent_covers.iter().filter_map(|a| a.image.as_ref())
+            .map(|c| c.px.len() * crate::canvas::PIXEL_BYTES).sum()
+    }
+
     pub(crate) fn record_cache_sizes(&self) {
         let generation = self.tracks_revision;
         let buffers = [&self.home_snap, &self.home_dim_snap, &self.snap,
                        &self.home_spares[0], &self.home_spares[1]];
-        let bytes = buffers.iter().map(|s| s.as_ref().map_or(0, |p| p.len()*2)).sum::<usize>()
-            + self.last_frames.iter().chain(&self.snap_cache).map(|(_,p)| p.len()*2).sum::<usize>();
+        let bytes = buffers.iter().map(|s| s.as_ref().map_or(0, |p| p.len() * crate::canvas::PIXEL_BYTES)).sum::<usize>()
+            + self.home_filter.capacity() * crate::canvas::PIXEL_BYTES
+            + self.last_frames.iter().map(|(_, p)| p.bytes()).sum::<usize>()
+            + self.snap_cache.iter().map(|(_,p)| p.len() * crate::canvas::PIXEL_BYTES).sum::<usize>();
         let count = buffers.iter().filter(|s| s.is_some()).count() + self.last_frames.len() + self.snap_cache.len();
         telemetry::count("cache", "snapshots", generation, count, bytes);
+        telemetry::count("cache", "window_strips", generation, usize::from(self.window_loan.is_some()),
+                         self.window_strips.capacity() * crate::canvas::PIXEL_BYTES);
+        let (cards, pixels) = self.switcher.thumbnail_usage();
+        telemetry::count("cache", "recent_cards", generation, cards, pixels);
         telemetry::count("queue", "state_writer", generation,
                          usize::from(self.state_writer.as_ref().is_some_and(|w| w.pending())), 0);
-        telemetry::count("cache", "current_cover", self.cover_revision, usize::from(self.cover.is_some()),
-                         self.cover.as_ref().map_or(0, |(_,px,_)| px.len()*2));
-        telemetry::count("cache", "player_art", self.cover_revision, usize::from(self.art.is_some()),
-                         self.art.as_ref().map_or(0, |a| a.big.len()*2));
-        let player = self.art.as_ref().and_then(|a| a.player.get());
-        telemetry::count("cache", "scaled_player_art", generation, usize::from(player.is_some()),
-                         player.map_or(0, |p| p.len()*2));
+        let (cover, art, scaled) = self.cover_cache_bytes();
+        telemetry::count("cache", "current_cover", self.cover_revision, usize::from(cover != 0), cover);
+        telemetry::count("cache", "adjacent_covers", generation, self.adjacent_covers.len(), self.adjacent_bytes());
+        telemetry::count("cache", "player_art", self.cover_revision, usize::from(art != 0), art);
+        telemetry::count("cache", "scaled_player_art", generation, usize::from(scaled != 0), scaled);
         if let Some(lib) = self.slot(Route::Library).and_then(|i| self.apps[i].as_ref())
             .and_then(|app| app.as_any()).and_then(|a| a.downcast_ref::<LibraryApp>()) {
             lib.record_cache_sizes();
         }
     }
 
-    fn with_app<R>(
-        &mut self,
-        route: Route,
-        f: impl FnOnce(&mut dyn App, &mut Shell) -> R,
-    ) -> Option<R> {
+    /// Explicit use (rendering an app, navigation or input) can start it.
+    fn with_app<R>(&mut self, route: Route, f: impl FnOnce(&mut dyn App, &mut Shell) -> R) -> Option<R> {
+        let i = self.slot(route)?;
+        if self.borrowed[i] { return None; }
+        if self.apps[i].is_none() {
+            self.retired.retain(|app| app.id() != route);
+            if route == Route::Library {
+                self.thumbnails = Default::default();
+            }
+            let mut app = Self::build_app(route);
+            // An evicted shelf restored from a recent card bypasses Home::open.
+            if matches!(route, Route::Files | Route::Books) && self.recent_contains(route) {
+                app.shortcut(self, 0, self.now);
+            }
+            self.apps[i] = Some(app);
+        }
+        self.with_live_app(route, f)
+    }
+
+    /// Polling, cleanup and shared services must never relaunch a closed page.
+    fn with_live_app<R>(&mut self, route: Route, f: impl FnOnce(&mut dyn App, &mut Shell) -> R) -> Option<R> {
         let i = self.slot(route)?;
         let mut app = self.apps[i].take()?;
+        self.borrowed[i] = true;
+        if route == Route::Library { app.set_art_paper(self.prefs.get("paper")); }
         let r = f(app.as_mut(), self);
+        self.borrowed[i] = false;
         self.apps[i] = Some(app);
         Some(r)
     }
 
-    /// 依次把每个 APP 交给 `f`（同样取出再放回）。
     fn each_app(&mut self, mut f: impl FnMut(&mut dyn App, &mut Shell)) {
-        for i in 0..self.apps.len() {
-            if let Some(mut app) = self.apps[i].take() {
-                f(app.as_mut(), self);
-                self.apps[i] = Some(app);
-            }
+        for route in APP_ROUTES {
+            self.with_live_app(route, &mut f);
+        }
+    }
+
+    fn retire_app(&mut self, route: Route) {
+        if route == Route::Home { return; }
+        let Some(i) = self.slot(route) else { return };
+        if let Some(app) = self.apps[i].take() {
+            // The departure still draws its own preview. Free large lists
+            // and shut down workers at rest, outside the release frame.
+            self.retired.push(app);
+        }
+        if self.prefetch == Some(route) { self.prefetch = None; }
+        if self.window_loan.is_some_and(|(r, _)| r == route) {
+            self.window_strips.clear();
+        } else if self.snap_route == Some(route) {
+            self.snap_route = None;
+            self.snap = None;
+        }
+        self.snap_retry.retain(|(r, _)| *r != route);
+        self.snap_cache.retain(|(r, _)| *r != route);
+        self.last_frames.retain(|(r, _)| *r != route);
+        if route == Route::Library { self.last_library_capture = None; }
+        if route == Route::NowPlaying {
+            if let Some(art) = &mut self.art { art.player.take(); }
+            self.adjacent_covers.clear();
+            self.player_cover_pending = false;
+        }
+        if route == Route::Settings {
+            self.prefs.audition = None;
+            self.lamp_clear();
+            if self.last_lab { eq::monitor(None); self.last_lab = false; }
+        }
+    }
+
+    fn collect_retired(&mut self) {
+        if self.drag == Drag::None && !self.switcher.animating() && self.surface.is_none()
+            && self.detail.is_none() && self.modal_anim.is_none() {
+            self.retired.clear();
         }
     }
 
@@ -893,7 +995,7 @@ impl Shell {
             pb_gen: 0,
             seek_hold: None,
             sync_seek: std::env::var_os("R3_UX_SEEK_SYNC").is_none_or(|v| v != "0"),
-            await_gen: false,
+            await_gen: None,
             err_seq_seen: 0,
             toast: None,
             fail_streak: 0,
@@ -918,6 +1020,8 @@ impl Shell {
             now: 0,
             surface: None,
             modal_p: 0,
+            shared_track: None,
+            shared_label: Vec::new(),
             player_link:None,
             modal_from: Route::Library,
             saver_since:None,
@@ -950,12 +1054,19 @@ impl Shell {
             art: None,
             cover_revision: 0,
             cover: None,
+            adjacent_covers: Vec::new(),
+            player_cover_pending: false,
             prefetch: None,
             home_snap: None,
             home_dim_snap: None,
+            home_filter: Vec::new(),
             home_spares: [None, None],
+            switcher: Default::default(),
             last_frames: Vec::new(),
             draw_serial: 0,
+            rendering_snapshot: false,
+            window_loan: None,
+            window_strips: Vec::new(),
             last_library_capture:None,
             diag_capture_us: 0,
             diag_capture_count: 0,
@@ -971,7 +1082,10 @@ impl Shell {
             mem_available_kb: None,
             last_activity_ms: None,
             actions: Vec::new(),
-            apps: Shell::build_apps(),
+            apps: APP_ROUTES.map(|r| (r == Route::Home).then(|| Self::build_app(r))),
+            borrowed: [false; APP_ROUTES.len()],
+            retired: Vec::new(),
+            thumbnails: Default::default(),
         }
     }
 
@@ -1010,6 +1124,17 @@ impl Shell {
             for ms in times{use std::fmt::Write;let _=writeln!(text,"{ms}\t{path}");}
         }
         self.push_action(Action::Favorites(text));
+        self.invalidate_player_frame();
+    }
+
+    fn invalidate_player_frame(&mut self) {
+        if self.window_loan.is_some_and(|(r,_)| r == Route::NowPlaying) {
+            // The frozen window may finish its animation, but no longer
+            // has a valid original frame to restore into the cache.
+            self.window_strips.clear();
+        } else if self.snap_route == Some(Route::NowPlaying) {
+            self.snap_route = None;
+        }
         self.last_frames.retain(|(r,_)|*r!=Route::NowPlaying);
         self.snap_cache.retain(|(r,_)|*r!=Route::NowPlaying);
     }
@@ -1020,15 +1145,15 @@ impl Shell {
 
     /// 归档即将显示的那一帧。之后的打开/关闭转场复用它，缩放的那一页
     /// 就是用户最后看到的画面，而不是过期的启动快照。
-    pub fn capture_last_frame(&mut self, buf: &[u16]) {
+    pub fn capture_last_frame(&mut self, buf: &[Pixel]) {
         self.capture_rows(buf,W as usize,0);
     }
 
-    fn capture_rows(&mut self, buf:&[u16], stride:usize, first_row:i32)->bool {
+    fn capture_rows(&mut self, buf:&[Pixel], stride:usize, first_row:i32)->bool {
         if std::env::var_os("R3_UX_CAPTURE").is_some_and(|v| v == "0") {
             return false;
         }
-        if self.surface.is_some() || self.detail.is_some()
+        if self.switcher.active() || self.surface.is_some() || self.detail.is_some()
             || self.sheet_p > 0
             || (self.modal_p > 0 && self.modal_p < 1024)
             || self.lock > 0
@@ -1040,11 +1165,12 @@ impl Shell {
         if stride<W as usize || buf.len()<stride.saturating_mul(H as usize) {
             return false;
         }
+        self.return_window();
         let t = std::time::Instant::now();
         let measure = telemetry::start();
         let route = self.route;
         let n = (W * H) as usize;
-        let copy_into = |dst:&mut [u16],start:usize| {
+        let copy_into = |dst:&mut [Pixel],start:usize| {
             if stride==W as usize {
                 dst[start..n].copy_from_slice(&buf[start..n]);
             } else {
@@ -1060,34 +1186,62 @@ impl Shell {
             self.last_library_capture=None;
         }
         self.diag_capture_count = self.diag_capture_count.wrapping_add(1);
-        if let Some((_, dst)) = self.last_frames.iter_mut().find(|(r, _)| *r == route) {
-            let start=first_row.clamp(0,H) as usize * W as usize;
-            copy_into(dst,start);
-            self.diag_capture_us = t.elapsed().as_micros() as u64;
-            telemetry::finish(measure, "ui", "snapshot_copy", self.tracks_revision, 1, (n-start)*2, true);
-            return true;
+        // A live capture supersedes both the preheated page and any window
+        // used to open it. Keep at most one untagged working buffer.
+        let warm = self.take_cached_snapshot(route);
+        if self.snap_route == Some(route) {
+            self.snap_route = None;
         }
-        // 两条足够（当前 APP + 上一个）；设备只有 56MB，每条 675KB。
-        if self.last_frames.len() >= 2 {
-            telemetry::count("evict", "last_frame", self.tracks_revision, 1, n*2);
-            self.last_frames.remove(0);
+        let bytes = crate::canvas::PIXEL_BYTES;
+        if let Some(i) = self.last_frames.iter().position(|(r, _)| *r == route) {
+            self.last_frames[i..].rotate_left(1);
+            let (_, dst) = self.last_frames.last_mut().unwrap();
+            if let Some(raw) = dst.raw_mut() {
+                let start = first_row.clamp(0, H) as usize * W as usize;
+                copy_into(raw, start);
+                self.diag_capture_us = t.elapsed().as_micros() as u64;
+                telemetry::finish(measure, "ui", "snapshot_copy", self.tracks_revision, 1, (n-start)*bytes, true);
+                return true;
+            }
+            // A switch from the deck can bypass icon prefetch. Replace the
+            // packed frame in full, including rows above the dirty region.
+            self.last_frames.pop();
         }
-        let frame=if stride==W as usize {buf[..n].to_vec()} else {
-            let mut frame=vec![0;n];
+        let recycled = if self.last_frames.len() >= 2 {
+            let (_, old) = self.last_frames.remove(0);
+            telemetry::count("evict", "last_frame", self.tracks_revision, 1, old.bytes());
+            old.into_raw()
+        } else {
+            None
+        };
+        let reuse = recycled.or(warm).or_else(|| {
+            if self.snap_route.is_none() { self.snap.take() } else { None }
+        });
+        let frame = if let Some(mut frame) = reuse {
+            copy_into(&mut frame, 0);
+            frame
+        } else if stride == W as usize {
+            buf[..n].to_vec()
+        } else {
+            let mut frame = vec![0; n];
             copy_into(&mut frame,0);
             frame
         };
-        self.last_frames.push((route,frame));
+        self.last_frames.push((route, frame.into()));
         self.diag_capture_us = t.elapsed().as_micros() as u64;
-        telemetry::finish(measure, "ui", "snapshot_copy", self.tracks_revision, 1, n*2, true);
+        telemetry::finish(measure, "ui", "snapshot_copy", self.tracks_revision, 1, n*bytes, true);
         true
     }
 
-    fn last_frame_for(&self, route: Route) -> Option<&Vec<u16>> {
+    fn has_frame(&self, route: Route) -> bool {
+        self.last_frames.iter().any(|(r, _)| *r == route)
+    }
+
+    fn last_frame_for(&self, route: Route) -> Option<&Vec<Pixel>> {
         let frame = self.last_frames
             .iter()
             .find(|(r, _)| *r == route)
-            .map(|(_, b)| b);
+            .and_then(|(_, b)| b.raw());
         telemetry::Cache::LastFrames.lookup(frame.is_some());
         frame
     }
@@ -1106,10 +1260,35 @@ impl Shell {
     /// 默认开启；R3_MEM_TRIM=0 仅供 A/B 回归关闭。
     /// 当前 APP 状态、home_snap、播放队列和封面均保留，转场期间不清理。
     pub fn maybe_trim_memory(&mut self, now: u64) {
+        self.collect_retired();
         if std::env::var_os("R3_MEM_TRIM").map(|v| v == "0").unwrap_or(false) {
             return;
         }
-        if self.page_anim.is_some()
+        // Pressure can arrive while parked on the lock screen or player.
+        // Release off-screen previews independently of the active surface.
+        if !self.switcher.active() && (self.lock == 1024 || self.modal_p == 1024)
+            && self.mem_available_kb.is_some_and(|kb| kb < 9 * 1024)
+            && self.last_activity_ms.is_none_or(|t| now.saturating_sub(t) >= 1500)
+        {
+            self.switcher.trim_pressure(self.mem_available_kb.unwrap());
+            // These are disposable startup images, never the current
+            // window. Keep the launcher ready for the next unlock.
+            if self.lock == 1024 && !self.snap_cache.is_empty() {
+                let released = self.snap_cache.iter()
+                    .map(|(_, b)| b.capacity() * crate::canvas::PIXEL_BYTES).sum();
+                telemetry::count("evict", "locked_warm_pages", self.tracks_revision,
+                    self.snap_cache.len(), released);
+                self.snap_cache.clear();
+            }
+        }
+        if !self.shell_in_motion() && !self.input.active() && self.sheet_p == 0
+            && self.last_activity_ms.is_none_or(|t| now.saturating_sub(t) >= 1500)
+            && self.mem_available_kb.is_some_and(|kb| kb < 9 * 1024)
+            && self.last_mem_trim.is_none_or(|t| t.elapsed().as_secs() >= 5)
+        {
+            self.reclaim_inactive_apps(self.mem_available_kb.unwrap() < 7 * 1024);
+        }
+        if self.switcher.active() || self.page_anim.is_some()
             || self.modal_anim.is_some()
             || self.sheet_anim.is_some()
             || self.surface.is_some()
@@ -1130,20 +1309,24 @@ impl Shell {
         let t_discard = std::time::Instant::now();
         self.with_app(Route::Home, |app,_|app.discard_transient());
         let discard_us = t_discard.elapsed().as_micros() as u64;
-        let released = self.snap_cache.iter().map(|(_, b)| b.len() * 2).sum::<usize>()
-            + self.home_dim_snap.as_ref().map_or(0, |b| b.len() * 2)
-            + self.home_spares.iter().flatten().map(|b| b.len()*2).sum::<usize>()
-            + self.last_frames.iter().map(|(_, b)| b.len() * 2).sum::<usize>()
-            + self.snap.as_ref().map_or(0, |b| b.len() * 2);
+        let previews = self.switcher.trim_pressure(self.mem_available_kb.unwrap());
+        let released = previews + self.snap_cache.iter().map(|(_, b)| b.len() * crate::canvas::PIXEL_BYTES).sum::<usize>()
+            + self.home_dim_snap.as_ref().map_or(0, |b| b.len() * crate::canvas::PIXEL_BYTES)
+            + self.home_filter.capacity() * crate::canvas::PIXEL_BYTES
+            + self.home_spares.iter().flatten().map(|b| b.len() * crate::canvas::PIXEL_BYTES).sum::<usize>()
+            + self.last_frames.iter().map(|(_, b)| b.bytes()).sum::<usize>()
+            + self.snap.as_ref().map_or(0, |b| b.len() * crate::canvas::PIXEL_BYTES);
         telemetry::count("evict", "pressure_trim", self.tracks_revision,
                          self.snap_cache.len() + self.last_frames.len(), released);
         self.snap_cache.clear();
         self.snap_retry.clear();
         self.home_spares = [None, None];
         self.home_dim_snap = None;
+        self.home_filter = Vec::new();
         // last_frames/snap 只用于再次进入 APP 的冻结画面，丢掉后可走实时绘制。
         // home_snap 保留：它是桌面转场背景，重建会带来明显长帧。
         self.parent_frame=None;
+        self.window_loan = None;
         self.last_frames.clear();
         self.snap = None;
         self.snap_route = None;
@@ -1163,21 +1346,23 @@ impl Shell {
 
     /// QA 低频资源账目，仅在 R3_MEMPROF 开启时由主循环调用。
     pub fn debug_mem_line(&self, now: u64) -> String {
-        let pixels = |v: &Option<Vec<u16>>| v.as_ref().map_or(0, |b| b.len() * 2);
+        let pixels = |v: &Option<Vec<Pixel>>| v.as_ref().map_or(0, |b| b.len() * crate::canvas::PIXEL_BYTES);
         let home = pixels(&self.home_snap) + pixels(&self.home_spares[0]);
-        let dim = pixels(&self.home_dim_snap) + pixels(&self.home_spares[1]);
-        let last = self.last_frames.iter().map(|(_, b)| b.len() * 2).sum::<usize>();
+        let dim = pixels(&self.home_dim_snap) + pixels(&self.home_spares[1])
+            + self.home_filter.capacity() * crate::canvas::PIXEL_BYTES;
+        let last = self.last_frames.iter().map(|(_, b)| b.bytes()).sum::<usize>();
         let snap = pixels(&self.snap);
-        let snap_cache = self.snap_cache.iter().map(|(_, b)| b.len() * 2).sum::<usize>();
-        let cover = self.cover.as_ref().map_or(0, |(_, px, _)| px.len() * 2);
-        let art = self.art.as_ref().map_or(0, |a|
-            (a.big.len() + a.player.get().map_or(0, Vec::len)) * 2);
-        let mut app_bytes = 0usize;
-        for app in self.apps.iter().flatten() {
+        let strips = self.window_strips.capacity() * crate::canvas::PIXEL_BYTES;
+        let snap_cache = self.snap_cache.iter().map(|(_, b)| b.len() * crate::canvas::PIXEL_BYTES).sum::<usize>();
+        let (cover, big, scaled) = self.cover_cache_bytes();
+        let art = big + scaled + self.adjacent_bytes();
+        let (cards, previews) = self.switcher.thumbnail_usage();
+        let mut app_bytes = self.thumbnails.bytes();
+        for app in self.apps.iter().flatten().chain(&self.retired) {
             app_bytes += app.debug_mem_bytes();
         }
         format!(
-            "memprof t={now} route={:?} home={home} dim={dim} last={}@{last} snap={snap} snapcache={}@{snap_cache} cover={cover} art={art} app={app_bytes}",
+            "memprof t={now} route={:?} home={home} dim={dim} last={}@{last} snap={snap} snapcache={}@{snap_cache} cover={cover} art={art} app={app_bytes} previews={cards}@{previews} strips={strips}",
             self.route,
             self.last_frames.len(),
             self.snap_cache.len(),
@@ -1188,6 +1373,9 @@ impl Shell {
     pub fn preview_route(&mut self, route: Route) {
         self.detail=None;
         self.route = route;
+        // A direct preview skips the usual first draw but is still an open
+        // application, including when used as another page's return target.
+        self.with_app(route, |_, _| ());
         self.home_page = Shell::app_page(route);
         self.page_off = -self.home_page * W;
         self.modal_p = if route == Route::NowPlaying { 1024 } else { 0 };
@@ -1250,9 +1438,9 @@ impl Shell {
             self.playback.media = Some(Arc::new(MediaMeta {
                 id: MediaId::Track(i),
                 title: tr.title.clone(),
-                artist: tr.artist.clone(),
+                artist: tr.artist.to_string(),
                 art_key: tr.path.clone(),
-                ext: tr.ext.clone(),
+                ext: tr.ext.to_string(),
                 kind: MediaKind::Local,
             }));
         }
@@ -1269,6 +1457,9 @@ impl Shell {
     }
 
     pub fn preview_modal(&mut self, p: i32) {
+        self.preview_route(Route::Library);
+        self.modal_from = Route::Library;
+        self.shared_track = None;
         self.modal_p = p;
         self.route = if p >= 1024 {
             Route::NowPlaying
@@ -1286,7 +1477,6 @@ impl Shell {
         self.home_snap = None;
         self.home_dim_snap = None;
         self.surface = Some(Surface {
-            axis: Edge::None,
             route,
             rect: self.app_origin(route),
             p,
@@ -1303,7 +1493,6 @@ impl Shell {
         self.home_snap = None;
         self.home_dim_snap = None;
         self.surface = Some(Surface {
-            axis: Edge::None,
             route,
             rect: self.app_origin(route),
             p,
@@ -1319,12 +1508,17 @@ impl Shell {
 
     /// 长按电源键后打开滑动关机页。
     pub fn open_power(&mut self) {
+        self.cancel_touch();
+        self.finish_preview();
+        self.switcher.reset();
         self.power = Some(0);
         self.power_drag = false;
     }
 
     /// 立即锁屏（开机与电源键用），并清掉进行中的触摸。
     pub fn lock_now(&mut self, _now: u64) {
+        self.finish_preview();
+        self.switcher.reset();
         self.saver_since=None;
         self.detail=None;
         self.lock = 1024;
@@ -1356,10 +1550,21 @@ impl Shell {
         if self.home_snap.is_none() {
             self.render_home_snapshot(font);
         }
-        // 开机时预渲染三个全屏 APP 快照。否则第一次点按要花 50-70ms 画文字，
-        // 弹簧动画迟迟动不了。
-        for route in [Route::Library, Route::Settings, Route::Clock] {
+        // The sampler cannot see allocations between successive warmups.
+        // Budget each retained screen at its real depth, leaving headroom
+        // above the eviction threshold. Settings and Library can warm at idle.
+        let mut available = self.mem_available_kb.unwrap_or(u64::MAX);
+        let frame_kb = (W * H) as u64 * crate::canvas::PIXEL_BYTES as u64 / 1024;
+        for route in [Route::Clock, Route::Settings, Route::Library] {
+            if available < 10 * 1024 + frame_kb {
+                break;
+            }
+            if !self.resident(route) { continue; }
+            let count = self.snap_cache.len();
             self.cache_snapshot(route, font);
+            if self.snap_cache.len() > count {
+                available -= frame_kb;
+            }
         }
     }
 
@@ -1367,8 +1572,29 @@ impl Shell {
         self.prefetch.take()
     }
 
+    /// Prepare actual first-screen masks without creating either application.
+    /// The startup worker is bounded. Idle passes resume with smaller batches.
+    pub(crate) fn prepare_first_labels(&self, font: &mut Text) {
+        LibraryApp::prepare_header(self, font, true);
+        SettingsApp::prepare_root(self, font, true);
+    }
+
     /// 帧已翻转：渲染手指按着的那个 APP 的快照，不会拖慢用户正看到的画面。
     pub fn prefetch(&mut self, route: Route, font: &mut Text, now: u64) {
+        // A press can become a page swipe, or invalidate the saved frame
+        // before the flip. Only an actual launch may render a missing page.
+        if let Some((_, frame)) = self.last_frames.iter_mut().find(|(r, _)| *r == route) {
+            frame.restore();
+        }
+        // A press may precede the first idle timeout. Start the letters
+        // after the flip, but don't instantiate Settings on a cancelled tap.
+        if route == Route::Settings && !self.resident(route) && self.surface.is_none() {
+            SettingsApp::prepare_root(self, font, true);
+        }
+        if route == Route::Library && !self.resident(route) && self.surface.is_none() {
+            LibraryApp::prepare_header(self, font, true);
+        }
+        if self.surface.is_none_or(|s| s.route != route) { return; }
         if self.last_frame_for(route).is_some() || self.activate_snapshot(route) {
             if let Some(mut s) = self.surface {
                 if s.route == route && s.anim.is_none() && s.p == 0 {
@@ -1390,11 +1616,12 @@ impl Shell {
     }
 
     /// 封面线程送来了新封面。
-    pub fn set_cover(&mut self, key: String, px: Vec<u16>, pal: (u16, u16)) {
+    pub fn set_cover(&mut self, key: String, px: impl Into<Arc<Vec<Pixel>>>, pal: (Pixel, Pixel)) {
+        self.return_window();
         // A drawer can consume the new cover before the library is visible.
         // Then the key and even art.is_some() match the old placeholder.
         self.cover_revision = self.cover_revision.wrapping_add(1);
-        self.cover = Some((key, px, pal));
+        self.cover = Some((key, px.into(), pal));
         self.art = None;
         self.invalidate_home();
         self.snap = None;
@@ -1418,14 +1645,20 @@ impl Shell {
             self.home_snap=None;
             self.home_dim_snap=None;
             self.home_spares=[None,None];
+            self.home_filter = Vec::new();
         }
     }
 
-    fn take_home_buffer(&mut self, dim: bool) -> Vec<u16> {
+    fn take_home_buffer(&mut self, dim: bool) -> Vec<Pixel> {
         let valid=if dim { &mut self.home_dim_snap } else { &mut self.home_snap };
         let mut buf=valid.take().or_else(||self.home_spares[dim as usize].take())
             .unwrap_or_default();
-        buf.resize((W * H) as usize, 0);
+        let compact = dim && self.mem_available_kb.is_some_and(|kb| kb < 9 * 1024);
+        if dim && buf.len() != (W * H) as usize {
+            self.home_filter.clear();
+        }
+        if compact && buf.capacity() > backdrop::GRID_LEN { buf = Vec::new(); }
+        buf.resize(if compact { backdrop::GRID_LEN } else { (W * H) as usize }, 0);
         buf
     }
 
@@ -1476,8 +1709,8 @@ impl Shell {
                 // 不能只改 id，否则正在播放页与断点快照一直显示旧元数据。
                 if let Some(tr)=tracks.get(i){
                     m.title=tr.title.clone();
-                    m.artist=tr.artist.clone();
-                    m.ext=tr.ext.clone();
+                    m.artist=tr.artist.to_string();
+                    m.ext=tr.ext.to_string();
                     m.art_key=tr.path.clone();
                 }
             }
@@ -1492,6 +1725,7 @@ impl Shell {
     }
 
     pub fn set_tracks(&mut self, tracks: Vec<Track>) {
+        self.return_window();
         self.play_next = None;
         // 曲库重新扫描后下标可能整体变化，旧队列作废，下次播放时重建。
         if tracks.len() != self.tracks.len()
@@ -1499,12 +1733,25 @@ impl Shell {
         {
             self.queue.clear();
         }
+        self.thumbnails = Default::default();
+        if !self.tracks.is_empty() && !self.resident(Route::Library) {
+            crate::shell::input::replace_user_words(Vec::new);
+        }
         self.tracks = Arc::new(tracks);
         self.tracks_revision = self.tracks_revision.wrapping_add(1);
+        self.adjacent_covers.clear();
+        // A rescan may replace an embedded image at the same path. Do not
+        // recycle that image into either side of a new carousel.
+        if self.cover.take().is_some() {
+            self.art = None;
+            self.cover_revision = self.cover_revision.wrapping_add(1);
+            self.invalidate_home();
+        }
         // 让各 APP 修正自己的状态（例如音乐库把滚动位置钳回列表范围）。
         self.each_app(|app, host| app.on_tracks_changed(host));
         self.snap = None;
         self.snap_route = None;
+        self.switcher.trim();
         self.last_frames.retain(|(r, _)| *r != Route::Library && *r != Route::NowPlaying);
         self.snap_retry.retain(|(r, _)| *r != Route::Library && *r != Route::NowPlaying);
         self.snap_cache
@@ -1725,9 +1972,9 @@ impl Shell {
             self.playback.media = Some(Arc::new(MediaMeta {
                 id: MediaId::Track(i),
                 title: tr.title.clone(),
-                artist: tr.artist.clone(),
+                artist: tr.artist.to_string(),
                 art_key: tr.path.clone(),
-                ext: tr.ext.clone(),
+                ext: tr.ext.to_string(),
                 kind: MediaKind::Local,
             }));
             self.playback.playing = false;
@@ -1782,7 +2029,7 @@ impl Shell {
     }
     pub(crate) fn back_dx(&self)->i32{
         if let Some(d)=&self.detail{return d.dx}
-        self.surface.filter(|s|s.axis==Edge::Left).map_or(-1,|s|pixels(1024-s.p,W))
+        -1
     }
     pub(crate) fn tracking_home_page(&self, now: u64) -> bool {
         self.route==Route::Home && matches!(self.drag,Drag::App|Drag::None) && self.lock==0
@@ -1793,7 +2040,7 @@ impl Shell {
         self.apps.iter().flatten().any(|a|a.id()==Route::Home && a.deck_ready())
     }
     fn app_animating(&self, route: Route, now: u64) -> bool {
-        if self.hidden_clock(route) {return false}
+        if self.switcher.active() || self.hidden_clock(route) {return false}
         self.apps
             .iter()
             .flatten()
@@ -1810,11 +2057,11 @@ impl Shell {
     /// ignored — until some unrelated redraw (battery poll, progress tick)
     /// happened to finalize it.
     pub(crate) fn frame_due(&self, now: u64) -> bool {
-        self.detail.as_ref().is_some_and(|d| d.release.is_some()) || self.page_anim.is_some()
+        self.switcher.animating() || self.detail.as_ref().is_some_and(|d| d.release.is_some()) || self.page_anim.is_some()
             || self.modal_anim.is_some()
             || self.sheet_anim.is_some()
             || self.surface.map(|s| s.anim.is_some()).unwrap_or(false)
-            || (self.surface.is_some() && !self.held_surface() && self.drag!=Drag::None &&
+            || (self.surface.is_some() && self.drag!=Drag::None &&
                 now.saturating_sub(self.last_input)>1200)
             || self.lock_anim.is_some()
             || self.prefetch.is_some()
@@ -1824,6 +2071,13 @@ impl Shell {
             || (self.lock < 1024 && self.power.is_none() && self.app_animating(self.route, now))
             || (self.modal_p > 0 && self.modal_p < 1024 && self.lock < 1024 &&
                 self.power.is_none() && self.app_animating(self.modal_from, now))
+    }
+
+    // Window poses change only on input. Keep the display cadence through
+    // short touch sampling gaps, but let evdev wake a truly parked preview.
+    pub(crate) fn stationary_window(&self, now: u64) -> bool {
+        self.drag == Drag::Window && !self.switcher.animating()
+            && now.saturating_sub(self.last_input) >= 64
     }
 
     pub fn needs_frame(&self, now: u64) -> bool {
@@ -1839,17 +2093,28 @@ impl Shell {
         let toast = self.toast.as_ref().map(|(_, start)|
             2_400_000u64.saturating_sub(start.elapsed().as_micros() as u64));
         let seek = self.seek_hold.as_ref().map(|_| 16_000u64);
-        let stalled = (self.surface.is_some() && !self.held_surface() && self.drag!=Drag::None).then(||
+        let stalled = (self.surface.is_some() && self.drag!=Drag::None).then(||
             self.last_input.saturating_add(1201).saturating_sub(now).saturating_mul(1000));
-        let page = if self.lock < 1024 && self.power.is_none() && !self.hidden_clock(self.route) {
+        let page = if self.lock < 1024 && self.power.is_none() && !self.switcher.active() && !self.hidden_clock(self.route) {
             self.apps.iter().flatten().find(|a| a.id() == self.route)
                 .and_then(|a| a.wake_after_ms(now)).map(|ms| ms.saturating_mul(1000))
         } else {None};
-        [hud, toast, seek, page, stalled, self.lamp_wait(now)].into_iter().flatten().min()
+        // Give a settled Home screen one early idle pass. The usual 200 ms
+        // timeout can coincide with a clock tick and defer reclaim past the
+        // next launch. Input still wakes select and prevents idle work.
+        let compact = (self.route == Route::Home && self.lock == 0 && self.modal_p == 0
+            && self.sheet_p == 0 && !self.shell_in_motion() && !self.app_animating(self.route, now)
+            && self.last_frames.iter().any(|(r, f)| {
+                matches!(r, Route::Library | Route::Settings) && f.can_compact()
+            })).then_some(80_000);
+        [hud, toast, seek, page, stalled, compact, self.lamp_wait(now)].into_iter().flatten().min()
     }
 
     pub fn assets_pending(&self) -> bool {
-        if self.saver_since.is_some()&&self.slideshow.waiting(){return true}
+        if self.player_cover_pending && self.live_player_cover() { return true; }
+        if self.saver_since.is_some() && self.slideshow.waiting() { return true; }
+        if (self.saver_since.is_some() || matches!(self.route, Route::NowPlaying | Route::Home))
+            && self.thumbnails.pending() { return true; }
         self.apps
             .iter()
             .flatten()
@@ -1857,48 +2122,113 @@ impl Shell {
                 ((self.saver_since.is_some()||matches!(self.route,Route::NowPlaying|Route::Home)) && app.id()==Route::Library && app.thumbnails_pending()))
     }
 
-    pub(crate) fn in_motion(&self) -> bool {
-        self.surface.is_some() || self.detail.is_some() || self.drag != Drag::None || self.sheet_anim.is_some()
+    fn shell_in_motion(&self) -> bool {
+        self.switcher.active() || self.surface.is_some() || self.detail.is_some() || self.drag != Drag::None || self.sheet_anim.is_some()
             || self.modal_anim.is_some() || self.lock_anim.is_some()
-            || self.page_anim.is_some() || self.app_animating(self.route, self.now)
+            || self.page_anim.is_some()
+    }
+
+    pub(crate) fn in_motion(&self) -> bool {
+        self.shell_in_motion() || self.app_animating(self.route, self.now)
     }
 
     pub fn prepare_idle(&mut self, text: &mut Text, now: u64) {
         // 没有触摸或前台绘制时，重试期限也必须按单调时钟推进。
         self.now = now;
+        self.collect_retired();
         // Snapshot and dimming cost two full frames. A swipe invalidates
         // the old desktop on release and at rest. Do this work only after
         // idle, never on a moving frame or on its final presentation.
         // draw_surface still has an on-demand fallback for a fast launch.
         // 停在锁屏时也要预热：桌面第一次绘制要 40ms 以上，放到解锁跟手动画里
         // 会直接吞掉三个扫描周期。锁屏期间画的是不可见缓存，不影响用户画面。
+        // A complete backdrop can outlive its card values during a long lock.
+        // Refresh it before the first live desktop frame, without bypassing
+        // the missing-glyph retry deadline or rebuilding a trimmed deck.
+        // A hidden dial's expired deadline cannot be consumed until unlock.
+        // Keep all shell gesture gates, just as frame_due does under full lock.
+        let hidden_home = self.route == Route::Home && self.lock == 1024;
+        if self.shell_in_motion() || (!hidden_home && self.app_animating(self.route, now)) {
+            return;
+        }
+        // Settings owns a separate slide source while visible. The shell's
+        // settled capture already covers relaunch. Reclaim only after the
+        // destination has settled, off the gesture and final flip paths.
+        if self.route != Route::Settings && self.modal_p == 0 && self.sheet_p == 0
+        {
+            self.with_live_app(Route::Settings, |app, _| app.discard_transient());
+            if self.route == Route::Home && self.lock == 0 {
+                self.with_live_app(Route::Library, |app, _| app.discard_transient());
+                self.switcher.compact_settings();
+                for (route, frame) in &mut self.last_frames {
+                    if matches!(route, Route::Settings | Route::Library) {
+                        frame.compact();
+                    }
+                }
+            }
+        }
+        let locked_home = hidden_home
+            && self.mem_available_kb.is_some_and(|kb| kb >= 12 * 1024);
         let warm_due = self.home_snap.is_none()
+            || (locked_home && self.home_retry.is_none()
+                && self.apps.iter().flatten().any(|app| app.deck_stale(self)))
             || self.home_retry.is_some_and(|retry| retry.due(text, now))
             // 压力回收保留亮底图。内存恢复后再补暗底图和桌面图层。
             || (self.home_dim_snap.is_none() && self.mem_available_kb.is_some_and(|kb| kb >= 12 * 1024));
-        if warm_due && self.lock_anim.is_none() && !self.in_motion()
+        if warm_due
             && self.sheet_p == 0 && self.modal_p == 0 && !self.input.active()
             && self.power.is_none() && self.saver_since.is_none()
             && self.mem_available_kb.is_none_or(|kb| kb >= 9 * 1024)
         {
             self.render_home_snapshot(text);
         }
+        // Cold Settings has no page to snapshot. Its first frozen window
+        // still needs the actual menu glyphs, even below the frame budget.
+        if self.route == Route::Home
+            && self.sheet_p == 0 && self.modal_p == 0 && !self.input.active()
+            && self.power.is_none() && self.saver_since.is_none() && text.can_prepare()
+        {
+            if !self.resident(Route::Settings) {
+                SettingsApp::prepare_root(self, text, false);
+            }
+            if !self.resident(Route::Library) && text.can_prepare() {
+                LibraryApp::prepare_header(self, text, false);
+            }
+        }
+        // Startup snapshots with missing glyphs are rejected. Retry Settings
+        // on a separate idle pass so launch need not prefetch after a flip.
+        if locked_home && self.resident(Route::Settings) && !warm_due && self.sheet_p == 0
+            && self.modal_p == 0 && !self.input.active() && self.power.is_none()
+            && self.saver_since.is_none() && !self.scanning && self.home_retry.is_none()
+            && self.snap_route != Some(Route::Settings)
+            && !self.has_frame(Route::Settings)
+        {
+            if self.snap_cache.iter().any(|(r, _)| *r == Route::Settings) {
+                self.with_app(Route::Settings, |app, host| app.prepare_idle(host, text));
+            } else {
+                self.cache_snapshot(Route::Settings, text);
+            }
+        }
+        if hidden_home && self.resident(Route::Clock) && !warm_due && !self.scanning && self.home_retry.is_none()
+            && self.mem_available_kb.is_some_and(|kb| kb >= 11 * 1024)
+            && self.snap_retry.iter().any(|(r, retry)| *r == Route::Clock && retry.due(text, now))
+        {
+            self.cache_snapshot(Route::Clock, text);
+        }
         // Cover replacement invalidates the library image. Warm it once while
         // parked on Home, with memory hysteresis above the trim threshold.
         if self.route == Route::Home && self.lock == 0 && self.modal_p == 0
-            && self.sheet_p == 0 && !self.in_motion() && !self.scanning
+            && self.sheet_p == 0 && !self.scanning
             && !self.input.active() && self.power.is_none()
             && self.mem_available_kb.is_some_and(|kb| kb >= 12 * 1024)
-            && self.snap_route != Some(Route::Library)
-            && self.last_frame_for(Route::Library).is_none()
+            && self.resident(Route::Library) && self.snap_route != Some(Route::Library)
+            && !self.has_frame(Route::Library)
         {
             self.cache_snapshot(Route::Library, text);
         }
-        if self.route == Route::Library && self.lock == 0 && self.sheet_p == 0
+        if matches!(self.route, Route::Library | Route::Settings) && self.lock == 0 && self.sheet_p == 0
             && self.modal_p == 0 && !self.input.active() {
-            if !self.in_motion() {
-                self.with_app(self.route, |app, host| app.prepare_idle(host,text));
-            }
+            self.with_live_app(self.route, |app, host| app.prepare_idle(host,text));
         }
     }
 
@@ -1907,13 +2237,23 @@ impl Shell {
         if self.saver_since.is_some(){if self.slideshow.poll(){return true}}
         else if self.slideshow.pixels.is_some()||self.slideshow.waiting(){self.slideshow=Default::default()}
         let route = self.route;
-        let changed=self.with_app(route, |app, _host| app.poll_assets()).unwrap_or(false);
-        if (self.saver_since.is_some()||matches!(route,Route::NowPlaying|Route::Home)) && self.with_app(Route::Library,|a,_|a.poll_thumbnails()).unwrap_or(false) {
+        let changed=self.with_live_app(route, |app, _host| app.poll_assets()).unwrap_or(false);
+        // Hold the library's incoming row art for its first live frame.
+        // Draining it as widget art would rebuild the moving Home backdrop.
+        if self.opening_library() { return changed; }
+        if (self.saver_since.is_some() || matches!(route, Route::NowPlaying | Route::Home))
+            && (self.thumbnails.poll() || self.with_live_app(Route::Library, |a, _| a.poll_thumbnails()).unwrap_or(false))
+        {
             if route==Route::Home {self.invalidate_home();}
             self.thumbnail_revision=self.thumbnail_revision.wrapping_add(1);
             return true;
         }
         changed
+    }
+
+    fn opening_library(&self) -> bool {
+        self.surface.is_some_and(|s| s.route == Route::Library
+            && s.anim.is_some_and(|a| a.target() == 1024))
     }
 
     // ---- 提供给 APP 的服务 ------------------------------------------------
@@ -1954,11 +2294,16 @@ impl Shell {
         self.page_off = -self.home_page * W;
         self.page_anim = None;
         self.start_surface_open(route, now);
+        self.switcher.remember(route,self.modal_from,self.player_link,true);
     }
 
     /// 手指按在桌面图标上时预约：下一帧翻转后预渲染该 APP 的快照。
     pub(crate) fn set_prefetch(&mut self, route: Route) {
-        self.prefetch = Some(route);
+        if (matches!(route, Route::Settings | Route::Library) && !self.resident(route))
+            || self.last_frames.iter().any(|(r, frame)| *r == route && frame.raw().is_none())
+        {
+            self.prefetch = Some(route);
+        }
     }
 
     /// 拉起播放器抽屉（快捷面板若开着先收起）。
@@ -1971,7 +2316,7 @@ impl Shell {
 
     /// 收起播放器抽屉。
     pub(crate) fn close_player(&mut self, now: u64) {
-        self.close_modal(now);
+        if self.player_can_collapse() { self.close_modal(now); }
     }
 
     /// 选中并播放第 i 首，同时拉起播放器抽屉。
@@ -2019,6 +2364,7 @@ impl Shell {
 
     /// APP 里的按压变成了下拉：交给宿主按抽屉手势处理。
     pub(crate) fn begin_player_drag(&mut self, y0: i32, _now: u64) {
+        if !self.player_can_collapse() { return; }
         self.drag = Drag::Modal {
             y0,
             p0: self.modal_p,
@@ -2033,6 +2379,7 @@ impl Shell {
         self.pb_api = Some(api);
         self.pb_state = Some(state);
         self.pb_gen = 0;
+        self.await_gen = None;
         self.poll_playback();
     }
 
@@ -2044,17 +2391,20 @@ impl Shell {
             return false;
         };
         let was_pending = self.seek_hold.is_some();
+        let old_flags=self.playback.path_flags;
         let old_playing = self.playback.playing;
         let old_error = self.err_seq_seen;
         let gen = state.generation();
         // 刚提交新的 Play：worker 还没切过去，state 里剩的是上一首的状态。
         // 照抄会把"上一首已播完"的 ended 立刻当成新曲结束，触发自动续播把
         // 用户刚点的歌顶掉，进度也会瞬间跳回旧值。等 generation 变了再采信。
-        let stale = self.await_gen && gen == self.pb_gen;
+        let stale = self.await_gen.is_some_and(|target| gen != target);
         // 恢复态还没有向解码服务提交 Play，服务里的 0 不是“上次进度归零”。
         // 在用户按播放前保留 apply_saved 写入的断点，否则 poll_playback 会
         // 在扫描完成后的第一帧把 pos 覆盖成 0，并由 persist_tick 写回磁盘。
         let keep_resume = self.restored;
+        self.playback.path_flags=if stale || keep_resume || !state.is_playing() {0}
+            else {state.path_flags.load(Ordering::Acquire)};
         if !stale {
             // 在读取 state.pos 之前取得回执。对应的 Release 在播放服务提交
             // 新进度之后，因而不会有一帧先读到旧位置、再读到新回执而回跳。
@@ -2063,7 +2413,7 @@ impl Shell {
             {
                 self.seek_hold = None;
             }
-            self.await_gen = false;
+            self.await_gen = None;
             self.playback.playing = state.is_playing();
             self.playback.ended = state.is_ended();
             if keep_resume {
@@ -2133,20 +2483,12 @@ impl Shell {
             false
         };
         if !stale && state.needs_reopen() && !self.restored {
-            let offset = self.cue_offset_sec();
-            let rel = self.pending_seek.take().map(|p| p.0)
-                .unwrap_or(self.playback.pos / self.playback.rate.max(1));
-            self.resume_sec = rel.saturating_add(offset);
-            self.playback.pos = rel.saturating_mul(self.playback.rate.max(1));
-            self.seek_hold = None;
-            self.restored = true;
-            self.playback.playing = false;
-            self.playback.ended = false;
+            self.keep_playback_position();
         }
         // 恢复断点：曲目刚加载时 total 还是 0，等元数据到位再 seek。
         // MP3 要单遍建索引，大文件/慢卡可能超过 3 秒；只有加载明确失败、
         // 已结束或超长兜底才放弃，不能把合法的 CUE 起点/断点 seek 丢掉。
-        if let Some((sec, t0)) = self.pending_seek {
+        if let Some((sec, t0)) = self.pending_seek.filter(|_| !stale) {
             if state.total.load(Ordering::Relaxed) > 0 {
                 self.pending_seek = None;
                 self.seek_sec(sec);
@@ -2175,10 +2517,15 @@ impl Shell {
             }
         }
         changed || (was_pending && self.seek_hold.is_none())
-            || old_playing != self.playback.playing || old_error != self.err_seq_seen
+            || old_flags!=self.playback.path_flags || old_playing != self.playback.playing || old_error != self.err_seq_seen
     }
     fn submit(&mut self, cmd: Command) {
         if let Some(api) = &self.pb_api {
+            // The playback worker publishes set_media exactly once for each
+            // of these commands. Ignore intermediate EOF and seek state.
+            if matches!(cmd, Command::Play { .. } | Command::Select(_) | Command::Stop) {
+                self.await_gen = Some(self.await_gen.unwrap_or(self.pb_gen).wrapping_add(1));
+            }
             api.submit(cmd);
         }
     }
@@ -2205,6 +2552,7 @@ impl Shell {
         self.playback.pos = 0;
         self.playback.total = 0;
         self.playback.rate = 0;
+        self.playback.path_flags=0;
         self.playback.bits = 0;
         self.playback.channels = 0;
         self.pending_seek = None;
@@ -2217,23 +2565,24 @@ impl Shell {
 
     /// 播放本地曲库第 i 首。
     pub(crate) fn play_track(&mut self, i: usize) {
+        self.start_track(i, false);
+    }
+
+    fn start_track(&mut self, i: usize, resuming: bool) {
         if self.output_blocked() && self.playback.track_index() == Some(i) {
             self.output_hint();
             return;
         }
-        self.prefs.sleep_end = false;
-        self.play_next = None;
+        if !resuming { self.reset_track_options(); }
         self.session_started = true;
         // 换曲后旧的 seek 目标失效，别让进度条钉在上一首的位置。
         self.seek_hold = None;
-        // 新曲的状态要等解码服务切换后再读，避免沿用上一首的 ended/pos。
-        self.await_gen = true;
         let (title, artist, path, ext) = match self.tracks.get(i) {
             Some(tr) => (
                 tr.title.clone(),
-                tr.artist.clone(),
+                tr.artist.to_string(),
                 tr.path.clone(),
-                tr.ext.clone(),
+                tr.ext.to_string(),
             ),
             None => return,
         };
@@ -2261,7 +2610,6 @@ impl Shell {
             kind: MediaKind::Local,
         };
         self.sel = i;
-        self.prefs.ab=None;self.prefs.audition=None;
         if self.output_blocked() {
             self.select_paused(meta);
             return;
@@ -2289,13 +2637,20 @@ impl Shell {
     /// 这些 APP 自己维护内容目录，只需要把源和元数据交给服务。
     #[allow(dead_code)]
     pub fn play_source(&mut self, source: Box<dyn MediaSource>, meta: MediaMeta) {
+        self.reset_track_options();
+        self.start_source(source, meta);
+    }
+
+    fn reset_track_options(&mut self) {
         self.prefs.sleep_end = false;
         self.play_next = None;
         self.prefs.ab=None;self.prefs.audition=None;
+    }
+
+    fn start_source(&mut self, source: Box<dyn MediaSource>, meta: MediaMeta) {
         self.session_started=true;
         self.restored=false;
         self.resume_sec=0;
-        self.await_gen=true;
         self.pending_seek=None;
         self.seek_hold=None;
         if self.output_blocked() && matches!(meta.id,MediaId::Uri(_)) && matches!(meta.kind,MediaKind::Local) {
@@ -2328,7 +2683,8 @@ impl Shell {
                 let source=Box::new(FileSource::new(path));
                 if let Some(meta)=self.playback.media.as_deref().cloned(){
                     let sec = self.resume_sec;
-                    self.play_source(source,meta);
+                    if !self.restored { self.reset_track_options(); }
+                    self.start_source(source,meta);
                     if sec > 0 { self.pending_seek=Some((sec, std::time::Instant::now())); }
                 }
                 return;
@@ -2342,7 +2698,9 @@ impl Shell {
             let sec = self.resume_sec;
             self.resume_sec = 0;
             if i < self.tracks.len() {
-                self.play_track(i);
+                // Reopening the same decoder must preserve an explicit
+                // next track and any controls set while it was stopped.
+                self.start_track(i, true);
                 if sec > 0 {
                     // 持久化的是文件绝对秒数；分轨要换算回本轨内秒数。
                     let off = self.cue_offset_sec();
@@ -2582,6 +2940,34 @@ impl Shell {
         };
     }
 
+    fn keep_playback_position(&mut self) {
+        let rate = self.playback.rate.max(1);
+        let rel = self.pending_seek.take().map(|p| p.0).unwrap_or(self.playback.pos / rate);
+        self.resume_sec = rel.saturating_add(self.cue_offset_sec());
+        self.playback.pos = rel.saturating_mul(rate);
+        self.seek_hold = None;
+        self.restored = true;
+        self.playback.playing = false;
+        self.playback.ended = false;
+        self.playback.path_flags = 0;
+    }
+
+    /// 仅在后台明确划掉「正在播放」时调用。Select 在播放线程关闭解码和
+    /// 输出，保留曲目供桌面、锁屏和实体键手动续播，界面不等待音频收尾。
+    fn stop_from_player_card(&mut self) {
+        if self.restored { return; }
+        let Some(meta) = self.playback.media.as_deref().cloned() else {
+            if self.playback.playing { self.stop_playback(); }
+            return;
+        };
+        self.prefs.sleep_end = false;
+        self.prefs.ab = None;
+        self.prefs.audition = None;
+        self.fail_streak = 0;
+        self.keep_playback_position();
+        self.submit(Command::Select(meta));
+    }
+
     /// 停止播放并清空快照（拔卡时用）。
     pub(crate) fn stop_playback(&mut self) {
         self.prefs.sleep_end = false;
@@ -2640,11 +3026,7 @@ impl Shell {
             // 否则之后的下滑/上滑方向和惯性符号会反过来。
             Drag::SheetClose { .. } => self.sheet_p=1024,
             Drag::Modal { .. } => { self.modal_p=1024; self.route=Route::NowPlaying; },
-            Drag::HomeSwipe { .. } | Drag::Back { .. } => {
-                if let Some(s) = &mut self.surface {
-                    s.anim = Some(Spring::new(s.p, 1024, 0, self.now));
-                }
-            }
+            Drag::Window => self.cancel_switch(self.now),
             _ => {}
         }
         self.drag = Drag::None;
@@ -2661,7 +3043,7 @@ impl Shell {
     }
 
     fn cancel_app_touch(&mut self) {
-        self.with_app(self.route, |app, _host| app.touch_cancel());
+        self.with_live_app(self.route, |app, _host| app.touch_cancel());
     }
 
     // ---- 几何 ------------------------------------------------------------
@@ -2672,7 +3054,7 @@ impl Shell {
         if let Some(Some(r)) = self.with_app(Route::Home, |app, _host| app.home_slot(route)) {
             return r;
         }
-        self.with_app(route, |app, _host| app.origin()).unwrap_or(Rect {
+        self.with_live_app(route, |app, _host| app.origin()).unwrap_or(Rect {
             x: 272,
             y: 528,
             w: 112,
@@ -2701,13 +3083,10 @@ impl Shell {
         if vol { self.set_vol(v) } else { self.set_bright(v.max(5)) }
     }
 
-    fn held_surface(&self) -> bool {
-        matches!(self.drag, Drag::Back{..} | Drag::HomeSwipe{..})
-    }
-
     // ---- 动画 ------------------------------------------------------------
 
     fn start_surface_open(&mut self, route: Route, now: u64) {
+        self.return_window();
         let rect = self.app_origin(route);
         // 归档的那一帧就是用户最后看到的页面：可以直接开始转场，不用渲染快照。
         let ready = self.last_frame_for(route).is_some() || self.activate_snapshot(route);
@@ -2719,7 +3098,6 @@ impl Shell {
             self.prefetch = Some(route);
         }
         self.surface = Some(Surface {
-            axis: Edge::None,
             route,
             rect,
             p: 0,
@@ -2733,7 +3111,6 @@ impl Shell {
             self.snap_route = None;
         }
         self.surface = Some(Surface {
-            axis: Edge::None,
             route,
             rect,
             p: 1024,
@@ -2742,53 +3119,47 @@ impl Shell {
     }
 
     fn open_modal(&mut self, now: u64) {
-        self.player_link=None;
-        // 记住抽屉盖在哪个页面上面，收起时回到那里。
-        if self.route != Route::NowPlaying {
-            self.modal_from = self.route;
+        self.settle_player(1024, 0, now);
+    }
+
+    fn settle_player(&mut self, target: i32, speed: i32, now: u64) {
+        if target == 1024 {
+            self.player_link = None;
+            if self.route != Route::NowPlaying {
+                self.modal_from = self.route;
+                self.record_current(true);
+            }
         }
-        self.modal_anim = Some(Tween {
-            from: self.modal_p,
-            to: 1024,
-            t0: now,
-            dur: MODAL_MS,
-            curve: spring,
-        });
+        let duration = if speed == 0 && (target-self.modal_p).abs() == 1024 { MODAL_MS }
+            else { 112 + (target-self.modal_p).unsigned_abs() as u64 * 148 / 1024 };
+        self.modal_anim = Some(Release::timed(self.modal_p,target,speed*1024/H,now,duration));
     }
 
     fn close_modal(&mut self, now: u64) {
-        self.modal_anim = Some(Tween {
-            from: self.modal_p,
-            to: 0,
-            t0: now,
-            dur: MODAL_MS,
-            curve: ease_in_out,
-        });
+        self.settle_player(0, 0, now);
+    }
+
+    fn finish_modal(&mut self, target: i32) {
+        self.modal_anim = None;
+        self.shared_track = None;
+        self.modal_p = target;
+        self.route = if target == 1024 { Route::NowPlaying } else { self.modal_from };
+        // Register the player even if the user collapses it before ever
+        // opening Recents. Returning promotes the underlying app in turn.
+        self.record_current(true);
     }
 
     fn open_sheet(&mut self, now: u64) {
-        self.sheet_anim = Some(Tween {
-            from: self.sheet_p,
-            to: 1024,
-            t0: now,
-            dur: SHEET_MS,
-            curve: spring,
-        });
+        self.sheet_anim = Some(Release::panel(self.sheet_p, 1024, 0, now));
     }
 
+    #[cfg(test)]
     fn close_sheet(&mut self, now: u64) {
-        self.sheet_anim = Some(Tween {
-            from: self.sheet_p,
-            to: 0,
-            t0: now,
-            dur: SHEET_MS,
-            curve: ease_in_out,
-        });
+        self.sheet_anim = Some(Release::panel(self.sheet_p, 0, 0, now));
     }
 
     /// 回到桌面：当前页面缩回它的图标（播放器缩回桌面小组件的位置）。
     pub fn go_home(&mut self, now: u64) {
-        self.player_link=None;
         self.cancel_app_touch();
         self.sheet_anim = None;
         self.sheet_p = 0;
@@ -2797,6 +3168,8 @@ impl Shell {
             return;
         }
         let route = self.route;
+        self.record_current(true);
+        self.player_link=None;
         if route == Route::NowPlaying {
             self.modal_p = 0;
         }
@@ -2809,6 +3182,31 @@ impl Shell {
     /// 推进各 APP 自己的动画（列表惯性、回顶补间）。
     fn tick_apps(&mut self, now: u64) {
         self.with_app(self.route, |app, host| app.tick(host, now));
+    }
+
+    // A release has already chosen its destination. Both the final frame
+    // and a new contact must commit that decision exactly once.
+    fn finish_surface(&mut self, route: Route, opened: bool) {
+        self.surface = None;
+        self.prefetch = None;
+        self.return_window();
+        if opened {
+            self.route = route;
+            self.home_page = Self::app_page(route);
+            self.page_off = -self.home_page * W;
+            if route == Route::NowPlaying { self.modal_p = 1024; }
+        } else {
+            self.route = Route::Home;
+            if route == Route::NowPlaying { self.modal_p = 0; }
+        }
+    }
+
+    fn finish_detail(&mut self, to: i32) {
+        self.detail = None;
+        if to == W {
+            self.with_app(self.route, |app,h| app.back(h));
+            self.parent_frame = None;
+        }
     }
 
     fn tick_anims(&mut self, now: u64) {
@@ -2830,25 +3228,16 @@ impl Shell {
         if self.detail.as_ref().is_some_and(|d| d.route!=self.route) {self.detail=None;}
         if let Some(t)=self.detail.as_ref().and_then(|d| d.release) {
             if t.done(now) {
-                self.detail=None;
-                if t.to==W {
-                    self.with_app(self.route, |app,h| app.back(h));
-                    self.parent_frame=None;
-                }
+                self.finish_detail(t.to);
             } else if let Some(d)=self.detail.as_mut() { d.dx=t.value(now); }
         }
-        self.tick_apps(now);
+        self.tick_switcher(now);
+        if !self.switcher.active() { self.tick_apps(now); }
         self.input.tick(now);
         if let Some(t) = self.modal_anim {
             if t.done(now) {
-                self.modal_p = t.to;
-                self.modal_anim = None;
                 self.cancel_app_touch();
-                if t.to == 1024 {
-                    self.route = Route::NowPlaying;
-                } else {
-                    self.route = self.modal_from;
-                }
+                self.finish_modal(t.to);
             } else {
                 self.modal_p = t.value(now);
             }
@@ -2856,7 +3245,8 @@ impl Shell {
         if let Some(t) = self.sheet_anim {
             if t.done(now) {
                 self.sheet_p = t.to;
-                self.sheet_bottom = false;
+                // A bottom-corner panel must still close towards its origin.
+                if t.to == 0 { self.sheet_bottom = false; }
                 self.sheet_anim = None;
             } else {
                 self.sheet_p = t.value(now);
@@ -2874,20 +3264,7 @@ impl Shell {
             if let Some(mut a) = s.anim {
                 s.p = a.advance(now);
                 if a.done() {
-                    s.p = a.target();
-                    s.anim = None;
-                    if s.p >= 1024 {
-                        self.route = s.route;
-                        self.home_page = Shell::app_page(s.route);
-                        self.page_off = -self.home_page * W;
-                        self.surface = None;
-                    } else {
-                        self.route = Route::Home;
-                        if s.route == Route::NowPlaying {
-                            self.modal_p = 0;
-                        }
-                        self.surface = None;
-                    }
+                    self.finish_surface(s.route, a.target() >= 1024);
                 } else {
                     s.anim = Some(a);
                     self.surface = Some(s);
@@ -2895,14 +3272,15 @@ impl Shell {
             }
             self.settle_stalled_surface(now);
         }
+        if self.window_loan.is_some() && self.surface.is_none() && !self.switcher.active() {
+            self.return_window();
+        }
     }
 
-    /// 没有动画的转场层是个死状态：它不请求帧，`down()` 又忽略所有触摸，
-    /// 设备看上去就像冻住了。它出现在抬起事件丢失、或启动等待的快照一直
-    /// 没到的时候。这里把它了结掉，而不是让 shell 卡住。
+    /// 没有后续输入时也要结束丢失抬起事件或快照超时留下的静止转场。
     fn settle_stalled_surface(&mut self, now: u64) {
         let idle = now.saturating_sub(self.last_input);
-        if !self.held_surface() && self.drag != Drag::None && idle > 1200 {
+        if self.drag != Drag::None && idle > 1200 {
             // 系统弄丢了 touch-up（或手指离开了面板）。
             self.cancel_touch();
         }
@@ -2934,7 +3312,7 @@ impl Shell {
         self.apps
             .iter()
             .flatten()
-            .any(|a| a.id() == route && a.host_back())
+            .any(|a| a.id() == route && a.host_back() && (a.depth() > 0 || self.linked(route)))
     }
 
     fn app_touch_down(&mut self, route: Route, x: i32, y: i32, now: u64) -> bool {
@@ -2961,16 +3339,17 @@ impl Shell {
         let dx = x - self.tx0;
         let dy = y - self.ty0;
         let edge = self.edge;
+        let home = self.surface.map_or(self.route, |s| s.route) == Route::Home;
         let take = match edge {
             Edge::Left => dx > 14 && dx > dy.abs() + 6,
-            Edge::Bottom => dy < -12 && dy.abs() > dx.abs() + 4,
+            Edge::Bottom => dy < -12 || (!home && dx.abs()>14),
             Edge::None => false,
         };
         if !take {
             // Once a perpendicular scroll wins, a later diagonal must not steal it.
             if self.gesture_window && match edge {
                 Edge::Left => dy.abs() > 6 && dy.abs() > dx.abs(),
-                Edge::Bottom => dx.abs() > 6 && dx.abs() > dy.abs(),
+                Edge::Bottom => home && dx.abs() > 6 && dx.abs() > dy.abs(),
                 Edge::None => false,
             } {
                 self.edge = Edge::None;
@@ -3013,15 +3392,14 @@ impl Shell {
                 return true;
             }
         }
-        if self.drag == Drag::App {
-            self.cancel_app_touch();
+        if edge == Edge::Left {
+            // 首屏没有上级，后续触摸仍交给当前应用。
+            self.edge = Edge::None;
+            return false;
         }
-        self.edge = Edge::None;
-        self.pressed = None;
-        self.drag = match edge {
-            Edge::Left => Drag::Back { x0: self.tx0, p0:1024 },
-            _ => Drag::HomeSwipe { y0: self.ty0, p0:1024 },
-        };
+        let opening = self.surface.take();
+        if let Some(s) = opening { self.route = s.route; }
+        self.start_pull(opening);
         true
     }
 
@@ -3068,9 +3446,15 @@ impl Shell {
             }
             return;
         }
+        // Only a committed unlock exposes a tappable destination. A drag
+        // on the part still covered by the lock screen continues to own it.
+        if self.lock_anim.is_some_and(|t| t.to == 0) && y >= pixels(self.lock, H) {
+            self.lock_anim = None;
+            self.lock = 0;
+        }
         if self.lock > 0 || self.lock_anim.is_some() {
             self.lock_anim = None;
-            self.drag = Drag::Unlock { y0:y, p0:self.lock };
+            self.drag = Drag::Unlock { y0:y, p0:self.lock, moved:false };
             return;
         }
         // 输入浮层是模态的：它在的时候所有触摸都归它，APP 与系统手势都不响应。
@@ -3079,9 +3463,14 @@ impl Shell {
             self.drag = Drag::None;
             return;
         }
-        if self.sheet_anim.take().is_some() {
-            self.drag = Drag::SheetClose { y0:y, p0:self.sheet_p };
-            return;
+        if let Some(t) = self.sheet_anim.take() {
+            if t.to == 0 && !self.sheet_rect().contains(x, y) {
+                self.sheet_p = 0;
+                self.sheet_bottom = false;
+            } else {
+                self.drag = Drag::SheetClose { y0:y, p0:self.sheet_p };
+                return;
+            }
         }
         if self.sheet_p > 0 {
             let sr = self.sheet_rect();
@@ -3092,26 +3481,41 @@ impl Shell {
             self.drag = Drag::SheetClose { y0: y, p0: self.sheet_p };
             return;
         }
+        if let Some(t) = self.detail.as_ref().and_then(|d| d.release) {
+            // The exposed seam can be caught in either direction. Outside
+            // the seam, let the new tap reach the committed destination.
+            if !self.detail.as_ref().is_some_and(|d| (x-d.dx).abs() <= 36) {
+                self.finish_detail(t.to);
+            }
+        }
         if let Some(d)=&mut self.detail {
             d.release=None;
             self.drag=Drag::Detail{x0:x-d.dx};
             return;
         }
-        if let Some(s) = &mut self.surface {
-            let p0 = s.p.clamp(0,1024);
-            self.drag = match s.axis {
-                Edge::Left => Drag::Back{x0:x,p0},
-                Edge::Bottom => Drag::HomeSwipe{y0:y,p0},
-                Edge::None => return,
-            };
-            s.anim = None;
-            return;
+        if self.switch_down(x,y) { return; }
+        if let Some(s) = self.surface {
+            if y>=H-44 && s.p>0 && s.anim.is_some() {
+                self.edge=Edge::Bottom;
+                self.drag=Drag::Pending;
+                return;
+            }
+            // Do not discard a second DOWN while waiting for a cold launch
+            // frame. A tap on the exposed desktop can still pick another icon.
+            let opening = s.anim.map_or(true, |a| a.target() == 1024);
+            let on_window = if s.p == 0 { s.rect } else { s.window() }.contains(x, y);
+            self.finish_surface(s.route, opening && on_window);
         }
-        if self.modal_anim.take().is_some() {
-            self.route = Route::NowPlaying;
-            self.modal_p = self.modal_p.clamp(0,1024);
-            self.begin_player_drag(y,now);
-            return;
+        if let Some(t) = self.modal_anim.take() {
+            // Keep the handle draggable, dispatch other contacts to the
+            // page selected on release instead of spending them on the sheet.
+            if self.player_can_collapse() && (y - self.player_top()).abs() <= STATUS_H {
+                self.route = Route::NowPlaying;
+                self.modal_p = self.modal_p.clamp(0,1024);
+                self.begin_player_drag(y,now);
+                return;
+            }
+            self.finish_modal(t.to);
         }
         // 从状态栏开始的拖动会把快捷面板拉下来。
         if y < STATUS_H || (self.prefs.get("corners")==1&&y>=H-44&&(x<80||x>400)) {
@@ -3121,12 +3525,15 @@ impl Shell {
         // 边缘手势不抢触摸，只等方向意图：从边缘附近开始的纵向滚动仍然是
         // 滚动。非 Home 路由一律记下 watcher —— 即使接下来由 APP 接管触摸，
         // “右滑返回 / 上滑回桌面”也始终是系统手势。
-        if self.route != Route::Home {
-            if y >= H - 44 {
-                self.edge = Edge::Bottom;
-            } else if x < 44 {
-                self.edge = Edge::Left;
+        if y >= H-44 && (self.route != Route::Home ||
+            self.apps.iter().flatten().any(|a|a.id()==Route::Home && a.desktop_gesture())) {
+            self.edge=Edge::Bottom;
+            if y>=H-24 && (x-W/2).abs()<=74 {
+                self.drag=Drag::Pending;
+                return;
             }
+        } else if self.route != Route::Home && x < 44 {
+            self.edge=Edge::Left;
         }
         // 音乐库的分段控件与宿主返回热区重叠，必须先让它接收头部触摸；
         // 其他 APP（尤其设置页）的 touch_down 会把空白头部也当作滚动区域
@@ -3195,7 +3602,7 @@ impl Shell {
         }
         let dx = x-self.tx0;
         let dy = y-self.ty0;
-        if self.drag == Drag::Pending {
+        if self.drag == Drag::Pending && self.edge != Edge::Bottom {
                 let from_bottom = self.prefs.get("corners")==1 && self.ty0>=H-44
                     && (self.tx0<80 || self.tx0>400);
                 if (self.ty0<STATUS_H && dy>6) || (from_bottom && dy< -6) {
@@ -3206,7 +3613,7 @@ impl Shell {
                     && self.app_drag_begin(self.ty0, y, now)
                 {
                     self.drag = Drag::App;
-                } else if self.route == Route::NowPlaying && dy > 8 && dy > dx.abs() {
+                } else if self.route == Route::NowPlaying && self.player_can_collapse() && dy > 8 && dy > dx.abs() {
                     self.drag = Drag::Modal {
                         y0: self.ty0,
                         p0: self.modal_p,
@@ -3223,27 +3630,17 @@ impl Shell {
             self.with_app(self.route, |app, host| app.touch_move(host,x,y,now));
         }
         match self.drag {
-            Drag::HomeSwipe{p0,..} | Drag::Back{p0,..} => {
-                let (axis,p) = match self.drag {
-                    Drag::Back{x0,..} => (Edge::Left,follow(p0,x0-x,W)),
-                    Drag::HomeSwipe{y0,..} => (Edge::Bottom,follow(p0,y-y0,H)),
-                    _ => unreachable!(),
-                };
-                if let Some(s) = &mut self.surface {
-                    s.p=p;
-                } else if self.route != Route::Home {
-                    self.surface = Some(Surface {
-                        axis, route:self.route, rect:Rect{x:0,y:0,w:W,h:H}, p, anim:None,
-                    });
-                    if self.route == Route::NowPlaying { self.modal_p=0; }
-                    self.route = Route::Home;
-                }
-            }
+            Drag::Window => self.switch_move(dx,dy,now),
             Drag::Detail{x0} => if let Some(d)=&mut self.detail {d.dx=(x-x0).clamp(0,W)},
             Drag::SheetOpen{y0} => self.move_sheet(0,y-y0),
             Drag::SheetClose{y0,p0} => self.move_sheet(p0,y-y0),
             Drag::Modal{y0,p0,..} => self.modal_p=follow(p0,y0-y,H),
-            Drag::Unlock{y0,p0} => self.lock=follow(p0,y-y0,H),
+            Drag::Unlock{y0,p0,moved} => {
+                self.lock = follow(p0,y-y0,H);
+                if !moved && (dy.abs() >= 12 || dx.abs() >= 12) {
+                    self.drag = Drag::Unlock{y0,p0,moved:true};
+                }
+            }
             Drag::Chip{id:IconId::Quick(10),..} => self.wheel_move(x,y),
             Drag::Slide{active:false,..} | Drag::Chip{..}
                 if dy.abs()>7 && dy.abs()>dx.abs() => {
@@ -3314,23 +3711,19 @@ impl Shell {
                     (before,app.depth())
                 });
                 if let Some((from,to))=levels {
-                    if to>from && route==self.route && route!=Route::Clock {
+                    // Settings owns the source for its internal back gesture.
+                    if to>from && route==self.route && route==Route::Settings {
+                        self.parent_frame=None;
+                    } else if to>from && route==self.route && route!=Route::Clock {
                         self.parent_frame=self.last_frame_for(route).map(|buf|(route,to,buf.clone()));
                     } else if to<from { self.parent_frame=None; }
                 }
             }
             Drag::Detail{..} => if let Some(d)=&mut self.detail {
                 let to=if finish(d.dx,gvx,W/3) {W} else {0};
-                d.release=Some(Tween{from:d.dx,to,t0:now,dur:185,curve:ease_out});
+                d.release = Some(Release::glide(d.dx, to, gvx, now));
             },
-            Drag::HomeSwipe { .. } | Drag::Back { .. } => {
-                if let Some(s) = &mut self.surface {
-                    let (v,extent) = if s.axis==Edge::Left {(gvx,W)} else {(-gvy,H)};
-                    let d = pixels(1024-s.p,extent);
-                    let target = if finish(d,v,extent/3) {0} else {1024};
-                    s.anim = Some(Spring::new(s.p,target,-v*64000/extent,now));
-                }
-            }
+            Drag::Window => self.switch_up(x-self.tx0,y-self.ty0,now),
             Drag::SheetOpen { .. } | Drag::SheetClose { .. } => {
                 let (v,extent) = if self.sheet_bottom {(-gvy,H)} else {(gvy,SHEET_H)};
                 let d = pixels(self.sheet_p,extent);
@@ -3338,37 +3731,26 @@ impl Shell {
                     || matches!(drag,Drag::SheetClose{p0,..} if p0<512);
                 let open = if opening {finish(d,v,extent*2/5)}
                     else {!finish(extent-d,-v,extent*2/5)};
-                if open { self.open_sheet(now) } else { self.close_sheet(now) }
+                self.sheet_anim = Some(Release::panel(
+                    self.sheet_p, if open { 1024 } else { 0 }, v*1024/extent, now,
+                ));
             }
             Drag::Modal { .. } => {
                 if finish(pixels(1024-self.modal_p,H),gvy,H/3) {
-                    self.close_modal(now);
+                    if self.player_can_collapse() { self.settle_player(0, -gvy, now); }
                 } else {
-                    self.open_modal(now);
+                    self.settle_player(1024, -gvy, now);
                 }
             }
             Drag::Slide { vol,rect,active:false } => self.set_sheet_slider(vol,rect,x),
             Drag::Slide { .. } => {}
             Drag::Unlock { .. } => {
-                if matches!(drag,Drag::Unlock{p0:1024,..}) && self.lock==1024 && self.playback.is_loaded() && self.prefs.get("card")==1 && (y-self.ty0).abs()<20
+                if matches!(drag,Drag::Unlock{p0:1024,moved:false,..}) && self.lock==1024 && self.playback.is_loaded() && self.prefs.get("card")==1 && (y-self.ty0).abs()<20
                     && (x-self.tx0).abs()<20 && (535..617).contains(&y) && now.saturating_sub(self.t_down)<500 {
                     match x { 50..=171=>self.prev_track(), 180..=300=>self.toggle_play(), 310..=430=>self.next_track(), _=>{} }
-                } else if finish(pixels(1024-self.lock,H),-gvy,H/3) {
-                    self.lock_anim = Some(Tween {
-                        from: self.lock,
-                        to: 0,
-                        t0: now,
-                        dur: 320,
-                        curve: ease_out,
-                    });
                 } else {
-                    self.lock_anim = Some(Tween {
-                        from: self.lock,
-                        to: 1024,
-                        t0: now,
-                        dur: 260,
-                        curve: ease_out,
-                    });
+                    let target = if finish(pixels(1024-self.lock,H),-gvy,H/3) { 0 } else { 1024 };
+                    self.lock_anim = Some(Release::glide(self.lock, target, gvy*1024/H, now));
                 }
             }
             Drag::Chip { rect, id } => {
@@ -3381,12 +3763,10 @@ impl Shell {
             }
             Drag::None | Drag::Pending => {}
         }
-        // 状态栏点按：APP 自己不处理就离开它回桌面（iOS 风格）。
-        if pending && fire.is_none() && y < STATUS_H && self.sheet_p == 0 {
-            if self.route != Route::Home && !self.app_status_tap(now) {
-                self.go_home(now);
-            }
+        if pending && fire.is_none() && self.ty0 < STATUS_H && y < STATUS_H && self.sheet_p == 0 {
+            self.app_status_tap(now);
         }
+        self.edge=Edge::None;
         self.drag = Drag::None;
         if let Some(id) = fire {
             self.fire(id, now);
@@ -3396,15 +3776,8 @@ impl Shell {
     /// 宿主自己拥有的点按：标准页头的返回键、快捷面板里的行与开关。
     fn fire(&mut self, id: IconId, now: u64) {
         match id {
-            // APP 有二级页面时先退一级，退到底才回桌面。
             IconId::Back => {
-                let route = self.route;
-                let kept = self
-                    .with_app(route, |app, host| app.back(host))
-                    .unwrap_or(false);
-                if !kept {
-                    self.go_home(now);
-                }
+                self.with_app(self.route, |app, host| app.back(host));
             }
             IconId::Mini => self.open_player(now),
             IconId::PlayPause => self.toggle_play(),
@@ -3424,12 +3797,22 @@ impl Shell {
     }
 
     pub(crate) fn draw_frame(&mut self,c:&mut Canvas,font:&mut Text,now:u64,
-            target:Option<(usize,&mut seek_pages::SeekPages)>) {
+            mut target:Option<(usize,&mut seek_pages::SeekPages)>) {
         self.draw_serial = self.draw_serial.wrapping_add(1);
         self.diag_capture_us = 0;
         self.now = now;
         self.poll_playback();
+        if self.opening_library() {
+            self.with_live_app(Route::Library, |app, host| app.prepare_launch(host, font));
+        }
         self.tick_anims(now);
+        if self.modal_p == 0 || self.modal_p == 1024 {
+            self.shared_track = None;
+            if !self.shared_label.is_empty() { self.shared_label = Vec::new(); }
+        } else if self.shared_track.is_none() {
+            self.shared_track = Some(self.mini_source_visible()
+                && self.apps.iter().flatten().filter(|a| a.id() == Route::NowPlaying).all(|a| a.can_morph()));
+        }
         if self.route == Route::NowPlaying && self.modal_p == 0 && self.surface.is_none()
             && self.modal_anim.is_none() && !matches!(self.drag,Drag::Modal{..}) {
             self.modal_p = 1024;
@@ -3441,13 +3824,16 @@ impl Shell {
             }
             self.saver_since=None;
         }
-        if let Some((page,damage))=target {
-            if damage.try_paint(page,self,c,font) {return;}
+        if let Some((page,damage))=target.as_mut() {
+            if damage.try_paint(*page,self,c,font) {return;}
         }
+        let mut sheet_base = false;
         let fully_locked = self.lock >= 1024 && self.lock_anim.is_none();
         let t_base = std::time::Instant::now();
         if fully_locked {
             // 锁屏底下不用画
+        } else if self.switcher.active() {
+            self.draw_switcher(c,font);
         } else if let Some(mut d)=self.detail.take() {
             if d.frame.is_empty() {
                 d.frame=vec![0;(W*H) as usize];
@@ -3464,26 +3850,7 @@ impl Shell {
             detail_pixels(c,previous.map(Vec::as_slice),&d.frame,d.dx,self.th.bg);
             self.detail=Some(d);
         } else if let Some(s) = self.surface {
-            // 转场底下的桌面是静止的：每次转场只渲染一次。
-            if self.home_snap.is_none() {
-                self.render_home_snapshot(font);
-            }
-            if let Some(hs) = self.home_dim_snap.as_ref().or(self.home_snap.as_ref()) {
-                // The opaque center is copied from the foreground exactly once.
-                // Keep the backdrop under the antialiased corners and rim.
-                let p = s.p.clamp(0,1024);
-                let r = lerp_rect(Rect { x:0, y:0, w:W, h:H }, s.rect, 1024-p);
-                if s.axis == Edge::None && (self.last_frame_for(s.route).is_some() ||
-                    (self.snap_route == Some(s.route) && self.snap.is_some())) {
-                    let edge = (40*(1024-p)/1024).max(2) + 2;
-                    c.blit_around(hs, r.x+edge, r.y+edge, r.w-2*edge, r.h-2*edge);
-                } else if s.axis==Edge::Left && (self.last_frame_for(s.route).is_some() ||
-                    (self.snap_route==Some(s.route) && self.snap.is_some())) {
-                    c.blit_at(hs,W as usize,0,0,pixels(1024-p,W),H,255);
-                } else {
-                    c.blit(hs, W as usize);
-                }
-            }
+            self.ensure_backdrop(font);
             self.draw_surface(c, font, s);
         } else {
             // 播放器抽屉底下画它被拉起时的那一页；抽屉全开时底下不用画。
@@ -3495,7 +3862,7 @@ impl Shell {
                 };
                 // Only compose the visible rows of the frozen underlay. The
                 // drawer covers everything below its 44px rounded lip.
-                let visible = (pixels(1024-self.modal_p,H) + 44).clamp(0,H);
+                let visible = (self.player_top() + 44).clamp(0,H);
                 let covered = self.modal_anim.is_some() || self.modal_p>0
                     || self.sheet_anim.is_some() || self.sheet_p>0;
                 let base = if under == Route::Home {
@@ -3507,8 +3874,14 @@ impl Shell {
                 // 桌面图层被回收或正在补字时，前台应用仍须响应输入并实时绘制。
                 // 桌面本身也要回到 draw，才能重建图层或走低内存实时绘制。
                 if let Some(buf) = base.filter(|_| covered || self.lock > 0) {
-                    c.blit_rows(buf,W as usize,0,visible);
-                    if under!=Route::Home {Self::clear_frozen_chrome(c,buf,0,0);}
+                    if self.sheet_p > 0 && self.modal_p == 0 && self.lock == 0 && buf.len() == (W*H) as usize {
+                        // Fuse both background passes before writing the device page.
+                        self.paint_sheet_base(c, buf, under != Route::Home);
+                        sheet_base = true;
+                    } else {
+                        c.blit_rows(buf,W as usize,0,visible);
+                        if under!=Route::Home {Self::clear_frozen_chrome(c,buf,0,0);}
+                    }
                 } else {
                     self.draw_app(under, c, font, now);
                 }
@@ -3525,11 +3898,9 @@ impl Shell {
                 self.home_snap.is_some(), self.modal_p, self.sheet_p, self.detail.is_some()
             );
         }
-        if self.surface.is_some_and(|s|s.axis==Edge::Left) {
-            c.rect(0,0,W,STATUS_H,self.th.bg);
-        }
         if self.sheet_p > 0 && self.lock == 0 {
-            self.draw_sheet_overlay(c, font);
+            let strip = target.and_then(|(page, damage)| damage.slider_strip(page));
+            self.draw_sheet_overlay(c, font, strip, sheet_base);
         }
         if let Some((kind, until)) = self.hud {
             if now < until {
@@ -3564,7 +3935,7 @@ impl Shell {
         } else if self.sheet_p == 0 {
             self.draw_status_bar(c, font);
         }
-        if self.sheet_p==0 && self.lock==0 { self.draw_home_indicator(c); }
+        if self.sheet_p==0 && self.lock==0 && self.switcher.fixed_grip() && self.surface.is_none() { self.draw_home_indicator(c); }
         // 关机页盖在所有东西之上。
         if let Some(pos) = self.power {
             self.draw_power(c, font, pos);
@@ -3573,8 +3944,8 @@ impl Shell {
 
     fn draw_home_indicator(&self,c:&mut Canvas) {
         let photo=self.lock>0 || self.on_wallpaper();
-        c.rrect_alpha((W-PILL_W)/2,HOME_PILL_Y-3,PILL_W,PILL_H,2,
-                     if photo {0xffff} else {self.th.text},if photo {210}else{150});
+        c.rrect_alpha((W-PILL_W)/2,HOME_PILL_Y-3,PILL_W,PILL_H,3,
+                     if photo {crate::canvas::WHITE} else {self.th.text},if photo {210}else{150});
     }
 
     /// 滑动关机页：暗底 + 一条带圆钮的滑轨。
@@ -3603,6 +3974,10 @@ impl Shell {
     pub fn set_dark(&mut self, dark: bool) {
         self.th = if dark { Theme::dark() } else { Theme::light() };
         self.th.accent=self.accent();
+        if self.art.as_ref().and_then(|a| a.fallback).is_some_and(|p| p != self.prefs.get("paper")) {
+            self.art = None;
+            self.cover_revision = self.cover_revision.wrapping_add(1);
+        }
         self.home_retry = None;
         self.home_snap = None;
         self.home_dim_snap = None;
@@ -3610,6 +3985,8 @@ impl Shell {
         self.snap_route = None;
         self.snap_cache.clear();
         self.snap_retry.clear();
+        self.switcher.trim();
+        self.window_loan = None;
         self.last_frames.clear();
         // 让各 APP 丢掉按旧配色渲染的缓存。
         self.each_app(|app, _host| app.on_theme_changed());
@@ -3662,7 +4039,7 @@ impl Shell {
 }
 
 // Keep the blend in cached memory. The mapped framebuffer is write-only here.
-fn detail_pixels(c:&mut Canvas, parent:Option<&[u16]>, child:&[u16], dx:i32, bg:u16) {
+fn detail_pixels(c:&mut Canvas, parent:Option<&[Pixel]>, child:&[Pixel], dx:i32, bg:Pixel) {
     let dx=dx.clamp(0,W);
     let alpha=((W-dx)*55/W) as u32;
     let Some(out)=c.contiguous_full(W as usize,H as usize) else {
@@ -3702,7 +4079,7 @@ fn detail_pixels(c:&mut Canvas, parent:Option<&[u16]>, child:&[u16], dx:i32, bg:
 fn detail_matches_padded_renderer() {
     let w=W as usize;
     let h=H as usize;
-    let src:Vec<_>=(0..w*h).map(|i|i.wrapping_mul(9137) as u16).collect();
+    let src:Vec<_>=(0..w*h).map(|i|i.wrapping_mul(9137) as Pixel).collect();
     let child:Vec<_>=src.iter().copied().rev().collect();
     let mut a=vec![0;w*h];
     let mut b=vec![0;(w+1)*h];

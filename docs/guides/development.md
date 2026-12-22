@@ -68,10 +68,10 @@ docker build --platform linux/amd64 -t r3tool r3tool
 docker build --platform linux/amd64 -t r3rust r3rust
 sh r3rust/build.sh hello
 sh r3rust/build.sh player
-file r3rust/out/r3player
+file r3rust/out/rgb666/r3player666
 ```
 
-[build.sh](../../r3rust/build.sh) 只编译所选二进制，`hello` 可选。预期 `file` 返回 ELF 32-bit、LSB、MIPS32 rel2 和 statically linked。脚本只写本机产物。Dockerfile 的 nightly 随时间变化，`--locked` 只约束 Cargo 依赖。
+[build.sh](../../r3rust/build.sh) 只编译所选二进制，`hello` 可选。不传参数、传 `player` 或沿用 `rgb666` 都编译同一个 RGB666 播放器，只输出到 `r3rust/out/rgb666/r3player666`。宿主预览、单测与真机共用 XRGB8888 画布，Cargo 无需显示特性参数。通过 [ADB 更新播放器](device.md#通过-adb-更新播放器)。预期 `file` 返回 ELF 32-bit、LSB、MIPS32 rel2 和 statically linked。脚本只写本机产物。Dockerfile 的 nightly 随时间变化，`--locked` 只约束 Cargo 依赖。
 
 ### 已有的开发容器
 
@@ -79,8 +79,7 @@ file r3rust/out/r3player
 
 ```sh
 docker exec -e CARGO_NET_OFFLINE=true -e RUSTC_BOOTSTRAP=1 \
-  -e CARGO_TARGET_DIR=/tmp/r3-cross -e CARGO_PROFILE_RELEASE_LTO=off \
-  -e CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 -e CARGO_PROFILE_RELEASE_INCREMENTAL=true \
+  -e CARGO_TARGET_DIR=/tmp/r3-cross \
   r3-perf95 sh -ec '
   export PATH=/opt/mipsel-linux-muslsf-cross/bin:$PATH
   export CC_mipsel_unknown_linux_musl=mipsel-linux-muslsf-gcc
@@ -99,6 +98,34 @@ docker exec -e CARGO_NET_OFFLINE=true -e RUSTC_BOOTSTRAP=1 \
 | 列表和文件 | [音乐库](../../r3rust/player/src/shell/apps/library/)、[文件管理](../../r3rust/player/src/shell/apps/shelf.rs)、[扫描](../../r3rust/player/src/card_scan.rs)、[标签](../../r3rust/player/src/metadata.rs) |
 | 播放与输出 | [状态与命令](../../r3rust/player/src/media.rs)、[服务](../../r3rust/player/src/playback.rs)、[音频线程](../../r3rust/player/src/audio.rs)、[DAC](../../r3rust/player/src/dac.rs)、[蓝牙](../../r3rust/player/src/bluetooth.rs) |
 | 设置与硬件 | [设置页面](../../r3rust/player/src/shell/apps/settings/)、[偏好](../../r3rust/player/src/shell/preferences.rs)、[板级状态](../../r3rust/player/src/shell/board.rs)、[面板电源](../../r3rust/player/src/panel_power.rs) |
+
+### 本地歌曲默认封面
+
+「设置 → 外观与显示 → 壁纸与图标 → 壁纸」提供五款壁纸。主屏壁纸决定无内嵌封面时的默认图。锁屏单独选择跟随主屏或纯色，不改变歌曲封面。「跟随唱片」优先使用曲目配色，缺图时取紫红唱机封面的天空和暗部。切换时保留真实封面，更新默认缩略图和歌曲行缓存。
+
+| 主屏壁纸 | 偏好编号 | 图集位置（从 0 起） |
+| --- | --- | --- |
+| 暮光湖 | 0 | 0 |
+| 纯黑 | 2 | 1 |
+| 潮汐 | 3 | 2 |
+| 跟随唱片 | 4 | 3 |
+| 松影 | 5 | 4 |
+
+旧版主屏和锁屏的编号 1 已停用。开机和恢复备份时主屏回到暮光湖，锁屏改为跟随主屏。锁屏纯色沿用编号 2。[菜单行](../../r3rust/player/src/shell/apps/settings/catalog.rs)和[封面图集](../../r3rust/player/src/shell/artwork.rs)按 `PAPER_IDS` 映射，避免把旧设备的编号当作新列表下标。
+
+### 从高清源重建原生资源
+
+普通 Cargo 构建直接读取 [assets](../../r3rust/player/assets/)。只有重新制作资源时才需要 Node、Chrome 和 `playwright-core`。在仓库根目录执行以下命令。生成器使用无头 Chrome 的离线空白页，读取本地素材。跨浏览器版本的光栅化会有差异，本轮使用 Node 20.20.2、playwright-core 1.62.1 和 Chrome 159.0.8154.110。
+
+```sh
+node r3rust/tools/native-art.cjs
+node r3rust/tools/native-art.cjs --check
+```
+
+- [生成器](../../r3rust/tools/native-art.cjs)从[湖景原图](../prototype/src/assets/art-4237e3f3e3.jpg)生成 480 × 720 的 `lake.rgb`。桌面组件和快捷面板使用独立的 240 × 360 玻璃纹理。潮汐、松影和唱片渐变继续由原生画布计算。
+- [图标工具](../../r3rust/tools/native-icons.cjs)读取原型 SVG 和插孔样式。12 枚应用图标各有三种材质，按目标边长的四倍采样再缩小。主图为 120 像素，后台、设置预览和听书插图分别按 34、47 和 172 像素单独生成。表盘不含指针。两枚插孔各为 80 像素。
+- [五张黑胶原图](../../r3rust/tools/vinyl/)按偏好编号命名，各为 1254 × 1254。分别缩至 336 × 336 后按上表拼成 `local-art.rgb`，共 1,693,440 字节，圆角由界面绘制。
+- `.rgb` 是逐行 RGB888，无头无填充。`.tile` 在全部 RGB 三元组后附加独立的 A8 平面，图集先按材质再按应用排列。播放器从原始文件直接嵌入 8 位通道。湖景和玻璃纹理在编译期展开成只读 XRGB8888 像素，图标和封面在绘制时解包。面板取每个通道的高六位。
 
 ## 5. 版本与归档
 

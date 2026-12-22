@@ -55,8 +55,7 @@ static void R3_STEADY(R3Eq *eq, R3_SAMPLE *pcm, int frames)
             for (ch = 0; ch < 2; ++ch) {
                 float y = x[i][ch];
                 if (y < 1e-15f && y > -1e-15f) y = 0.0f;
-                y = r3_soft_clip(y * (1.0f/R3_UNIT)) * R3_UNIT;
-                pcm[2*i+ch] = (R3_SAMPLE)(y >= 0.0f ? y + 0.5f : y - 0.5f);
+                pcm[2*i+ch] = (R3_SAMPLE)r3_quantize(y * eq->output_gain, R3_UNIT);
             }
         }
         pcm += 2*count;
@@ -122,8 +121,7 @@ void R3_PROCESS(void *p, R3_SAMPLE *pcm, int frames, int channels)
             if (x < 1e-15f && x > -1e-15f) {
                 x = 0.0f;
             }
-            x = r3_soft_clip(x * (1.0f/R3_UNIT)) * R3_UNIT;
-            fr[ch] = (R3_SAMPLE)(x >= 0.0f ? x + 0.5f : x - 0.5f);
+            fr[ch] = (R3_SAMPLE)r3_quantize(x * eq->output_gain, R3_UNIT);
         }
     }
 }

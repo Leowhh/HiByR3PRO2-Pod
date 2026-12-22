@@ -271,6 +271,7 @@ fn worker(rx: mpsc::Receiver<Command>, state: Arc<SharedState>) {
             }
             if !holding {
                 let pos = a.pos_frames.load(Ordering::Relaxed);
+                state.path_flags.store(a.path_flags.load(Ordering::Acquire),Ordering::Release);
                 state.peaks.publish(&a.peaks);
                 state.pos.store(pos, Ordering::Relaxed);
                 if let Some((_, _, request)) = release {

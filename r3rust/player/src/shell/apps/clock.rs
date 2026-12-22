@@ -1,11 +1,12 @@
 //! Clock, sleep timer and civil time editor. All dimensions are device pixels.
+use crate::canvas::Pixel;
 use super::{home::bold, icons::symbol};
 use crate::{
-    canvas::{blend565, rgb, Canvas},
+    canvas::{blend_pixel, rgb, Canvas},
     font::Text,
     motion::{ease_out, fling_dist, ScrollState, Tween},
     shell::{
-        app::App, draw_switch, timepiece as time, zones, Action, Rect, Route, Shell,
+        app::App, draw_switch, timepiece as time, zones, Action, Rect, Route, Shell, H, W,
     },
 };
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -20,8 +21,34 @@ const STEP: i32 = 69;
 const MID: i32 = 386;
 const CITY: i32 = 78;
 const MAX: i32 = 48 * CITY - (686 - 120);
+
+// The analogue dial is refreshed at launch. Its surrounding text only
+// changes with the local date, zone or timer. A digital face also shows HH:MM.
+#[derive(Clone, Copy, PartialEq)]
+struct FaceStamp {
+    period: i64,
+    zone: i32,
+    digital: bool,
+    hour24: bool,
+    dark: bool,
+}
+impl FaceStamp {
+    fn new(h: &Shell, wall: i64) -> Self {
+        let zone = zone(h);
+        let digital = h.prefs.get("clockFace") == 1;
+        let local = wall + zones::offset(zone, wall) as i64;
+        Self {
+            period: local.div_euclid(if digital { 60 } else { 86400 }),
+            zone,
+            digital,
+            hour24: h.prefs.get("clock24") != 0,
+            dark: h.th.dark,
+        }
+    }
+}
 pub struct ClockApp {
     page: Page,
+    face_stamp: Option<FaceStamp>,
     settings: bool,
     direct: bool,
     wake: Option<u64>,
@@ -72,13 +99,13 @@ fn remaining(h: &Shell, now: u64) -> String {
         format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
     }
 }
-fn face(c: &mut Canvas, y: i32, r: i32, [h, m, s]: [i32; 3], rim: u16) {
+fn face(c: &mut Canvas, y: i32, r: i32, [h, m, s]: [i32; 3], rim: Pixel) {
     let black = rgb(24, 24, 22);
     let red = rgb(248, 78, 30);
     c.circle_aa(240, y, r + 5, rim);
     c.circle_aa(240, y, r, rgb(251, 251, 249));
     let dial = super::dial::Dial{x:240,y,phase:0};
-    let mut stroke = |a: i32, i: i32, o: i32, w: i32, ink: u16| {
+    let mut stroke = |a: i32, i: i32, o: i32, w: i32, ink: Pixel| {
         dial.hand(c,a,i*r*1024/100,o*r*1024/100,w*1024,ink)
     };
     for i in 0..60 {
@@ -98,6 +125,7 @@ impl ClockApp {
     pub fn new() -> Self {
         Self {
             page: Page::Face,
+            face_stamp: None,
             settings: false,
             direct: false,
             wake: None,
@@ -117,6 +145,7 @@ impl ClockApp {
     fn open(&mut self, h: &Shell, p: Page) {
         self.touch_cancel();
         self.snap = [None; 2];
+        self.face_stamp = None;
         self.page = p;
         self.wake = None;
         self.fade = None;
@@ -311,7 +340,7 @@ impl ClockApp {
         .enumerate()
         {
             let y = 504 + i as i32 * 84;
-            c.rect(25, y, 430, 1, blend565(t.bg, t.rim, 45));
+            c.rect(25, y, 430, 1, blend_pixel(t.bg, t.rim, 45));
             symbol(
                 c,
                 ic,
@@ -491,7 +520,7 @@ impl ClockApp {
                     [0, 344, 432, 510][i],
                     424,
                     1,
-                    blend565(t.surf, t.rim, 36),
+                    blend_pixel(t.surf, t.rim, 36),
                 )
             }
             f.draw(c, 41, y + 9, label, 24., t.text, 255);
@@ -560,7 +589,7 @@ impl ClockApp {
                 255,
             );
             f.draw_right(c, 445, y + 8, &gmt(diff), 21., t.text2, 255);
-            c.rect(73, top + CITY - 1, 374, 1, blend565(t.bg, t.rim, 34));
+            c.rect(73, top + CITY - 1, 374, 1, blend_pixel(t.bg, t.rim, 34));
         }
         c.clear_clip();
         c.rrect(
@@ -579,7 +608,7 @@ impl ClockApp {
             c.rrect(151, 126, 178, 174, 26, t.surf);
             c.rrect(151, 126, 178, 51, 23, rgb(226, 75, 56));
             c.rect(151, 151, 178, 26, rgb(226, 75, 56));
-            f.draw_center(c, 0, 480, 160, &format!("{yr} 年 {m} 月"), 21., 0xffff, 255);
+            f.draw_center(c, 0, 480, 160, &format!("{yr} 年 {m} 月"), 21., crate::canvas::WHITE, 255);
             f.draw_center(c, 0, 480, 266, &d.to_string(), 78., t.text, 255);
         } else {
             face(c, 213, 85, [hh, mm, ss], t.surf3)
@@ -631,6 +660,41 @@ impl App for ClockApp {
     fn id(&self) -> Route {
         Route::Clock
     }
+    fn refresh_launch_frame(&self, h: &mut Shell, id: u8) -> bool {
+        // A direct sleep shortcut can have depth zero too. Never take its
+        // image (or one with a linked back button) for the clock icon.
+        if id != 3 || self.page != Page::Face || self.settings || self.direct
+            || self.fade.is_some() || h.linked(Route::Clock) || h.prefs.sleeping()
+        {
+            return false;
+        }
+        let wall = h.wall();
+        let key = FaceStamp::new(h, wall);
+        if self.face_stamp != Some(key) {
+            return false;
+        }
+        let frame = if let Some((_, frame)) = h.last_frames.iter_mut().find(|(r, _)| *r == Route::Clock) {
+            // A clean launch window may still contain an older capture.
+            if h.snap_route == Some(Route::Clock) {
+                h.snap_route = None;
+            }
+            frame.raw_mut()
+        } else if h.snap_route == Some(Route::Clock) {
+            h.snap.as_mut()
+        } else {
+            h.snap_cache.iter_mut().find(|(r, _)| *r == Route::Clock).map(|(_, buf)| buf)
+        };
+        let Some(frame) = frame.filter(|buf| buf.len() == (W * H) as usize) else {
+            return false;
+        };
+        if !key.digital {
+            let mut c = Canvas::new(frame, W as usize, W, H);
+            c.rect(93, 132, 295, 295, h.th.bg);
+            let [_, _, _, hours, minutes, seconds] = time::parts(key.zone, wall);
+            face(&mut c, 279, 141, [hours, minutes, seconds], h.th.surf3);
+        }
+        true
+    }
     fn shortcut(&mut self, h: &mut Shell, id: u8, _: u64) {
         self.settings = id >= 100;
         self.direct = matches!(id, 25 | 34 | 125 | 134);
@@ -654,7 +718,7 @@ impl App for ClockApp {
     fn draw_parent(&mut self, h: &mut Shell, c: &mut Canvas, f: &mut Text, now: u64) {
         // Reconstruct the current parent once per gesture. Saving an editor
         // may have changed both the time and the theme since entry.
-        if self.settings && self.depth() == 1 {
+        if self.settings && self.depth() == 1 && h.resident(Route::Settings) {
             h.with_app(Route::Settings, |a, h| a.draw(h, c, f, now));
         } else {
             let mut parent = ClockApp::new();
@@ -664,14 +728,14 @@ impl App for ClockApp {
             parent.draw(h, c, f, now);
         }
     }
-    fn back_begin(&mut self, _: &mut Shell, _: i32) -> bool {
-        self.depth() > 0
+    fn back_begin(&mut self, h: &mut Shell, _: i32) -> bool {
+        self.depth() > 0 || h.linked(Route::Clock)
     }
     fn back(&mut self, h: &mut Shell) -> bool {
         match self.page {
             Page::Face => return false,
             Page::Edit(_) | Page::Zones => self.open(h, Page::Date),
-            _ if self.settings => {
+            _ if self.settings && h.resident(Route::Settings) => {
                 self.touch_cancel();
                 h.route = Route::Settings;
                 h.parent_frame = None;
@@ -780,6 +844,7 @@ impl App for ClockApp {
     }
     fn draw(&mut self, h: &mut Shell, c: &mut Canvas, f: &mut Text, now: u64) {
         let t = h.th;
+        let hits = f.pending_hits();
         let title = match self.page {
             Page::Face => "时钟",
             Page::Date => "日期与时间",
@@ -789,7 +854,7 @@ impl App for ClockApp {
             Page::Edit(_) => "设置时间",
         };
         c.fill(t.bg);
-        symbol(c, "back", 36, 80, t.text);
+        if self.depth() > 0 || h.linked(Route::Clock) { symbol(c, "back", 36, 80, t.text); }
         let x = (480 - f.width(title, 30.)) / 2;
         bold(f, c, x, 91, title, 30., t.text);
         self.wake = None;
@@ -811,6 +876,10 @@ impl App for ClockApp {
             Page::Zones => self.draw_zones(h, c, f),
             Page::Edit(i) => self.draw_edit(h, c, f, i),
         }
+        self.face_stamp = (self.page == Page::Face && !self.direct && !self.settings
+            && !h.linked(Route::Clock) && self.fade.is_none() && !h.prefs.sleeping()
+            && h.toast.is_none() && h.hud.is_none() && hits == f.pending_hits())
+            .then(|| FaceStamp::new(h, h.wall()));
     }
 }
 
@@ -827,6 +896,52 @@ mod tests {
     fn tap(h: &mut Shell, x: i32, y: i32, t: u64) {
         h.down(x, y, t);
         h.up(x, y, t + 30);
+    }
+    #[test]
+    fn clock_icon_reuses_warm_and_captured_faces_without_prefetch() {
+        for captured in [false, true] {
+            let mut h = setup();
+            h.preview_route(Route::Home);
+            let mut clock = ClockApp::new();
+            clock.face_stamp = Some(FaceStamp::new(&h, h.wall()));
+            let slot = h.slot(Route::Clock).unwrap();
+            h.apps[slot] = Some(Box::new(clock));
+            let image = vec![1; (W * H) as usize];
+            let original = image.as_ptr();
+            if captured {
+                h.last_frames.push((Route::Clock, image.into()));
+            } else {
+                h.snap_cache.push((Route::Clock, image));
+            }
+            tap(&mut h, 125, 555, 100);
+            assert_eq!(h.surface.unwrap().route, Route::Clock);
+            assert!(h.prefetch.is_none());
+            let frame = h.last_frame_for(Route::Clock).or(h.snap.as_ref()).unwrap();
+            assert_eq!(frame.as_ptr(), original);
+            assert_eq!(frame[480 * 279 + 240], rgb(248, 78, 30));
+            assert_eq!(frame[480 * 500 + 240], 1);
+        }
+    }
+    #[test]
+    fn clock_launch_rejects_stale_and_linked_faces_and_direct_sleep() {
+        let mut h = setup();
+        let mut a = ClockApp::new();
+        a.face_stamp = Some(FaceStamp::new(&h, h.wall()));
+        h.last_frames.push((Route::Clock, vec![1; (W * H) as usize].into()));
+        assert!(!a.refresh_launch_frame(&mut h, 34));
+        h.player_link = Some((Route::Clock, Route::Library));
+        assert!(!a.refresh_launch_frame(&mut h, 3));
+        h.player_link = None;
+        h.prefs.set("zone4", 1);
+        assert!(!a.refresh_launch_frame(&mut h, 3));
+        a.shortcut(&mut h, 34, 0);
+        assert_eq!(a.depth(), 0);
+        let slot = h.slot(Route::Clock).unwrap();
+        h.apps[slot] = Some(Box::new(a));
+        h.preview_route(Route::Home);
+        tap(&mut h, 125, 555, 100);
+        assert!(h.last_frame_for(Route::Clock).is_none());
+        assert_eq!(h.prefetch, Some(Route::Clock));
     }
     #[test]
     fn face_and_hour_mode_survive_relaunch() {

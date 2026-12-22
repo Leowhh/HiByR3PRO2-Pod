@@ -1,8 +1,8 @@
-use crate::canvas::{blend565, mix, rgb, shade, Canvas};
+use crate::canvas::{blend_pixel, mix, rgb, shade, Canvas};
 use crate::font::Text;
 use crate::shell::apps::tools::{battery_page, storage_page};
 use crate::shell::{
-    card, draw_slider_card, draw_switch, page_header, section_label, Rect, Shell, H, W,
+    card, draw_slider_card, section_label, Rect, Shell, H, W,
 };
 use crate::theme::{icon, Icon, Theme, CONTENT_W, MARGIN};
 
@@ -16,14 +16,49 @@ use super::{
     EQ_TRACK_W, EQ_TRACK_Y, EQ_VAL_Y,
 };
 
+const ABOUT_TITLE: &str = "关于本机";
+const ABOUT_FOOTER: &str = "内存与 CPU 每秒刷新";
+const VERSION_ROW: usize = 2;
+const ABOUT_Y: i32 = 164;
+const ABOUT_STEP: i32 = 56;
+
+pub(super) fn version_hit(x: i32, y: i32) -> bool {
+    let top = ABOUT_Y + VERSION_ROW as i32 * ABOUT_STEP;
+    (MARGIN..MARGIN + CONTENT_W).contains(&x) && (top..top + ABOUT_STEP).contains(&y)
+}
+
+fn about_rows<'a>(host: &'a Shell, mem: &'a str, cpu: &'a str) -> [(&'static str, &'a str); 8] {
+    [
+        ("型号", "HiBy R3 PRO II"),
+        ("CPU 型号", "君正 X1600E"),
+        ("LYRA OS", &host.device.build),
+        ("DAC 芯片", "CS43198 × 2"),
+        ("内核", "Linux 4.4.94"),
+        ("运行内存", mem),
+        ("CPU", cpu),
+        ("序列号", &host.device.serial),
+    ]
+}
+
+pub(super) fn prepare_about(host: &Shell, font: &mut Text) {
+    let rows = about_rows(host, "—0123456789 / MB", "%");
+    let labels = rows.iter().flat_map(|&(k, v)| [(22, k), (25, v)]);
+    for (size, text) in [(52, ABOUT_TITLE), (20, ABOUT_FOOTER)].into_iter().chain(labels) {
+        for ch in text.chars().take(64) {
+            if !font.can_prepare() { return; }
+            font.prepare_char(ch, size);
+        }
+    }
+}
+
 impl SettingsApp {
     // ---- 绘制 ------------------------------------------------------------
 
-    pub(super) fn draw_page(&self, page: Page, host: &Shell, c: &mut Canvas, font: &mut Text) {
+    pub(super) fn draw_page(&mut self, page: Page, host: &Shell, c: &mut Canvas, font: &mut Text) {
         if super::picker::handles(page){
             self.picker.draw(host,c,font,self.scroll,self.back_drag && self.slide.is_some_and(|s|s.from==s.to));return
         }
-        if super::lab::handles(page){ self.lab.draw(host,c,font); return }
+        if super::lab::handles(page){ self.lab.draw(host,c,font,&mut self.switches); return }
         match page {
             Page::Root | Page::Menu(_) => self.draw_menu(super::menu::name(page), host, c, font),
             Page::Wifi => self.draw_wifi(host, c, font),
@@ -39,10 +74,10 @@ impl SettingsApp {
     /// 关于本机：底部两行动态显示运行内存与 CPU 占用，每秒刷新。
     fn draw_about(&self, host: &Shell, c: &mut Canvas, font: &mut Text) {
         let t = host.th;
-        page_header(c, font, t, "关于本机", None);
+        self.draw_header(host, c, font, ABOUT_TITLE);
         let cr = Rect {
             x: MARGIN,
-            y: 164,
+            y: ABOUT_Y,
             w: CONTENT_W,
             h: 508,
         };
@@ -53,26 +88,25 @@ impl SettingsApp {
         } else {
             "—".to_string()
         };
-        let rows = [
-            ("型号", "HiBy R3 PRO II".to_string()),
-            ("CPU 型号", "君正 X1600E".to_string()),
-            ("系统版本", host.device.build.clone()),
-            ("DAC 芯片", "CS43198 × 2".to_string()),
-            ("内核", "Linux 4.4.94".to_string()),
-            ("运行内存", mem),
-            ("CPU", format!("{}%", self.cpu_pct)),
-            ("序列号", host.device.serial.clone()),
-        ];
+        let cpu = format!("{}%", self.cpu_pct);
+        let rows = about_rows(host, &mem, &cpu);
         for (i, (k, v)) in rows.iter().enumerate() {
-            let y = cr.y + 34 + i as i32 * 56;
+            let y = cr.y + 34 + i as i32 * ABOUT_STEP;
             font.draw(c, cr.x + 28, y, k, 22.0, t.text3, 255);
             let v = font.ellipsize(v, 25.0, cr.w - 160);
-            font.draw_right(c, cr.x + cr.w - 28, y, &v, 25.0, t.text, 245);
+            let right = cr.x + cr.w - 28;
+            let end = if i == VERSION_ROW {
+                crate::shell::apps::icons::symbol(c, "right", right, y - 9, t.text3);
+                right - 26
+            } else {
+                right
+            };
+            font.draw_right(c, end, y, &v, 25.0, t.text, 245);
             if i + 1 < rows.len() {
-                c.rect(cr.x + 28, y + 18, cr.w - 56, 1, blend565(t.bg, t.rim, 12));
+                c.rect(cr.x + 28, y + 18, cr.w - 56, 1, blend_pixel(t.bg, t.rim, 12));
             }
         }
-        font.draw_center(c, 0, W, 700, "内存与 CPU 每秒刷新", 20.0, t.text3, 220);
+        font.draw_center(c, 0, W, 700, ABOUT_FOOTER, 20.0, t.text3, 220);
     }
 
     fn draw_header(&self, host: &Shell, c: &mut Canvas, font: &mut Text, title: &str) {
@@ -88,7 +122,7 @@ impl SettingsApp {
         font.draw(c, 104, 112, title, 52.0, t.text, 255);
     }
 
-    fn draw_wifi(&self, host: &Shell, c: &mut Canvas, font: &mut Text) {
+    fn draw_wifi(&mut self, host: &Shell, c: &mut Canvas, font: &mut Text) {
         let t = host.th;
         self.draw_header(host, c, font, "Wi-Fi");
         let r = Rect {
@@ -100,7 +134,8 @@ impl SettingsApp {
         card(c, t, r);
         icon(c, Icon::Wifi, r.x + 46, r.y + 52, 32, t.text2);
         font.draw(c, r.x + 96, r.y + 62, "Wi-Fi", 28.0, t.text, 255);
-        draw_switch(c, t, toggle_switch_rect(), host.device.wifi_up);
+        self.switches.draw(c, "wifi", toggle_switch_rect(), host.device.wifi_up,
+            if t.dark { t.surf3 } else { rgb(209, 209, 214) }, t.accent);
         let status = if !host.device.wifi_up {
             "Wi-Fi 已关闭".to_string()
         } else if host.device.wifi_busy {
@@ -176,11 +211,11 @@ impl SettingsApp {
         }
     }
 
-    fn draw_bt(&self, host:&Shell,c:&mut Canvas,f:&mut Text){
+    fn draw_bt(&mut self, host:&Shell,c:&mut Canvas,f:&mut Text){
         use crate::shell::apps::{home::bold,icons::symbol};
         let t=host.th;
         let bg=if t.dark{rgb(11,11,11)}else{t.bg};
-        let paper=if t.dark{rgb(29,29,33)}else{0xffff};
+        let paper=if t.dark{rgb(29,29,33)}else{crate::canvas::WHITE};
         let blue=rgb(20,128,245);
         let green=rgb(45,181,96);
         let rows=self.bt_entries(host);
@@ -220,12 +255,11 @@ impl SettingsApp {
                     c.rrect(19,y,442,r.h,23,paper);
                     if bt {
                         c.rrect(35,cy-24,48,48,13,blue);
-                        symbol(c,"bluetooth",59,cy,0xffff);
+                        symbol(c,"bluetooth",59,cy,crate::canvas::WHITE);
                     }
                     f.draw(c,if bt{100}else{37},cy+9,label,25.,t.text,255);
                     if bt && host.device.bt_busy{f.draw_right(c,357,cy+7,"连接处理中…",20.,t.text2,255);}
-                    c.rrect(378,cy-18,64,36,18,if on {host.accent()}else{t.surf3});
-                    c.circle_aa(if on{424}else{396},cy,15,0xffff);
+                    self.switches.small(c, label, 410, cy, on, t.surf3, host.accent());
                 }
                 RowKind::Dev(index)=>{
                     let Some(d)=host.device.bt_devices.get(index)else{continue};
@@ -235,7 +269,7 @@ impl SettingsApp {
                     if prev{c.rect(19,y,442,26,paper);c.rect(99,y,348,1,t.rim);}
                     if next{c.rect(19,y+r.h-26,442,26,paper);}
                     c.rrect(35,cy-24,48,48,13,if d.connected{green}else{blue});
-                    symbol(c,"phones",59,cy,0xffff);
+                    symbol(c,"phones",59,cy,crate::canvas::WHITE);
                     let name=f.ellipsize(&d.name,25.,if d.paired{222}else{330});
                     f.draw(c,100,cy+if d.connected{-6}else{9},&name,25.,t.text,255);
                     if d.connected{
@@ -271,7 +305,7 @@ impl SettingsApp {
         );
     }
 
-    fn draw_sound(&self, host: &Shell, c: &mut Canvas, font: &mut Text) {
+    fn draw_sound(&mut self, host: &Shell, c: &mut Canvas, font: &mut Text) {
         let t = host.th;
         self.draw_header(host, c, font, "声音");
         c.set_clip(0, TOP, W, H - TOP);
@@ -323,9 +357,8 @@ impl SettingsApp {
             t.text,
             255,
         );
-        draw_switch(
-            c,
-            t,
+        self.switches.draw(
+            c, "eq",
             Rect {
                 x: cr.x + cr.w - 104,
                 y: row.y - sc + (EQ_SW_H - 48) / 2,
@@ -333,6 +366,7 @@ impl SettingsApp {
                 h: 48,
             },
             host.eq_on,
+            if t.dark { t.surf3 } else { rgb(209, 209, 214) }, t.accent,
         );
 
         // 预放大：抬升段会把峰值顶过满量程，这里先整体压下来。
@@ -380,7 +414,7 @@ impl SettingsApp {
             let ty = EQ_TRACK_Y - sc;
             c.rrect(tx, ty, EQ_TRACK_W, EQ_TRACK_H, EQ_TRACK_W / 2, track_bg);
             let zy = ty + EQ_TRACK_H / 2;
-            c.rect(cx - 22, zy, 44, 1, blend565(t.bg, t.rim, 26));
+            c.rect(cx - 22, zy, 44, 1, blend_pixel(t.bg, t.rim, 26));
             let ky = eq_knob_y(g) - sc;
             if ky < zy {
                 c.rrect(tx, ky, EQ_TRACK_W, zy - ky, EQ_TRACK_W / 2, tone);

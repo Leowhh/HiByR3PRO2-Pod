@@ -41,6 +41,9 @@ inj() {
 tap() { inj "$1" "$2" "$3" "$2" "$3" 60 1 60; }
 search() {
   tap keyboard 428 86
+  # Empty library searches start in numeric mode. Switch to QWERTY
+  # pinyin first, then use its ABC key for the literal query "dzq".
+  tap pinyin 40 659
   tap english 40 659
   tap d 130 543
   tap z 102 601
@@ -95,7 +98,7 @@ while [ "$round" -le "$rounds" ]; do
       inj seek 100 589 300 589 "$seek_ms" "$seek_steps" 80
       sleep 2
       tap back_player 52 80
-      tap home 52 100
+      inj home 240 708 240 461 180 12 30
       ;;
     stress)
       i=1
@@ -113,7 +116,7 @@ while [ "$round" -le "$rounds" ]; do
       # Reveal navigation before touching the tabs or back button.
       inj search 240 260 240 360 240 12 40
       tap clear_query 52 100
-      tap home 52 100
+      inj home 240 708 240 461 180 12 30
       if [ "$plan" = 0 ]; then
       [ "$(pidof r3player)" = "$p" ] || exit 3
       up=$(cut -d' ' -f1 /proc/uptime)

@@ -80,12 +80,30 @@ impl<T: Send + 'static> LatestWriter<T> {
     }
 }
 
+impl<T> LatestWriter<T> {
+    /// Only for disposable reads. An in-flight job owns its reply channel
+    /// and exits the worker on return, even if the UI has already reopened.
+    pub(super) fn cancel_reads(mut self) {
+        self.close_slot(true);
+        drop(self.thread.take());
+    }
+
+    fn close_slot(&self, discard_pending: bool) {
+        let (lock, wake) = &*self.shared;
+        let mut slot = lock.lock().unwrap_or_else(|e| e.into_inner());
+        slot.closing = true;
+        let discarded = if discard_pending { slot.pending.take() } else { None };
+        drop(slot);
+        wake.notify_one();
+        drop(discarded);
+    }
+}
+
 impl<T> Drop for LatestWriter<T> {
     fn drop(&mut self) {
-        let (lock, wake) = &*self.shared;
-        lock.lock().unwrap_or_else(|e| e.into_inner()).closing = true;
-        wake.notify_one();
-        if self.thread.take().unwrap().join().is_err() {
+        let Some(thread) = self.thread.take() else { return };
+        self.close_slot(false);
+        if thread.join().is_err() {
             eprintln!("snapshot writer exited abnormally");
         }
     }

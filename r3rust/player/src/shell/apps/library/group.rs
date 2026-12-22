@@ -74,6 +74,7 @@ pub(super) struct Group {
     pub name: String,
     pub extra: Vec<String>,
     pub count: u32,
+    pub seconds: u32,
     pub branch:bool,
     /// 组内第一首曲目的路径：专辑网格用它读取内嵌封面。
     pub sample: String,
@@ -120,7 +121,7 @@ pub(super) fn artist_of(tr: &Track) -> &str {
     if tr.artist.is_empty() {
         "未知歌手"
     } else {
-        tr.artist.as_str()
+        tr.artist.as_ref()
     }
 }
 
@@ -141,7 +142,8 @@ pub(super) fn prepare_albums(tracks: &[Track], names: &[String], expected: usize
         if tr.path.len() > 4096 || tr.artist.len() > 4096 || name.len() > 4096 { return None; }
         let i = add_group_indexed(&mut groups, &mut index, &tr.album_id(), name, tr.owner(), &tr.path);
         if i >= expected { return None; }
-        let g = &groups[i];
+        let g = &mut groups[i];
+        g.seconds = g.seconds.saturating_add(tr.seconds);
         let size = g.key.capacity() + g.name.capacity() + g.sample.capacity()
             + g.extra.capacity() * std::mem::size_of::<String>()
             + g.extra.iter().map(String::capacity).sum::<usize>();
@@ -207,6 +209,7 @@ pub(super) fn add_group_indexed(
         name: name.to_string(),
         extra: e,
         count: 1,
+        seconds: 0,
         sample: sample.to_string(),
         branch:false,
         py: None,

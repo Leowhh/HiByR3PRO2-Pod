@@ -1,9 +1,16 @@
+use crate::canvas::Pixel;
+const LED_INK: [Pixel; 9] = [
+    rgb(99, 162, 255), rgb(255, 0, 0), crate::canvas::WHITE,
+    rgb(255, 255, 0), rgb(0, 255, 255), rgb(255, 166, 0),
+    rgb(0, 255, 0), rgb(0, 0, 255), rgb(255, 0, 255),
+];
 use super::{catalog::*, *};
 use crate::{
-    canvas::{blend565, rgb},
+    canvas::{blend_pixel, rgb},
     shell::{
         apps::{home::bold, icons::symbol},
         preferences::{DEFAULT, QUICK},
+        ROOT_TITLE_SIZE,
     },
 };
 use Kind::*;
@@ -32,21 +39,21 @@ pub(super) fn slot(n: usize, y: i32) -> Rect {
     }
 }
 fn jack(c: &mut Canvas, x: i32, y: i32, bal: bool) {
-    let tile:&[u8;19200]=if bal {include_bytes!("../../../../assets/jack44.tile")}
-        else {include_bytes!("../../../../assets/jack35.tile")};
-    for (i,&a) in tile[12800..].iter().enumerate(){
-        if a==0 {continue}
-        let color=u16::from_le_bytes([tile[2*i],tile[2*i+1]]);
-        c.blend(x-40+(i%80) as i32,y-40+(i/80) as i32,color,u32::from(a));
-    }
+    use crate::canvas::ART_BYTES;
+    let tile: &[u8; 80 * 80 * (ART_BYTES + 1)] = if bal {
+        include_bytes!("../../../../assets/jack44.tile")
+    } else {
+        include_bytes!("../../../../assets/jack35.tile")
+    };
+    c.blend_tile(tile, 80, 0, x - 40, y - 40);
 }
-pub(super) fn background(h:&Shell)->u16{
+pub(super) fn background(h:&Shell)->Pixel{
     if h.th.dark {rgb(11,11,15)} else {rgb(231,229,235)}
 }
-pub(super) fn surface(h:&Shell)->u16{
+pub(super) fn surface(h:&Shell)->Pixel{
     if h.th.dark {rgb(31,30,35)} else {rgb(243,243,245)}
 }
-fn tint(ic: S) -> u16 {
+fn tint(ic: S) -> Pixel {
     match ic {
         "playTune" | "wavePro" => rgb(236, 54, 107),
         "speed" | "time" | "library" | "libraryStack" | "eq" | "gainPro" | "brush" => rgb(247, 143, 24),
@@ -57,7 +64,61 @@ fn tint(ic: S) -> u16 {
         _ => rgb(31, 131, 240),
     }
 }
+fn label_size(id: S, r: &Row) -> u8 {
+    if r.icon == "jack" { 33 } else if matches!(id, "设置" | "关于本机") { 31 } else { 30 }
+}
+
+// Titles and subtitles use separate cache keys. Keep speculative work
+// bounded even when a device supplies a long Bluetooth name or path.
+fn prepare_label(f: &mut Text, s: &str, size: u8, pressed: bool) -> bool {
+    for ch in s.chars().take(32).filter(|ch| *ch != '\n') {
+        if pressed {
+            if !f.prepare_launch_char(ch, size) { return false; }
+        } else if f.can_prepare() {
+            f.prepare_char(ch, size);
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+fn prepare_row(f: &mut Text, id: S, r: &Row, pressed: bool) -> bool {
+    match r.kind {
+        Group if id == RELEASE => prepare_label(f, r.name, 25, pressed),
+        Group | Note => prepare_label(f, r.name, 21, pressed),
+        Change(body) => prepare_label(f, r.name, 29, pressed) && prepare_label(f, body, 26, pressed),
+        Quick | Chart | Led | Switch("led") | Choice("usb" | "device", _) => true,
+        _ if matches!(r.icon, "paperGrid" | "saverHero" | "modelHero" | "batteryMeter"
+            | "listenChart" | "scanHero" | "dsdHero" | "releaseVersion") => true,
+        _ => prepare_label(f, r.name, label_size(id, r), pressed)
+            && prepare_label(f, &r.sub, 22, pressed)
+            && prepare_label(f, &r.value, 25, pressed),
+    }
+}
+
 impl SettingsApp {
+    pub(crate) fn prepare_root(h: &Shell, f: &mut Text, pressed: bool) {
+        let id = name(Page::Root);
+        if !prepare_label(f, id, ROOT_TITLE_SIZE, pressed) { return; }
+        let model = rows(id, h);
+        // A very quick launch may only fit one batch before the snapshot.
+        // Fill the navigation labels before descriptions and device names.
+        if pressed {
+            for r in model.iter().filter(|r| matches!(r.kind, Link(_))) {
+                if !prepare_label(f, r.name, label_size(id, r), true) { return; }
+            }
+        }
+        for r in model {
+            if !prepare_row(f, id, &r, pressed) { return; }
+            if !r.value.is_empty() && (!prepare_label(f, "…", 25, pressed)
+                || !prepare_label(f, "…", label_size(id, &r), pressed))
+            {
+                return;
+            }
+        }
+    }
+
     fn model(&self, id: S, h: &Shell) -> Vec<Row> {
         match id {
             "替换按钮" => quick_rows(),
@@ -74,7 +135,11 @@ impl SettingsApp {
                             let dest = if let Link(d) = r.kind { d } else { p };
                             out.push(Row {
                                 name: r.name,
-                                icon: if matches!(r.icon,"saverHero"|"paperGrid"){"photo"}else{r.icon},
+                                icon: match r.icon {
+                                    "saverHero" | "paperGrid" => "photo",
+                                    "modelHero" => "info",
+                                    _ => r.icon,
+                                },
                                 value: String::new(),
                                 sub: p.into(),
                                 kind: Link(dest),
@@ -128,7 +193,7 @@ impl SettingsApp {
         }
     }
     fn start(id: S) -> i32 {
-        if matches!(id,"设置"|"电量统计") {
+        if matches!(id,"设置"|"电量统计"|"关于本机") {
             107
         } else {
             123
@@ -138,9 +203,9 @@ impl SettingsApp {
         let id = name(self.page);
         if self.page==tray::PAGE{return self.option_max()}
         if picker::handles(self.page){return self.picker.max()}
-        (Self::start(id) + self.model(id, h).iter().map(Row::height).sum::<i32>() + 42 - H).max(0)
+        (Self::start(id) + self.model(id, h).iter().map(|r| r.height(id)).sum::<i32>() + 42 - H).max(0)
     }
-    fn hit(&self, h: &Shell, y: i32) -> Option<(Row, i32)> {
+    pub(super) fn hit(&self, h: &Shell, y: i32) -> Option<(Row, i32)> {
         if self.page==tray::PAGE{
             let (i,top)=self.option_row(y)?;
             return Some((self.model("选项",h).into_iter().nth(i)?,top))
@@ -151,14 +216,14 @@ impl SettingsApp {
         let id = name(self.page);
         let mut top = Self::start(id) - self.scroll;
         for r in self.model(id, h) {
-            if y >= top && y < top + r.height() {
+            if y >= top && y < top + r.height(id) {
                 return Some((r, top));
             }
-            top += r.height()
+            top += r.height(id)
         }
         None
     }
-    pub(super) fn draw_menu(&self, id: S, h: &Shell, c: &mut Canvas, f: &mut Text) {
+    pub(super) fn draw_menu(&mut self, id: S, h: &Shell, c: &mut Canvas, f: &mut Text) {
         let mut t = h.th;
         if t.dark{t.text2=rgb(161,161,168);t.text3=rgb(113,113,120);}
         let bg = background(h);
@@ -172,15 +237,24 @@ impl SettingsApp {
         if model.is_empty() {
             f.draw_center(c, 0, W, 325, "找不到相关设置", 26., t.text2, 255)
         }
+        let mut below = model.len();
         for (i, r) in model.iter().enumerate() {
-            let dy = r.height();
+            let dy = r.height(id);
             let top = y;
             y += dy;
-            if y <= 107 || top >= H {
-                continue;
-            }
+            if y <= 107 { continue; }
+            if top >= H { below = i; break; }
             let cy = top + dy / 2;
             match r.kind {
+                Read if r.icon == "releaseVersion" => {
+                    bold(f, c, 34, top + 39, r.name, 33., t.text);
+                    f.draw_right(c, 446, top + 38, &r.value, 26., t.text2, 255);
+                    continue;
+                }
+                Group if id == RELEASE => {
+                    bold(f, c, 34, y - 14, r.name, 25., accent);
+                    continue;
+                }
                 Group | Note => {
                     if id=="电量统计"{
                         f.draw_right(c,445,y-12,"近 8 天",20.,t.text2,255);
@@ -193,7 +267,7 @@ impl SettingsApp {
                     continue;
                 }
                 Quick => {
-                    c.blit_crop_rrect(crate::shell::apps::icons::sky(true),480,20,120,440,dy,20,top,440,dy,25,255);
+                    crate::shell::apps::icons::draw_glass(c, 20, 120, 20, top, 440, dy, 25, 255);
                     c.rrect_alpha(20,top,440,dy,25,rgb(12,19,32),117);
                     for j in 0..5 {
                         if self.reorder.is_some_and(|(n, _, _, _)| j == n) {
@@ -216,7 +290,7 @@ impl SettingsApp {
                         let x=20+j as i32*440/count;
                         let right=20+(j as i32+1)*440/count;
                         let on=value(h,k)==j as i32;
-                        if on { c.rrect(x+5,top+5,right-x-10,dy-10,18,blend565(card,t.text,34)); }
+                        if on { c.rrect(x+5,top+5,right-x-10,dy-10,18,blend_pixel(card,t.text,34)); }
                         f.draw_center(c,x,right,cy+10,label,27.,if on{t.text}else{t.text2},255);
                     }
                     continue;
@@ -237,9 +311,7 @@ impl SettingsApp {
                     {
                         let x = 20 + (j % 3) as i32 * 149;
                         let y = top + (j / 3) as i32 * 113;
-                        let col = [
-                            0x651f, 0xf800, 0xffff, 0xffe0, 0x07ff, 0xfd20, 0x07e0, 0x001f, 0xf81f,
-                        ][j];
+                        let col = LED_INK[j];
                         c.rrect(x, y, 141, 105, 18, card);
                         if n==Some(j) {
                             c.rrect_outline(x, y, 141, 105, 18, col, 250)
@@ -256,33 +328,39 @@ impl SettingsApp {
                 use crate::shell::apps::icons::{wallpaper,tile};
                 let paper=h.prefs.get("paper");
                 wallpaper(c,h,paper,20,top+8,186,279,22);
-                c.rrect_alpha(29,top+34,168,68,14,0xffff,58);
-                c.rrect_outline(29,top+34,168,68,14,0xffff,122);
-                if let Some((_,art,_))=h.cover.as_ref(){c.blit_scaled_rrect(art,336,336,35,top+42,52,52,9,255);}
-                else{tile(c,1,61,top+68,52,&h.device.time,h.prefs.get("glass"));}
+                c.rrect_alpha(29,top+34,168,68,14,crate::canvas::WHITE,58);
+                c.rrect_outline(29,top+34,168,68,14,crate::canvas::WHITE,122);
+                if let Some((_,art,_))=h.cover.as_ref().filter(|(k,_,_)|Some(k.as_str())==h.playback.art_key()){
+                    c.blit_scaled_rrect(art,336,336,35,top+42,52,52,9,255);
+                }else{
+                    c.blit_scaled_rrect(crate::shell::artwork::preview(paper),52,52,35,top+42,52,52,9,255);
+                }
                 let label=f.ellipsize(h.playback.title(),13.,94);
-                bold(f,c,94,top+61,&label,13.,0xffff);
-                c.rrect_alpha(95,top+72,83,3,1,0xffff,110);
-                c.rrect(95,top+72,31,3,1,0xffff);
+                bold(f,c,94,top+61,&label,13.,crate::canvas::WHITE);
+                c.rrect_alpha(95,top+72,83,3,1,crate::canvas::WHITE,110);
+                c.rrect(95,top+72,31,3,1,crate::canvas::WHITE);
                 for i in 0..4{tile(c,i+1,69+89*(i as i32%2),top+144+85*(i as i32/2),47,&h.device.time,h.prefs.get("glass"));}
-                for (j,n) in [0,3,4,5].into_iter().enumerate(){
-                    let x=235+120*(j as i32%2);let y=top+16+143*(j as i32/2);
-                    wallpaper(c,h,n,x,y,101,91,19);
+                for (n, Rect { x, y, w, h: height }) in paper_tiles(top) {
+                    wallpaper(c,h,n,x,y,w,height,19);
                     if n==paper {
                         c.rrect_outline(x-3,y-3,107,97,21,accent,255);
                         c.circle_aa(x+79,y+68,14,accent);
                         c.line(x+71,y+68,x+77,y+74,3,0);
                         c.line(x+77,y+74,x+87,y+63,3,0);
                     }
-                    f.draw_center(c,x-6,x+107,y+118,PAPERS[n as usize],21.,if n==paper{accent}else{t.text},255);
+                    let label = PAPERS[crate::shell::artwork::variant(n)];
+                    f.draw_center(c,x-6,x+107,y+118,label,21.,if n==paper{accent}else{t.text},255);
                 }
                 continue;
             }
             if matches!(r.kind,Switch("led")) {
-                let on=value(h,"led")==1;
-                let ink=h.lamp_index().map_or(t.text3,|i|[0x651f,0xf800,0xffff,0xffe0,0x07ff,0xfd20,0x07e0,0x001f,0xf81f][i]);
-                c.rrect(20,top,440,dy,24,if on{blend565(card,ink,14)}else{card});
-                c.circle_aa(58,cy,21,blend565(card,ink,60));
+                let mut on = value(h, "led") == 1;
+                if h.device.lamp_read == crate::shell::board::FAULT {
+                    on = self.confirmed_led.unwrap_or(on);
+                }
+                let ink=h.lamp_index().map_or(t.text3,|i|LED_INK[i]);
+                c.rrect(20,top,440,dy,24,if on{blend_pixel(card,ink,14)}else{card});
+                c.circle_aa(58,cy,21,blend_pixel(card,ink,60));
                 c.circle_aa(58,cy,11,ink);
                 bold(f,c,93,cy-4,r.name,28.,t.text);
                 let status=if h.playback.playing && matches!(h.lamp_index(),Some(3..=5)) && !r.sub.starts_with("试亮") {
@@ -292,14 +370,16 @@ impl SettingsApp {
                 }else{r.sub.clone()};
                 let status=f.ellipsize(&status,21.,271);
                 f.draw(c,94,cy+29,&status,21.,t.text2,255);
-                c.rrect(378,cy-18,64,36,18,if on{accent}else{t.surf3});
-                c.circle_aa(if on{424}else{396},cy,15,0xffff);
+                self.switches.small(c, "led", 410, cy, on, t.surf3, accent);
                 continue;
             }
             if r.icon=="modelHero"{
-                let x=(W-f.width(r.name,51.))/2;
-                bold(f,c,x,top+49,r.name,51.,t.text);
-                f.draw_center(c,0,W,top+89,&r.value,24.,t.text2,255);
+                // Use the boot lettering at native resolution. The same mask
+                // is linked into the host preview, which has no Fb or startup.
+                const LYRA: &[u8; 300 * 60] = include_bytes!("../../../../assets/lyra.mask");
+                c.blend_mask(LYRA, 300, 60, (W - 300) / 2, top + 20, t.text, 255);
+                f.draw_center(c, 0, W, top + 116, &r.value, 26., t.text2, 255);
+                symbol(c, "right", 433, top + 61, t.text3);
                 continue;
             }
             let sep = |r: &Row| r.icon=="paperGrid" || r.icon=="modelHero" || matches!(r.kind, Group | Note | Quick | Chart | Led);
@@ -312,16 +392,29 @@ impl SettingsApp {
             if !last {
                 c.rect(20, y - 28, 440, 28, card)
             }
+            if let Change(body) = r.kind {
+                if !first {
+                    c.rect(42, top, 396, 1, blend_pixel(card, t.text, 27));
+                }
+                bold(f, c, 42, top + 41, r.name, 29., t.text);
+                for (n, line) in body.lines().enumerate() {
+                    let baseline = top + 80 + n as i32 * 35;
+                    if (98..H + 8).contains(&baseline) {
+                        f.draw(c, 42, baseline, line, 26., t.text2, 255);
+                    }
+                }
+                continue;
+            }
             if r.icon=="dsdHero"{
                 let port=h.prefs.get("port");
                 let caption=match port {3=>"USB",4=>"S/PDIF",5=>"蓝牙",_=>"本机"};
-                let tint=blend565(card,accent,if t.dark{23}else{15});
+                let tint=blend_pixel(card,accent,if t.dark{23}else{15});
                 c.rrect(20,top,440,dy,26,card);
                 c.set_clip(20,top.max(107),26,(top+dy).min(H-20)-top.max(107));
                 c.rrect(20,top,440,dy,26,tint);
                 c.set_clip(0,107,W,H-127);
                 for j in 26..414{
-                    c.rect(20+j,top,1,dy,blend565(tint,card,((j-26)*255/388) as u32));
+                    c.rect(20+j,top,1,dy,blend_pixel(tint,card,((j-26)*255/388) as u32));
                 }
                 c.rrect_outline(20,top,440,dy,26,t.text,27);
                 f.draw(c,36,top+41,&format!("输出演示 · {caption}"),22.,t.text2,255);
@@ -337,7 +430,7 @@ impl SettingsApp {
                 continue
             }
             if r.icon=="scanHero" {
-                c.rrect(20,top,440,dy,28,blend565(card,t.text,6));
+                c.rrect(20,top,440,dy,28,blend_pixel(card,t.text,6));
                 let title=f.ellipsize(&r.value,37.,395);
                 bold(f,c,43,top+58,&title,37.,t.text);
                 let sub=f.ellipsize(&r.sub,23.,398);
@@ -375,7 +468,7 @@ impl SettingsApp {
             if r.icon=="batteryMeter" {
                 let pct=h.device.battery.clamp(0,100);
                 let green=if pct<=15&&!h.device.charging {t.danger}else{rgb(53,193,101)};
-                let bg=blend565(card,green,21);
+                let bg=blend_pixel(card,green,21);
                 c.rrect(20,top,440,dy,24,bg);
                 c.rect(20,y-28,440,28,bg);
                 let amount=pct.to_string();
@@ -384,7 +477,7 @@ impl SettingsApp {
                 f.draw(c,unit,top+66,"%",28.,t.text,255);
                 f.draw_right(c,406,top+57,&r.value,22.,t.text2,255);
                 symbol(c,"right",430,top+48,t.text3);
-                c.rrect(42,top+94,396,12,6,blend565(bg,t.text,30));
+                c.rrect(42,top+94,396,12,6,blend_pixel(bg,t.text,30));
                 let fill=396*pct/100;
                 if fill>0 {c.rrect(42,top+94,fill,12,6.min(fill/2),green)}
                 continue;
@@ -434,7 +527,7 @@ impl SettingsApp {
                 };
                 c.rrect(38, cy - 21, 42, 42, 12, col);
                 if r.icon=="homeIcon" {
-                    for (a,b,d,e) in [(49,cy-1,59,cy-10),(59,cy-10,69,cy-1),(49,cy-1,49,cy+9),(69,cy-1,69,cy+9),(49,cy+9,56,cy+9),(62,cy+9,69,cy+9),(56,cy+9,56,cy+1),(62,cy+9,62,cy+1),(56,cy+1,62,cy+1)]{c.line(a,b,d,e,2,0xffff);}
+                    for (a,b,d,e) in [(49,cy-1,59,cy-10),(59,cy-10,69,cy-1),(49,cy-1,49,cy+9),(69,cy-1,69,cy+9),(49,cy+9,56,cy+9),(62,cy+9,69,cy+9),(56,cy+9,56,cy+1),(62,cy+9,62,cy+1),(56,cy+1,62,cy+1)]{c.line(a,b,d,e,2,crate::canvas::WHITE);}
                 }else{
                     let glyph=match r.icon{
                         "playLayout"=>"playTune",
@@ -442,14 +535,14 @@ impl SettingsApp {
                         "player"=>"panelPro",
                         _=>r.icon,
                     };
-                    symbol(c,glyph,59,cy,0xffff);
+                    symbol(c,glyph,59,cy,crate::canvas::WHITE);
                 }
                 96
             } else {
                 39
             };
             if !first {
-                c.rect(x, top, 460 - x, 1, blend565(card, t.text, 22))
+                c.rect(x, top, 460 - x, 1, blend_pixel(card, t.text, 22))
             }
             let color = if r.name=="数字滤波器" && matches!(r.kind,Read){t.text2}else if matches!(r.kind, Command("yes") | Command("reset") | Command("power")) {
                 t.danger
@@ -466,7 +559,7 @@ impl SettingsApp {
             } else {
                 f.width(&r.value, 25.).min(221) + 11
             };
-            let size=if r.icon=="jack"{33.}else if id=="设置"||id=="关于本机"{31.}else{30.};
+            let size = f32::from(label_size(id, r));
             let title = f.ellipsize(
                 r.name,
                 size,
@@ -499,7 +592,7 @@ impl SettingsApp {
                 let v = f.ellipsize(&r.value, 25., 221);
                 if r.icon=="lampIO"&&h.device.lamp_read!=crate::shell::board::FAULT{
                     if let Some(i)=h.lamp_index(){
-                        c.circle_aa(end-f.width(&v,25.)-16,cy,7,[0x651f,0xf800,0xffff,0xffe0,0x07ff,0xfd20,0x07e0,0x001f,0xf81f][i]);
+                        c.circle_aa(end-f.width(&v,25.)-16,cy,7,LED_INK[i]);
                     }
                 }
                 f.draw_right(
@@ -523,8 +616,7 @@ impl SettingsApp {
                         "peq" => h.eq_on && value(h, "eqType") == 2,
                         _ => value(h, k) != 0,
                     };
-                    c.rrect(378, cy - 18, 64, 36, 18, if on { accent } else { t.surf3 });
-                    c.circle_aa(if on { 424 } else { 396 }, cy, 15, 0xffff);
+                    self.switches.small(c, k, 410, cy, on, t.surf3, accent);
                 }
                 Range(k, a, b) => {
                     let dx = 391 * (value(h, k).clamp(a, b) - a) / (b - a).max(1);
@@ -532,7 +624,7 @@ impl SettingsApp {
                     if dx > 0 {
                         c.rrect(44, top + 80, dx, 8, 4, accent)
                     }
-                    c.circle_aa(44 + dx, top + 84, 15, 0xffff)
+                    c.circle_aa(44 + dx, top + 84, 15, crate::canvas::WHITE)
                 }
                 Link(_) | Command(_) | Choice(..) => symbol(c, "right", 433, cy, t.text3),
                 Select(n) if id == "替换按钮" && h.prefs.quick[self.slot] == n => {
@@ -543,12 +635,12 @@ impl SettingsApp {
         }
         c.clear_clip();
         c.rect(0, 0, W, 107, bg);
-        symbol(c, "back", if id=="设置"{40}else{35}, 80, t.text);
+        if id != "设置" { symbol(c, "back", 35, 80, t.text); }
         let title = if id == "选项" { self.choice.2 } else if id=="DSD 输出模式" {"DSD 输出"}else{ id };
-        let title_size=if id=="设置"{44.}else{36.};
+        let title_size = if id == "设置" { f32::from(ROOT_TITLE_SIZE) } else { 36. };
         let title = f.ellipsize(title, title_size, 310);
         let left = if id == "设置" {
-            77
+            24
         } else {
             240 - f.width(&title, title_size) / 2
         };
@@ -562,15 +654,22 @@ impl SettingsApp {
         } else if matches!(id, "设置" | "播放设置" | "搜索设置") {
             symbol(c, "search", 438, 80, t.text)
         }
+        // Submit hints only after every visible row and the header. Reuse
+        // the frame's model rather than rebuilding it for a speculative pass.
+        if self.slide.is_none() && !h.rendering_snapshot() && f.can_prepare() {
+            for r in model[below..].iter().take(2) {
+                if !prepare_row(f, id, r, false) { break; }
+            }
+        }
     }
     fn quick_item(&self, n: usize, r: Rect, h: &Shell, c: &mut Canvas, f: &mut Text) {
         let (s, ic) = QUICK[h.prefs.quick[n]];
         let y = r.y + r.h / 2;
-        c.rrect_alpha(r.x,r.y,r.w,r.h,18,0xffff,30);
-        c.rrect_outline(r.x, r.y, r.w, r.h, 18, 0xffff, 78);
+        c.rrect_alpha(r.x,r.y,r.w,r.h,18,crate::canvas::WHITE,30);
+        c.rrect_outline(r.x, r.y, r.w, r.h, 18, crate::canvas::WHITE, 78);
         let x = r.x + (r.w - f.width(s, 22.) - 33) / 2;
-        symbol(c, if ic=="eq"{"sliders"}else{ic}, x + 13, y, 0xffff);
-        f.draw(c, x + 34, y + 8, s, 22., 0xffff, 255);
+        symbol(c, if ic=="eq"{"sliders"}else{ic}, x + 13, y, crate::canvas::WHITE);
+        f.draw(c, x + 34, y + 8, s, 22., crate::canvas::WHITE, 255);
     }
     pub(super) fn special_down(&mut self, h: &mut Shell, x: i32, y: i32) -> bool {
         if picker::handles(self.page){return false}
@@ -715,6 +814,16 @@ impl SettingsApp {
                         h.set_eq(on, h.eq_gains, h.eq_preamp);
                     }
                     "theme" => h.push_action(Action::Theme(!h.th.dark)),
+                    "nos" => {
+                        let previous = value(h, k).clamp(0, 1);
+                        let confirmed = self.nos_change.is_none()
+                            && h.device.dac == crate::shell::DacState::Matched
+                            && h.device.wireless.is_none();
+                        self.nos_change = confirmed.then(|| NosChange {
+                            previous, filter: value(h, "filter"), plug_epoch: h.device.plug_epoch,
+                        });
+                        h.prefs.set(k, 1 - previous);
+                    }
                     _ => {
                         let on = value(h, k) == 0;
                         h.prefs.set(k, on as i32);
@@ -777,7 +886,7 @@ impl SettingsApp {
                     self.confirm = ("确认开启高增益","本次连接有效，音量将调低",k,h.device.plug_epoch as i32);
                     self.open(h, Page::Menu("确认"), now)
                 } else {
-                    self.choose(h, k, n as i32, now);
+                    self.choose(h, k, choice_id(k, n), now);
                     self.pop(h, now)
                 }
             }
@@ -793,12 +902,8 @@ impl SettingsApp {
             Chart=>{}
             Command(cmd) => match cmd {
                 "pickPaper"=>{
-                    // 九宫格只在实际绘制的 101×91 缩略图内命中，间隙与空白不误选。
-                    let dy=y-top;
-                    let row=if (16..107).contains(&dy){Some(0)}else if (159..250).contains(&dy){Some(1)}else{None};
-                    let col=if (235..336).contains(&x){Some(0)}else if (355..456).contains(&x){Some(1)}else{None};
-                    if let (Some(row),Some(col))=(row,col){
-                        self.choose(h,"paper",[0,3,4,5][row*2+col],now);
+                    if let Some((id, _)) = paper_tiles(top).find(|(_, rect)| rect.contains(x, y)) {
+                        self.choose(h, "paper", id, now);
                     }
                 }
                 "previewSaver"=>h.start_saver(now),
@@ -938,9 +1043,126 @@ impl SettingsApp {
     }
 }
 
+// Pure black is available in the list. The grid previews the other four.
+fn paper_tiles(top: i32) -> impl Iterator<Item = (i32, Rect)> {
+    [0, 3, 4, 5].into_iter().enumerate().map(move |(index, id)| {
+        (id, Rect {
+            x: 235 + 120 * (index as i32 % 2),
+            y: top + 16 + 143 * (index as i32 / 2),
+            w: 101,
+            h: 91,
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn release_notes_open_from_brand_scroll_and_return() {
+        let mut h = Shell::new();
+        let mut app = SettingsApp::new();
+        app.debug_page(18);
+        app.menu_tap(&mut h, 240, 161, 10);
+        assert_eq!(name(app.page), RELEASE);
+        app.tick(&mut h, 350);
+        let notes = app.model(RELEASE, &h);
+        assert_eq!(notes[0].value, env!("R3_SYSTEM_VERSION"));
+        assert_eq!(notes.iter().filter(|r| matches!(r.kind, Group)).map(|r| r.name)
+            .collect::<Vec<_>>(), ["新增", "修复", "优化"]);
+        let mut font = Text::load().expect("R3_FONT");
+        for row in &notes {
+            if let Change(body) = row.kind {
+                assert!(font.width(row.name, 29.) < 396);
+                for line in body.lines() {
+                    assert!(font.width(line, 26.) <= 396, "{line}");
+                }
+            }
+        }
+        app.scroll = app.menu_max(&h);
+        assert!(app.scroll > 0);
+        assert_eq!(app.hit(&h, H - 60).unwrap().0.name, notes.last().unwrap().name);
+        assert!(app.back(&mut h));
+        assert_eq!(name(app.page), "关于本机");
+        assert_eq!(app.scroll, 0);
+        h.device.build = "1.0.0.999".into();
+        let fallback = app.model(RELEASE, &h);
+        assert_eq!(fallback[0].value, h.device.build);
+        assert!(!fallback.iter().any(|r| matches!(r.kind, Change(_))));
+    }
+
+    #[test]
+    fn device_version_opens_the_same_notes_and_swipes_back() {
+        let mut h = Shell::new();
+        let mut app = SettingsApp::new();
+        app.debug_page(7);
+        app.tap(&mut h, 110, 254, 5);
+        assert!(app.page == Page::About);
+        app.tap(&mut h, 110, 307, 10);
+        assert_eq!(name(app.page), RELEASE);
+        app.tick(&mut h, 350);
+        assert!(app.back_begin(&mut h, 12));
+        app.touch_move(&mut h, 355, 300, 410);
+        app.touch_up(&mut h, 355, 300, 420);
+        app.tick(&mut h, 750);
+        assert!(app.page == Page::About);
+    }
+
+    #[test]
+    fn lyra_about_fits_both_themes_and_keeps_navigation_targets() {
+        let mut h = Shell::new();
+        let mut app = SettingsApp::new();
+        app.page = Page::Menu("关于本机");
+        h.device.build = "1.0.0.999".into();
+        for dark in [false, true] {
+            h.set_dark(dark);
+            let (hero, _) = app.hit(&h, 160).unwrap();
+            assert_eq!(hero.name, "LYRA OS");
+            assert!(hero.value.contains("R3 Pro II") && hero.value.contains("1.0.0.999"));
+            assert_eq!(app.menu_max(&h), 0);
+            assert!(matches!(app.hit(&h, 485).unwrap().0.kind, Link("显示信息")));
+            assert!(matches!(app.hit(&h, 566).unwrap().0.kind, Command("about")));
+            assert!(matches!(app.hit(&h, 640).unwrap().0.kind, Command("storage")));
+            assert!(app.hit(&h, 700).is_none());
+        }
+    }
+
+    #[test]
+    fn wallpaper_sheets_use_dense_rows_but_preserve_saved_ids() {
+        let home = [(0, "暮光湖"), (2, "纯黑"), (3, "潮汐"), (4, "跟随唱片"), (5, "松影")];
+        let lock = [(0, "主屏壁纸"), (2, "纯色")];
+        for (page, key, y, choices) in [
+            ("壁纸与图标", "paper", 463, home.as_slice()),
+            ("锁定屏幕", "lockPaper", 308, lock.as_slice()),
+        ] {
+            let mut h = Shell::new();
+            let mut app = SettingsApp::new();
+            app.open(&mut h, Page::Menu(page), 0);
+            app.tick(&mut h, 300);
+            h.prefs.set(key, choices.last().unwrap().0);
+            for (i, &(id, label)) in choices.iter().enumerate() {
+                let now = 400 + i as u64 * 800;
+                app.menu_tap(&mut h, 240, y, now);
+                app.tick(&mut h, now + 300);
+                assert!(app.page == tray::PAGE);
+                assert_eq!(app.choice.0, key);
+                let rows = app.model("选项", &h);
+                assert_eq!(rows.len(), choices.len());
+                for (row, &(saved, title)) in rows.iter().zip(choices) {
+                    assert_eq!(row.name, title);
+                    assert_eq!(row.icon == "tick", saved == h.prefs.get(key));
+                }
+                app.menu_tap(&mut h, 240, app.option_top() + 88 + i as i32 * 76 + 38, now + 350);
+                app.tick(&mut h, now + 650);
+                assert_eq!(h.prefs.get(key), id);
+                assert_eq!(app.hit(&h, y).unwrap().0.value, label);
+                if key == "paper" {
+                    assert_eq!(app.model("外观与显示", &h)[0].value, label);
+                }
+            }
+        }
+    }
+
     #[test]
     fn appearance_tiles_timer_and_widget_shortcuts_are_actionable(){
         let mut h=Shell::new();
@@ -949,6 +1171,10 @@ mod tests {
         for (x,y,n) in [(280,180,0),(400,180,3),(280,307,4),(400,307,5)]{
             app.menu_tap(&mut h,x,y,90);
             assert_eq!(h.prefs.get("paper"),n);
+        }
+        for (x,y) in [(340,180),(280,250),(340,307),(456,307)] {
+            app.menu_tap(&mut h,x,y,95);
+            assert_eq!(h.prefs.get("paper"),5);
         }
         app.shortcut(&mut h,33,100);
         assert_eq!(name(app.page),"听歌统计");

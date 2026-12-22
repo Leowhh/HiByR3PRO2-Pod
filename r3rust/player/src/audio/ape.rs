@@ -41,6 +41,7 @@ pub(super) fn start(path: &str) -> Option<Arc<Shared>> {
         i.total_samples
     );
     let st = Arc::new(Shared {
+        path_flags: AtomicU8::new(0),
         peaks: crate::media::Peaks::new(),
         pos_frames: AtomicU32::new(0),
         total_frames: AtomicU32::new(i.total_samples as u32),
@@ -122,8 +123,11 @@ fn run(mut d: Decoder, st: &Shared) -> Result<(), String> {
         i.total_samples,
         i.blocks_per_frame,
     );
+    let mut caps = [32768; 3];
     let mut rg = [32768; 3];
     if let Ok(Some(tag)) = d.read_tag() {
+        caps[1] = peak_cap(tag.get("REPLAYGAIN_TRACK_PEAK"));
+        caps[2] = peak_cap(tag.get("REPLAYGAIN_ALBUM_PEAK"));
         rg[1] = replay_gain(tag.get("REPLAYGAIN_TRACK_GAIN"));
         rg[2] = replay_gain(tag.get("REPLAYGAIN_ALBUM_GAIN"));
     }
@@ -134,6 +138,7 @@ fn run(mut d: Decoder, st: &Shared) -> Result<(), String> {
     let mut output=pcm;let pcm=&mut output;
     let mut eqc = EqChain::new(out_rate, ch as usize);
     eqc.rg = rg;
+    eqc.caps = caps;
     eqc.stale = true;
     let mut cursor = Cursor::default();
     let mut out = Vec::with_capacity(6144);

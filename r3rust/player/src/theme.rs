@@ -1,27 +1,28 @@
 //! Design tokens (dark / light) and the vector icon set for the shell.
 
-use crate::canvas::{blend565, rgb, Canvas};
+use crate::canvas::Pixel;
+use crate::canvas::{blend_pixel, rgb, Canvas};
 
 // ---- palette -------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Theme {
     pub dark: bool,
-    pub bg: u16,
-    pub bg1: u16,
-    pub surf: u16,
-    pub surf2: u16,
-    pub surf3: u16,
-    pub rim: u16,
-    pub text: u16,
-    pub text2: u16,
-    pub text3: u16,
-    pub accent: u16,
-    pub on_accent: u16,
-    pub mint: u16,
-    pub violet: u16,
-    pub danger: u16,
-    pub ok: u16,
+    pub bg: Pixel,
+    pub bg1: Pixel,
+    pub surf: Pixel,
+    pub surf2: Pixel,
+    pub surf3: Pixel,
+    pub rim: Pixel,
+    pub text: Pixel,
+    pub text2: Pixel,
+    pub text3: Pixel,
+    pub accent: Pixel,
+    pub on_accent: Pixel,
+    pub mint: Pixel,
+    pub violet: Pixel,
+    pub danger: Pixel,
+    pub ok: Pixel,
 }
 
 impl Theme {
@@ -73,8 +74,8 @@ impl Theme {
 pub const STATUS_H: i32 = 44;
 pub const MARGIN: i32 = 28;
 pub const CONTENT_W: i32 = 424;
-pub const PILL_W: i32 = 105;
-pub const PILL_H: i32 = 5;
+pub const PILL_W: i32 = 144;
+pub const PILL_H: i32 = 6;
 
 // ---- icon primitives -----------------------------------------------------
 
@@ -106,7 +107,7 @@ pub(crate) fn cos_q(deg: i32) -> i32 {
 }
 
 /// Poly-line arc, angles in degrees, 0 = +x, 90 = +y (screen down).
-fn arc(c: &mut Canvas, cx: i32, cy: i32, r: i32, a0: i32, a1: i32, th: i32, col: u16) {
+fn arc(c: &mut Canvas, cx: i32, cy: i32, r: i32, a0: i32, a1: i32, th: i32, col: Pixel) {
     let steps = (a1 - a0).unsigned_abs() as i32 / 6 + 2;
     let mut px = cx + r * cos_q(a0) / 1024;
     let mut py = cy + r * sin_q(a0) / 1024;
@@ -152,7 +153,7 @@ pub enum Icon {
 
 /// Draw `icon` centred at (cx, cy) in a box of `s` px (the icon spans about
 /// 0.62*s). `col` is the main colour.
-pub fn icon(c: &mut Canvas, ic: Icon, cx: i32, cy: i32, s: i32, col: u16) {
+pub fn icon(c: &mut Canvas, ic: Icon, cx: i32, cy: i32, s: i32, col: Pixel) {
     let u = s.max(8) as i32;
     let t = (u / 14).max(2); // stroke thickness
     match ic {
@@ -344,6 +345,6 @@ pub fn icon(c: &mut Canvas, ic: Icon, cx: i32, cy: i32, s: i32, col: u16) {
 
 /// A tiny two-tone “artwork” is drawn by the shell; this helper supplies a
 /// readable secondary tone for a base colour.
-pub fn tint(c: u16, t: u32) -> u16 {
-    blend565(c, 0xffff, t)
+pub fn tint(c: Pixel, t: u32) -> Pixel {
+    blend_pixel(c, crate::canvas::WHITE, t)
 }

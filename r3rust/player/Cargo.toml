@@ -1,6 +1,6 @@
 ﻿[package]
 name = "r3player"
-version = "1.0.0+145"
+version = "1.0.0+147"
 edition = "2021"
 
 [dependencies]
@@ -17,4 +17,8 @@ opt-level = "s"
 lto = true
 
 [profile.release.package.ape-decoder]
+opt-level = 3
+
+# Keep the UI size-optimized, but prioritize the lossless decoder's hot loops.
+[profile.release.package.claxon]
 opt-level = 3

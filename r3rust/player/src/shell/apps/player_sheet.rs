@@ -12,9 +12,11 @@ enum SongPage {
 struct SongSheet {
     page: SongPage,
     offset: i32,
-    anim: Option<Tween>,
+    anim: Option<Release>,
     down: Option<(i32, i32, i32)>,
+    dragged: bool,
 }
+const SONG_TRAVEL: i32 = 468;
 const SPEEDS: [&str; 8] = ["0.5×", "0.75×", "0.9×", "1×", "1.1×", "1.25×", "1.5×", "2×"];
 const TIMER: [u64; 8] = [0, 5, 10, 15, 30, 45, 60, 90];
 impl SongSheet {
@@ -23,17 +25,19 @@ impl SongSheet {
     }
     fn show(&mut self, now: u64) {
         self.page = SongPage::Main;
-        self.offset = 468;
+        self.offset = SONG_TRAVEL;
         self.slide(0, now)
     }
     fn slide(&mut self, to: i32, now: u64) {
-        self.anim = Some(Tween {
-            from: self.offset,
-            to,
-            t0: now,
-            dur: if to == 0 { 220 } else { 170 },
-            curve: ease_out,
-        })
+        self.settle(to, 0, now)
+    }
+    fn settle(&mut self, to: i32, speed: i32, now: u64) {
+        self.anim = Some(Release::panel(self.offset, to, speed, now));
+    }
+    fn grab(&mut self, x: i32, y: i32) {
+        self.down = Some((x, y, self.offset));
+        self.dragged = false;
+        self.anim = None;
     }
     fn tick(&mut self, now: u64) {
         if let Some(t) = self.anim {
@@ -47,11 +51,15 @@ impl SongSheet {
             }
         }
     }
-    fn move_to(&mut self, y: i32) {
-        if let Some((_, start, v)) = self.down {
-            self.offset = (v + y - start).clamp(0, 467)
+    fn move_to(&mut self, x: i32, y: i32) {
+        if let Some((sx, sy, v)) = self.down {
+            self.dragged |= (x - sx).abs() > 16 || (y - sy).abs() > 16;
+            self.offset = (v + y - sy).clamp(0, SONG_TRAVEL)
         }
     }
+    // Actions trail the header slightly as the sheet rises. Keep one
+    // continuous function for drawing, reverse drags and tap hit-testing.
+    fn action_shift(offset: i32) -> i32 { offset * 24 / SONG_TRAVEL }
     fn options(&self, h: &Shell) -> (&'static str, &'static [&'static str], i32) {
         match self.page {
             SongPage::Order => (
@@ -88,11 +96,12 @@ impl SongSheet {
         let t = h.th;
         let y0 = 252 + self.offset + dy;
         let fg = t.text;
-        c.dim_rect(0, dy, W, H, ((468 - self.offset) * 118 / 468) as u32);
+        let reveal = (SONG_TRAVEL - self.offset) * 1024 / SONG_TRAVEL;
+        c.dim_rect(0, dy, W, H, (ease_in_out(reveal) * 118 / 1024) as u32);
         let bg = if t.dark {
             t.surf
         } else {
-            blend565(t.bg, fg, 12)
+            blend_pixel(t.bg, fg, 12)
         };
         c.rrect(0, y0, W, 506, 36, bg);
         let tr = h.playback.track_index().and_then(|i| h.tracks.get(i));
@@ -130,6 +139,7 @@ impl SongSheet {
         );
         bold(f, c, 114, y0 + 54, &name, 25., fg);
         f.draw(c, 114, y0 + 86, &artist, 21., t.text2, 255);
+        let actions = y0 + Self::action_shift(self.offset);
         if self.page == SongPage::Main {
             for k in [-1, 1] {
                 c.line(417, y0 + 60 - k * 9, 435, y0 + 60 + k * 9, 3, fg)
@@ -146,7 +156,7 @@ impl SongSheet {
             .enumerate()
             {
                 let x = 24 + n as i32 % 3 * 148;
-                let y = y0 + 120 + n as i32 / 3 * 126;
+                let y = actions + 120 + n as i32 / 3 * 126;
                 c.rrect_alpha(x, y, 136, 114, 20, fg, 18);
                 if n == 1 {
                     crate::shell::apps::icons::star(c, x + 68, y + 38, if stars > 0 { h.accent() } else { fg })
@@ -165,11 +175,12 @@ impl SongSheet {
                 }
                 f.draw_center(c, x, x + 136, y + 88, label, 22., fg, 255)
             }
-            c.rrect_alpha(24, y0 + 372, 432, 68, 18, fg, 18);
-            symbol(c, "playTune", 189, y0 + 406, fg);
-            f.draw(c, 215, y0 + 414, "播放设置", 23., fg, 255);
+            c.rrect_alpha(24, actions + 372, 432, 68, 18, fg, 18);
+            symbol(c, "playTune", 189, actions + 406, fg);
+            f.draw(c, 215, actions + 414, "播放设置", 23., fg, 255);
         } else {
             symbol(c, "back", 426, y0 + 60, fg);
+            let y0 = actions;
             if self.page == SongPage::Rating {
                 f.draw_center(c, 0, W, y0 + 185, "歌曲评分", 26., fg, 255);
                 for j in 0..5 {
@@ -223,34 +234,34 @@ impl SongSheet {
 impl PlayerApp {
     fn sheet_up(&mut self, h: &mut Shell, x: i32, y: i32, now: u64) {
         use SongPage::*;
-        let Some((sx, sy, start)) = self.sheet.down.take() else {
+        self.sheet.move_to(x, y);
+        let Some((_, sy, start)) = self.sheet.down.take() else {
             return;
         };
-        if self.sheet.offset > 90 && y > sy + 15 {
-            self.sheet.slide(468, now);
+        if self.sheet.dragged {
+            let close = y > sy + 15 && finish(self.sheet.offset, h.gvy, 90);
+            self.sheet.settle(if close { SONG_TRAVEL } else { 0 }, h.gvy, now);
             return;
         }
-        if (x - sx).abs() > 16 || (y - sy).abs() > 16 || start > 12 {
-            self.sheet.slide(0, now);
-            return;
-        }
-        self.sheet.offset = 0;
+        if self.sheet.offset != 0 { self.sheet.slide(0, now); }
+        let y = y - start;
         let page = self.sheet.page;
         if y < 252 {
-            self.sheet.slide(468, now);
-            return;
-        }
-        if page==Sleep && y>=360 && y<416 && x>=282 {
-            self.sheet=Default::default();
-            h.from_player(Route::Clock,35,now);
+            self.sheet.slide(SONG_TRAVEL, now);
             return;
         }
         if y < 372 && x >= 382 {
             if page == Main {
-                self.sheet.slide(468, now)
+                self.sheet.slide(SONG_TRAVEL, now)
             } else {
                 self.sheet.page = Main
             }
+            return;
+        }
+        let y = y - SongSheet::action_shift(start);
+        if page==Sleep && (360..416).contains(&y) && x>=282 {
+            self.sheet=Default::default();
+            h.from_player(Route::Clock,35,now);
             return;
         }
         if page == Main {
@@ -319,7 +330,54 @@ impl PlayerApp {
                 }
                 _ => return,
             }
-            self.sheet.slide(468, now)
+            self.sheet.slide(SONG_TRAVEL, now)
         }
+    }
+}
+
+#[cfg(test)]
+mod song_sheet_tests {
+    use super::*;
+
+    #[test]
+    fn panels_can_reverse_and_regrab_without_committing_a_tap() {
+        let (mut p, mut h) = (PlayerApp::new(), Shell::new());
+        p.sheet.show(0);
+        p.tick(&mut h, 300);
+        p.touch_down(&mut h, 226, 432, 310);
+        p.touch_move(&mut h, 226, 556, 420);
+        h.gvy = -12;
+        p.touch_up(&mut h, 226, 554, 430);
+        p.tick(&mut h, 700);
+        assert!(p.sheet.page == SongPage::Main && p.sheet.offset == 0);
+        p.touch_down(&mut h, 226, 432, 710);
+        p.touch_move(&mut h, 226, 492, 725);
+        h.gvy = 18;
+        p.touch_up(&mut h, 226, 492, 726);
+        p.tick(&mut h, 750);
+        let start = p.sheet.offset;
+        assert!((61..SONG_TRAVEL).contains(&start));
+        p.touch_down(&mut h, 226, 500, 751);
+        p.touch_move(&mut h, 226, 440, 800);
+        assert_eq!(p.sheet.offset, start - 60);
+        p.touch_move(&mut h, 226, 500, 838);
+        p.touch_up(&mut h, 226, 500, 850);
+        p.tick(&mut h, 1150);
+        assert!(p.sheet.page == SongPage::Main && p.sheet.offset == 0);
+        assert!(!p.animating(1150));
+    }
+
+    #[test]
+    fn tapping_during_entry_hits_the_moving_row() {
+        let (mut p, mut h) = (PlayerApp::new(), Shell::new());
+        p.sheet.show(100);
+        p.tick(&mut h, 170);
+        let shift = p.sheet.offset + SongSheet::action_shift(p.sheet.offset);
+        assert!((18..233).contains(&shift));
+        p.touch_down(&mut h, 228, 478 + shift, 171);
+        p.touch_up(&mut h, 228, 478 + shift, 215);
+        assert!(p.sheet.page == SongPage::Rating);
+        p.tick(&mut h, 510);
+        assert_eq!(p.sheet.offset, 0);
     }
 }

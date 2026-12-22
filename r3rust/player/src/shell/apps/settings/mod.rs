@@ -1,15 +1,17 @@
 //! 设置：iOS 式分组列表 + 二级页面。
 //!
 //! 根页面按「网络 / 显示与声音 / 通用 / 外观」分组，点一行从右侧滑入二级页；
-//! 返回键、左边缘右滑逐级退回，退到根页面才由宿主回桌面。Wi-Fi 与蓝牙二级页
+//! 返回键、左边缘右滑逐级退回，根页面不再返回桌面。Wi-Fi 与蓝牙二级页
 //! 负责扫描、连接、配对，Wi-Fi 密码用系统的输入浮层（`Shell::request_input`）
 //! 输入。滚动与转场状态都由本 App 自持，设备和开关动作通过宿主的 `Action` 发出。
 
+use crate::canvas::Pixel;
 mod catalog;
 mod menu;
 mod usage;
 mod lab;
 mod picker;
+mod switches;
 mod tray;
 use catalog::S;
 mod lists;
@@ -18,7 +20,7 @@ mod pages;
 use crate::canvas::Canvas;
 use crate::eq;
 use crate::font::Text;
-use crate::motion::{ease_in_out, ScrollState, Tween};
+use crate::motion::{follow, Release, ScrollState, Tween};
 use crate::shell::app::App;
 use crate::shell::input::InputRequest;
 use crate::shell::{slider_inner, Action, Rect, Route, Shell, H, W};
@@ -76,10 +78,18 @@ struct Slide {
     dir: i32,
 }
 
+/// Only the local DAC publishes a result bound to the current filter request.
+/// Keep the last verified preference until that request succeeds or fails.
+struct NosChange {
+    previous: i32,
+    filter: i32,
+    plug_epoch: u32,
+}
+
 #[derive(Clone, Copy)]
 enum DragMode {
     None,
-    Scroll,
+    Scroll { interrupted: bool },
     /// 正在拖第 `band` 段 EQ 滑块。
     EqBand(usize),
     Slide {
@@ -107,11 +117,14 @@ pub struct SettingsApp {
     page: Page,
     slide: Option<Slide>,
     slide_p: i32,
-    tween: Option<Tween>,
+    tween: Option<Release>,
+    switches: switches::Switches,
+    nos_change: Option<NosChange>,
+    confirmed_led: Option<bool>,
     /// 正在离开的那一页的快照（转场时贴图）。
-    snap: Option<Vec<u16>>,
+    snap: Option<Vec<Pixel>>,
     /// 进入页的离屏画布，避免每帧重画两页时反复分配。
-    scratch: Option<Vec<u16>>,
+    scratch: Option<Vec<Pixel>>,
     refresh_live: bool,
     scroll: i32,
     /// 滚动列表的手势与惯性（统一动效模块，见 `motion::ScrollState`）。
@@ -157,6 +170,9 @@ impl SettingsApp {
             slide: None,
             slide_p: 0,
             tween: None,
+            switches: switches::Switches::default(),
+            nos_change: None,
+            confirmed_led: None,
             snap: None,
             scratch: None,
             refresh_live: false,
@@ -172,6 +188,31 @@ impl SettingsApp {
             mem_total: 0,
             cpu_prev: (0, 0),
             sys_next: 0,
+        }
+    }
+
+    fn observe_switches(&mut self, host: &mut Shell) {
+        use crate::shell::{board, DacState};
+        // The lamp worker also reports autonomous pattern changes. Without a
+        // request identity, a fault cannot justify overwriting the preference.
+        let lamp = host.device.lamp_read;
+        if lamp == board::OFF || board::PATTERNS.contains(&lamp) {
+            self.confirmed_led = Some(lamp != board::OFF);
+        }
+        let Some(change) = self.nos_change.take() else { return };
+        if host.device.plug_epoch != change.plug_epoch || host.device.wireless.is_some()
+            || host.prefs.get("filter") != change.filter || host.prefs.get("nos") != 1 - change.previous
+        {
+            return;
+        }
+        match host.device.dac {
+            DacState::Waiting => self.nos_change = Some(change),
+            DacState::Failed | DacState::Sent => {
+                host.prefs.set("nos", change.previous);
+                host.save_prefs();
+                host.show_toast("NOS 未生效，已恢复原设置".into());
+            }
+            _ => {}
         }
     }
 
@@ -194,13 +235,7 @@ impl SettingsApp {
         self.scratch = None;
         self.slide = Some(Slide { from, to, dir: 1 });
         self.slide_p = 0;
-        self.tween = Some(Tween {
-            from: 0,
-            to: 1024,
-            t0: now,
-            dur: 260,
-            curve: ease_in_out,
-        });
+        self.tween = Some(Release::timed(0, W, 0, now, 260));
         match to {
             Page::Wifi if host.device.wifi_up => host.push_action(Action::WifiScan),
             Page::Bt if host.device.bt_up => host.push_action(Action::BtScan),
@@ -225,16 +260,15 @@ impl SettingsApp {
         self.scratch = None;
         self.slide = Some(Slide { from, to, dir: -1 });
         self.slide_p = 0;
-        self.tween = Some(Tween {
-            from: 0,
-            to: 1024,
-            t0: now,
-            dur: 240,
-            curve: ease_in_out,
-        });
+        self.tween = Some(Release::timed(0, W, 0, now, 240));
     }
 
     fn finish_slide(&mut self) {
+        // A cancelled edge swipe keeps its original frame. A committed push or
+        // pop can reuse the destination only if it has actually been painted.
+        if self.tween.is_some_and(|a| a.to == W) {
+            self.snap = self.scratch.take();
+        }
         if self.page!=tray::PAGE{self.tray=tray::Tray::default()}
         self.slide = None;
         self.slide_p = 0;
@@ -243,11 +277,25 @@ impl SettingsApp {
         self.scratch = None;
     }
 
+    fn settle_released_slide(&mut self) {
+        // The stack was updated at navigation or release time. Never pop it
+        // again here, and never decide an edge swipe while it is still held.
+        if let (Some(s), Some(a)) = (self.slide, self.tween) {
+            if !self.back_drag && ((a.to == W && self.page == s.to)
+                || (a.to == 0 && self.page == s.from)) {
+                self.finish_slide();
+            }
+        }
+    }
+
     // ---- 点击动作 --------------------------------------------------------
 
     fn tap(&mut self, host: &mut Shell, x: i32, y: i32, now: u64) {
         match self.page {
             Page::Root | Page::Menu(_) => self.menu_tap(host, x, y, now),
+            Page::About if pages::version_hit(x, y) => {
+                self.open(host, Page::Menu(catalog::RELEASE), now);
+            }
             Page::Wifi => {
                 if toggle_rect().contains(x, y) {
                     host.push_action(Action::Wifi(!host.device.wifi_up));
@@ -414,8 +462,10 @@ impl App for SettingsApp {
         Route::Settings
     }
 
-    fn draw(&mut self, host: &mut Shell, c: &mut Canvas, font: &mut Text, _now: u64) {
-        self.scan_due=(self.page==Page::Menu("更新音乐库") && host.scanning && host.saver_since.is_none()).then_some(_now+350);
+    fn draw(&mut self, host: &mut Shell, c: &mut Canvas, font: &mut Text, now: u64) {
+        self.scan_due=(self.page==Page::Menu("更新音乐库") && host.scanning && host.saver_since.is_none()).then_some(now+350);
+        let live = self.slide.is_none() && !self.option_overlay() && !host.rendering_snapshot();
+        self.switches.begin(live.then_some(now));
         self.lab.prepare(self.page,host);
         if self.option_overlay(){self.draw_option(host,c,font);return}
         match self.slide {
@@ -426,11 +476,41 @@ impl App for SettingsApp {
                         return;
                     }
                 }
+                // At icon landing the shell already owns a launch or settled
+                // frame and captures the live one after drawing the chrome.
+                // Paint current text, theme and connection state directly.
+                // The private outgoing page is needed only for a local push.
+                if live && self.page == Page::Root && self.snap.is_none()
+                    && matches!(self.drag, DragMode::None)
+                    && (host.snap_route == Some(Route::Settings) || host.has_frame(Route::Settings))
+                {
+                    self.draw_page(Page::Root, host, c, font);
+                    return;
+                }
+                // The menu paints its entire background. Draw into the slide
+                // source so text blends in RAM and needs no panel readback.
+                if live && matches!(self.page, Page::Root | Page::Menu(_))
+                    && !self.scroll_gesture.animating()
+                    && matches!(self.drag, DragMode::None | DragMode::Scroll { .. })
+                    && c.contiguous_full(W as usize, H as usize).is_some()
+                {
+                    let mut buf = self.snap.take().unwrap_or_else(|| vec![0; (W * H) as usize]);
+                    let mut page = Canvas::new(&mut buf, W as usize, W, H);
+                    self.draw_page(self.page, host, &mut page, font);
+                    c.blit(&buf, W as usize);
+                    self.snap = Some(buf);
+                    return;
+                }
                 self.draw_page(self.page, host, c, font);
+                // The shell already owns this off-screen launch/gesture frame.
+                // Only a live draw may update the outgoing page for a local slide.
+                if host.rendering_snapshot() {
+                    return;
+                }
                 // Preserve the settled page before the shell adds its status bar.
                 // Snapshot includes the actual scroll position of the outgoing page.
                 if !self.scroll_gesture.animating()
-                    && matches!(self.drag, DragMode::None | DragMode::Scroll)
+                    && matches!(self.drag, DragMode::None | DragMode::Scroll { .. })
                 {
                     let snap = self.snap.get_or_insert_with(|| vec![0; (W * H) as usize]);
                     for (dst, src) in snap
@@ -445,11 +525,17 @@ impl App for SettingsApp {
             }
             Some(s) => {
                 if self.snap.is_none() {
-                    let mut buf = vec![0u16; (W * H) as usize];
+                    let mut buf = vec![Pixel::default(); (W * H) as usize];
                     {
                         let mut cv = Canvas::new(&mut buf, W as usize, W, H);
-                        let h: &Shell = host;
-                        self.draw_page(s.from, h, &mut cv, font);
+                        // A tap can push before the first idle pass. open()
+                        // has already swapped scroll to the destination.
+                        let scroll = self.scroll;
+                        if s.dir > 0 && s.from == Page::Root {
+                            self.scroll = self.offsets.last().copied().unwrap_or(0);
+                        }
+                        self.draw_page(s.from, host, &mut cv, font);
+                        self.scroll = scroll;
                     }
                     self.snap = Some(buf);
                 }
@@ -464,7 +550,7 @@ impl App for SettingsApp {
                     c.blit_at(snap, W as usize, dx_from, 0, W, H, 255);
                 }
                 if self.scratch.is_none() {
-                    let mut buf = vec![0u16; (W * H) as usize];
+                    let mut buf = vec![Pixel::default(); (W * H) as usize];
                     let mut cv = Canvas::new(&mut buf, W as usize, W, H);
                     let scroll = self.scroll;
                     self.scroll = if self.back_drag {
@@ -473,6 +559,9 @@ impl App for SettingsApp {
                         scroll
                     };
                     self.draw_page(s.to, host, &mut cv, font);
+                    // The next transition frames only blit this destination.
+                    // Preserve its outstanding letters until the live redraw.
+                    font.keep_snapshot_jobs();
                     self.scroll = scroll;
                     self.scratch = Some(buf);
                 }
@@ -484,10 +573,28 @@ impl App for SettingsApp {
     }
 
     fn touch_down(&mut self, host: &mut Shell, x: i32, y: i32, now: u64) -> bool {
-        let _ = now;
-        if self.slide.is_some() {
+        let interrupted = self.slide.is_some();
+        if let Some(slide) = self.slide {
+            self.settle_released_slide();
+            if self.slide.is_some() {
+                return true;
+            }
+            // An in-flight sheet must never pass a tap to its parent. Destructive
+            // confirmations likewise need a fresh contact on the settled page.
+            if matches!(slide.from, tray::PAGE | Page::Menu("确认"))
+                || matches!(self.page, tray::PAGE | Page::Menu("确认"))
+            {
+                self.touch_cancel();
+                return false;
+            }
+        }
+        // A touch that stops a fling cannot also operate a switch or slider.
+        if self.scroll_gesture.animating() && self.page != tray::PAGE {
+            self.scroll_gesture.start(self.scroll, y);
+            self.drag = DragMode::Scroll { interrupted };
             return true;
         }
+        self.switches.down(x, y);
         if lab::handles(self.page) {
             self.lab.prepare(self.page,host);
             self.lab.press(x,y,now,host);return true
@@ -505,11 +612,11 @@ impl App for SettingsApp {
         }
         self.adjusting=false;
         self.scroll_gesture.start(self.scroll,y);
-        if self.page==tray::PAGE {self.tray.press=Some((x,y,self.scroll));self.drag=DragMode::Scroll;return true}
+        if self.page==tray::PAGE {self.tray.press=Some((x,y,self.scroll));self.drag=DragMode::Scroll { interrupted };return true}
         if matches!(self.page, Page::Root | Page::Menu(_)) && self.special_down(host, x, y) {
             return true;
         }
-        self.drag = DragMode::Scroll;
+        self.drag = DragMode::Scroll { interrupted };
         if let Some((bright, rect)) = self.slider_at(x, y).filter(|(bright,_)|*bright || !host.device.line) {
             self.drag = DragMode::Slide { bright, rect };
             return true;
@@ -523,6 +630,7 @@ impl App for SettingsApp {
     }
 
     fn touch_move(&mut self, host: &mut Shell, x: i32, y: i32, _now: u64) {
+        self.switches.moved(x, y);
         if self.slide.is_some() && !self.back_drag{return}
         if self.page==tray::PAGE && !self.back_drag && self.option_motion(x,y){return}
         if lab::handles(self.page)&&!self.back_drag{
@@ -535,15 +643,14 @@ impl App for SettingsApp {
             if dy>dx {
                 self.slider=None;
                 self.chart_press=None;
-                self.drag=DragMode::Scroll;
+                self.drag=DragMode::Scroll { interrupted: false };
             } else { self.adjusting=true; }
         }
         if self.special_move(host, x, y) {
             return;
         }
         if self.back_drag {
-            let p = crate::motion::follow(0,x-self.back_x0,W);
-            self.slide_p = p;
+            self.slide_p = follow(0, x - self.back_x0, W);
             return;
         }
         match self.drag {
@@ -558,7 +665,7 @@ impl App for SettingsApp {
             DragMode::EqBand(i) => {
                 host.eq_gains[i] = eq_gain_from_y(y + self.scroll);
             }
-            DragMode::Scroll => {
+            DragMode::Scroll { .. } => {
                 let max = self.max_scroll(host);
                 self.scroll_gesture.mv(&mut self.scroll, y, max);
             }
@@ -567,6 +674,7 @@ impl App for SettingsApp {
     }
 
     fn touch_up(&mut self, host: &mut Shell, x: i32, y: i32, now: u64) {
+        self.switches.release();
         if self.slide.is_some() && !self.back_drag{return}
         if self.page==tray::PAGE && !self.back_drag && self.option_release(host,x,y,now){return}
         if lab::handles(self.page)&&!self.back_drag {
@@ -585,8 +693,9 @@ impl App for SettingsApp {
         }
         if self.back_drag {
             self.back_drag = false;
-            let p = self.slide_p;
-            let commit = crate::motion::finish(crate::motion::pixels(p,W),host.gvx,W/3);
+            let dx = (x - self.back_x0).clamp(0, W);
+            self.slide_p = follow(0, dx, W);
+            let commit = crate::motion::finish(dx, host.gvx, W / 3);
             if commit {
                 if let Some(s) = self.slide {
                     self.stack.pop();
@@ -597,30 +706,21 @@ impl App for SettingsApp {
                     self.page = s.to;
                     self.scroll = self.offsets.pop().unwrap_or(0);
                 }
-                self.tween = Some(Tween {
-                    from: p,
-                    to: 1024,
-                    t0: now,
-                    dur: 240,
-                    curve: ease_in_out,
-                });
-            } else {
-                self.tween = Some(Tween {
-                    from: p,
-                    to: 0,
-                    t0: now,
-                    dur: 180,
-                    curve: ease_in_out,
-                });
             }
+            self.tween = Some(Release::glide(dx, if commit { W } else { 0 }, host.gvx, now));
             self.drag = DragMode::None;
             return;
         }
         match self.drag {
-            DragMode::Scroll => {
+            DragMode::Scroll { interrupted } => {
                 let max = self.max_scroll(host);
+                // A coalesced UP can be the only event past the drag threshold.
+                self.scroll_gesture.mv(&mut self.scroll, y, max);
                 let moved = self.scroll_gesture.up(&mut self.scroll, host.gvy, max, now);
-                if !moved {
+                // Hit-test at UP, since this is where the selected row is read.
+                let power = interrupted && self.page == Page::Menu("电池与关机")
+                    && self.hit(host, y).is_some_and(|(row, _)| matches!(row.kind, catalog::Kind::Command("power")));
+                if !moved && !power {
                     self.tap(host, x, y, now);
                 }
             }
@@ -636,6 +736,7 @@ impl App for SettingsApp {
     }
 
     fn touch_cancel(&mut self) {
+        self.switches.release();
         self.tray.press=None;self.tray.dy=0;
         self.lab.cancel();
         self.bt_press=None;
@@ -648,16 +749,61 @@ impl App for SettingsApp {
         if self.slide.is_some() && self.tween.is_none() {
             self.slide = None;
             self.snap = None;
+            self.scratch = None;
             self.slide_p = 0;
         }
     }
 
+    fn discard_transient(&mut self) {
+        // An edge drag owns both pages even before its release tween exists.
+        if self.slide.is_some() || self.tween.is_some() || self.back_drag {
+            return;
+        }
+        self.snap = None;
+        self.scratch = None;
+    }
+
+    fn debug_mem_bytes(&self) -> usize {
+        // The choice sheet takes ownership of the outgoing page until closed.
+        [&self.snap, &self.scratch, &self.tray.base].into_iter()
+            .filter_map(Option::as_ref)
+            .map(|p| p.capacity() * crate::canvas::PIXEL_BYTES)
+            .sum()
+    }
+
+    fn prepare_idle(&mut self, host: &Shell, font: &mut Text) {
+        if self.page != Page::Root || self.slide.is_some() || !font.can_prepare()
+            || !host.mem_available_kb.is_some_and(|kb| kb >= 12 * 1024)
+        {
+            return;
+        }
+        // Only a settled visible root may prime the local slide source.
+        // Hidden launch preparation must not retain a second screen.
+        if host.route == Route::Settings && host.has_frame(Route::Settings)
+            && self.snap.is_none() && !self.scroll_gesture.animating()
+            && matches!(self.drag, DragMode::None)
+        {
+            let mut buf = vec![0; (W * H) as usize];
+            let hits = font.pending_hits();
+            self.draw_page(Page::Root, host, &mut Canvas::new(&mut buf, W as usize, W, H), font);
+            if hits == font.pending_hits() {
+                self.snap = Some(buf);
+            }
+        }
+        // Prime only glyphs for About, never a stale image or a /proc sample.
+        // Text limits speculative work to four in-flight jobs.
+        pages::prepare_about(host, font);
+    }
+
     fn tick(&mut self, _host: &mut Shell, now: u64) {
+        self.observe_switches(_host);
+        self.switches.tick(now);
         if self.page==Page::Bt && self.slide.is_none() && matches!(self.drag,DragMode::None) && !self.scroll_gesture.animating(){
             self.scroll=self.scroll.clamp(0,self.max_scroll(_host));
         }
         // 关于页的系统数据每秒采样一次，读 /proc 两次求差值。
-        if self.page == Page::About && now >= self.sys_next {
+        // The slide uses a frozen image. Sample on the first live repaint.
+        if self.page == Page::About && self.slide.is_none() && now >= self.sys_next {
             let (cpu, prev) = read_cpu(self.cpu_prev);
             self.cpu_prev = prev;
             self.cpu_pct = cpu;
@@ -668,14 +814,9 @@ impl App for SettingsApp {
         }
         if let Some(a) = self.tween {
             if a.done(now) {
-                self.slide_p = a.to;
-                self.tween = None;
-                if a.to == 1024 {
-                    self.snap = self.scratch.take();
-                }
                 self.finish_slide();
             } else {
-                self.slide_p = a.value(now);
+                self.slide_p = follow(0, a.value(now), W);
             }
         }
         self.scroll_gesture.tick(&mut self.scroll, now);
@@ -691,18 +832,20 @@ impl App for SettingsApp {
 
     fn animating(&self, now: u64) -> bool {
         self.tween.is_some()
+            || self.switches.animating()
             || self.scroll_gesture.animating()
             || self.wake_after_ms(now) == Some(0)
     }
 
     fn wake_after_ms(&self, now: u64) -> Option<u64> {
         if self.page==Page::Menu("更新音乐库"){return self.scan_due.map(|t|t.saturating_sub(now))}
-        (self.page == Page::About).then(|| self.sys_next.saturating_sub(now))
+        (self.page == Page::About && self.slide.is_none()).then(|| self.sys_next.saturating_sub(now))
     }
 
     fn host_back(&self)->bool{self.page!=tray::PAGE && !lab::handles(self.page)}
     fn depth(&self)->usize{self.stack.len().saturating_sub(1)+usize::from(lab::handles(self.page)&&self.lab.guarded())}
     fn back(&mut self, host: &mut Shell) -> bool {
+        self.settle_released_slide();
         if self.slide.is_none() && lab::handles(self.page) && self.lab.intercept_back(host){return true}
         if self.stack.len()==2 && self.slide.is_none() && host.linked(crate::shell::Route::Settings){
             *self=Self::new();host.return_player();return true
@@ -719,6 +862,7 @@ impl App for SettingsApp {
     }
 
     fn back_begin(&mut self, _host: &mut Shell, x0: i32) -> bool {
+        self.settle_released_slide();
         if self.slide.is_none() && lab::handles(self.page) && self.lab.guarded() {
             self.touch_cancel();self.lab.guard_edge=true;return true
         }
@@ -967,6 +1111,312 @@ fn read_mem() -> (u64, u64) {
 #[cfg(test)]
 mod refresh_tests {
     use super::*;
+
+    #[test]
+    fn edge_release_uses_last_sample_speed_distance_and_direction() {
+        let mut host = Shell::new();
+        for (dx, vx, commit) in [(48, 0, false), (48, 35, true), (240, 0, true),
+            (240, 35, true), (432, -20, false), (432, 0, true)] {
+            let mut app = SettingsApp::new();
+            app.stack.push(Page::Menu("通用"));
+            app.offsets.push(39);
+            app.page = Page::Menu("通用");
+            app.scroll = 95;
+            assert!(app.back_begin(&mut host, 11));
+            app.touch_move(&mut host, 49, 300, 8);
+            host.gvx = vx;
+            app.touch_up(&mut host, 11 + dx, 300, 20);
+            let end = if commit { W } else { 0 };
+            let release = app.tween.unwrap();
+            assert_eq!(release.to, end);
+            assert_eq!(release.value(20), dx);
+            if dx == 240 && vx > 0 {
+                assert!(release.value(36) > Release::glide(dx, end, 0, 20).value(36));
+            }
+            if dx == 432 && vx == 0 { assert!(release.done(150)); }
+            if vx < 0 { assert!(release.value(36) < dx); }
+            app.tick(&mut host, 350);
+            assert_eq!(app.depth(), usize::from(!commit));
+            assert_eq!(app.scroll, if commit { 39 } else { 95 });
+            assert!(!app.animating(350));
+        }
+    }
+
+    #[test]
+    fn only_failed_current_nos_requests_restore_a_confirmed_setting() {
+        use crate::shell::DacState::*;
+        for (start, response, unplug, expected) in [
+            (Matched, Failed, false, 0), (Matched, Sent, false, 0),
+            (Matched, Matched, false, 1), (Matched, Unreadable, false, 1),
+            (Matched, Failed, true, 1), (Idle, Failed, false, 1), (Failed, Failed, false, 1),
+        ] {
+            let mut host = Shell::new();
+            let mut app = SettingsApp::new();
+            app.page = Page::Menu("输出与解码");
+            host.device.dac = start;
+            let y = (120..660).step_by(24).find(|&y| app.hit(&host, y).is_some_and(|(r, _)|
+                matches!(r.kind, catalog::Kind::Switch("nos")))).unwrap();
+            app.menu_tap(&mut host, 410, y, 10);
+            assert_eq!(host.prefs.get("nos"), 1);
+            host.device.dac = Waiting;
+            app.tick(&mut host, 30);
+            assert_eq!(host.prefs.get("nos"), 1);
+            host.device.plug_epoch += u32::from(unplug);
+            host.device.dac = response;
+            app.tick(&mut host, 150);
+            assert_eq!(host.prefs.get("nos"), expected);
+            host.device.dac = Failed;
+            app.tick(&mut host, 160);
+            assert_eq!(host.prefs.get("nos"), expected);
+        }
+    }
+
+    #[test]
+    fn braking_a_fling_or_cancelling_a_switch_never_changes_its_value() {
+        let mut host = Shell::new();
+        let mut app = SettingsApp::new();
+        app.page = Page::Menu("电池与关机");
+        let max = app.max_scroll(&host);
+        app.scroll_gesture.start(0, 400);
+        app.scroll_gesture.mv(&mut app.scroll, 375, max);
+        app.scroll_gesture.up(&mut app.scroll, -30, max, 80);
+        assert!(app.scroll_gesture.animating());
+        let y = (120..650).find(|&y| app.hit(&host, y).is_some_and(|(r, top)|
+            matches!(r.kind, catalog::Kind::Switch("standby")) && y == top + 37)).unwrap();
+        app.touch_down(&mut host, 410, y, 90);
+        app.touch_up(&mut host, 410, y, 92);
+        assert_eq!(host.prefs.get("standby"), 1);
+        app.touch_down(&mut host, 410, y, 100);
+        app.touch_cancel();
+        assert_eq!(host.prefs.get("standby"), 1);
+        for (time, value) in [(120, 0), (136, 1)] {
+            app.touch_down(&mut host, 410, y, time);
+            app.touch_up(&mut host, 410, y, time + 8);
+            assert_eq!(host.prefs.get("standby"), value);
+        }
+    }
+
+    fn tap_during_slide(app: &mut SettingsApp, host: &mut Shell, x: i32, y: i32, now: u64) {
+        assert!(app.slide.is_some());
+        if app.touch_down(host, x, y, now) {
+            app.touch_up(host, x, y, now + 5);
+        }
+    }
+
+    #[test]
+    fn next_tap_interrupts_push_pop_and_cancelled_edge_return_once() {
+        let mut host = Shell::new();
+        let mut app = SettingsApp::new();
+        app.open(&mut host, Page::Menu("通用"), 0);
+        tap_during_slide(&mut app, &mut host, 230, 155, 25);
+        assert!(app.page == Page::Menu("USB 工作模式"));
+        assert_eq!(app.depth(), 2);
+        assert!(app.back(&mut host));
+        assert!(app.page == Page::Menu("通用"));
+        tap_during_slide(&mut app, &mut host, 230, 155, 50);
+        assert!(app.page == Page::Menu("USB 工作模式"));
+        assert!(app.back_begin(&mut host, 12));
+        app.touch_move(&mut host, 44, 305, 80);
+        assert!(app.back(&mut host)); // a held swipe cannot be settled by a key
+        assert!(app.back_drag && app.tween.is_none());
+        app.touch_up(&mut host, 44, 305, 85);
+        assert_eq!(app.tween.unwrap().to, 0);
+        tap_during_slide(&mut app, &mut host, 421, 80, 90);
+        assert!(app.page == Page::Menu("USB 连接状态"));
+        assert_eq!(app.depth(), 3);
+        assert_eq!(app.offsets.len(), 3);
+
+        assert!(app.back_begin(&mut host, 12));
+        app.touch_move(&mut host, 337, 305, 120);
+        app.touch_up(&mut host, 337, 305, 125);
+        assert_eq!(app.tween.unwrap().to, W);
+        tap_during_slide(&mut app, &mut host, 421, 80, 150);
+        assert!(app.page == Page::Menu("USB 连接状态"));
+        assert_eq!(app.depth(), 3);
+    }
+
+    #[test]
+    fn interrupting_a_sheet_confirmation_or_power_row_never_activates_it() {
+        let mut host = Shell::new();
+        let mut app = SettingsApp::new();
+        app.open(&mut host, Page::Menu("通用"), 0);
+        app.tick(&mut host, 300);
+        app.choice = ("sleep", catalog::SLEEP, "睡眠定时");
+        app.open(&mut host, tray::PAGE, 310);
+        let y = app.option_top() + 88 + 76 + 38;
+        tap_during_slide(&mut app, &mut host, 230, y, 330);
+        assert!(app.page == tray::PAGE && app.slide.is_none());
+        app.pop(&mut host, 340);
+        tap_during_slide(&mut app, &mut host, 230, 155, 360);
+        assert!(app.page == Page::Menu("通用") && app.slide.is_none());
+        app.confirm = ("还原设置", "", "reset", 0);
+        app.open(&mut host, Page::Menu("确认"), 410);
+        tap_during_slide(&mut app, &mut host, 230, 160, 440);
+        assert!(app.page == Page::Menu("确认") && app.slide.is_none());
+        app.pop(&mut host, 450);
+        app.tick(&mut host, 700);
+        app.open(&mut host, Page::Menu("电池与关机"), 710);
+        app.scroll = app.menu_max(&host);
+        let power_y = H - 64;
+        assert!(matches!(app.hit(&host, power_y).unwrap().0.kind, catalog::Kind::Command("power")));
+        tap_during_slide(&mut app, &mut host, 230, power_y, 740);
+        assert!(host.power.is_none());
+        assert!(app.touch_down(&mut host, 230, power_y, 850));
+        app.touch_up(&mut host, 230, power_y, 870);
+        assert_eq!(host.power, Some(0));
+    }
+
+    #[test]
+    #[ignore = "requires R3_FONT"]
+    fn cold_settings_prepares_the_actual_root_before_its_first_snapshot() {
+        let mut host = Shell::new();
+        host.route = Route::Home;
+        host.lock = 0;
+        host.mem_available_kb = Some(8 * 1024);
+        host.device.bt_devices.push(crate::shell::BtDevice {
+            mac: String::new(), name: "Headphones with a very long name".into(),
+            paired: true, connected: true,
+        });
+        let mut font = Text::load_with_worker(&std::env::var("R3_FONT").unwrap(), true).unwrap();
+        host.set_prefetch(Route::Settings);
+        let route = host.take_prefetch().unwrap();
+        host.prefetch(route, &mut font, 1);
+        assert!(font.async_waiting() && font.probe_counts().1 <= 20);
+        let started = std::time::Instant::now();
+        loop {
+            assert_eq!(font.pump_async(), 0);
+            let jobs = font.probe_counts().1;
+            host.prepare_idle(&mut font, started.elapsed().as_millis() as u64 + 2);
+            assert!(font.probe_counts().1 <= jobs.max(4));
+            if !font.async_waiting() { break; }
+            assert!(started.elapsed() < std::time::Duration::from_secs(3));
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(!host.resident(Route::Settings) && host.snap_cache.is_empty());
+        assert!(font.text_ready("设置", 44.) && font.text_ready("通用", 31.));
+        let mut frame = vec![0; (W * H) as usize];
+        host.draw_snapshot_into(Route::Settings, &mut font, &mut frame);
+        assert_eq!(font.pending_hits(), 0);
+    }
+
+    #[test]
+    fn settings_launch_only_keeps_the_shell_copy_and_live_draw_restores_local_cache() {
+        let mut host = Shell::new();
+        let mut font = Text::load().unwrap();
+        let mut launch = vec![0; (W * H) as usize];
+        host.draw_snapshot_into(Route::Settings, &mut font, &mut launch);
+        assert!(!host.rendering_snapshot());
+        assert_eq!(host.with_app(Route::Settings, |a, _| a.debug_mem_bytes()), Some(0));
+        host.route = Route::Settings;
+        let mut live = vec![0; launch.len()];
+        host.draw_app(Route::Settings, &mut Canvas::new(&mut live, W as usize, W, H), &mut font, 1);
+        assert!(live == launch);
+        host.with_app(Route::Settings, |app, _| {
+            assert_eq!(app.debug_mem_bytes(), launch.len() * crate::canvas::PIXEL_BYTES);
+            app.discard_transient();
+            assert_eq!(app.debug_mem_bytes(), 0);
+        }).unwrap();
+    }
+
+    #[test]
+    fn root_landing_redraws_live_bluetooth_and_preserves_scroll_on_immediate_push() {
+        let mut host = Shell::new();
+        host.route = Route::Settings;
+        host.snap_route = Some(Route::Settings);
+        host.snap = Some(vec![0x123456; (W * H) as usize]);
+        let mut app = SettingsApp::new();
+        app.scroll = 23;
+        let mut font = Text::load().unwrap();
+        let mut actual = vec![0; (W * H) as usize];
+        let mut expected = actual.clone();
+        host.device.bt_devices.push(crate::shell::BtDevice {
+            mac: String::new(), name: "Headphones".into(), paired: true, connected: true,
+        });
+        for connected in [true, false] {
+            host.device.bt_devices[0].connected = connected;
+            app.draw(&mut host, &mut Canvas::new(&mut actual, W as usize, W, H), &mut font, 1);
+            app.draw_page(Page::Root, &host, &mut Canvas::new(&mut expected, W as usize, W, H), &mut font);
+            assert!(actual == expected);
+            assert!(app.snap.is_none());
+        }
+        app.open(&mut host, Page::Menu("通用"), 2);
+        app.draw(&mut host, &mut Canvas::new(&mut actual, W as usize, W, H), &mut font, 2);
+        assert!(app.snap.as_deref() == Some(&expected[..]));
+        assert_eq!(app.scroll, 0);
+        assert_eq!(app.offsets, [23]);
+    }
+
+    #[test]
+    fn settings_reclaim_preserves_slides_refresh_and_navigation() {
+        let mut host = Shell::new();
+        let mut app = SettingsApp::new();
+        let mut font = Text::load().unwrap();
+        let mut pixels = vec![0; (W * H) as usize];
+        let bytes = pixels.len() * crate::canvas::PIXEL_BYTES;
+        let mut c = Canvas::new(&mut pixels, W as usize, W, H);
+        app.scroll = 84;
+        app.draw(&mut host, &mut c, &mut font, 0);
+        app.open(&mut host, Page::Menu("通用"), 1);
+        app.draw(&mut host, &mut c, &mut font, 1);
+        app.discard_transient();
+        assert_eq!(app.debug_mem_bytes(), 2 * bytes);
+        let target = app.scratch.as_ref().unwrap().as_ptr();
+        app.tick(&mut host, 261);
+        assert_eq!(app.snap.as_ref().unwrap().as_ptr(), target);
+        app.draw(&mut host, &mut c, &mut font, 261);
+        assert!(app.snap.as_deref().unwrap() == &c.buf[..]);
+        app.discard_transient();
+        assert_eq!(app.debug_mem_bytes(), 0);
+        assert!(app.poll_assets());
+        assert!(!app.poll_assets());
+        assert!(app.page == Page::Menu("通用"));
+        assert_eq!(app.offsets, [84]);
+        app.draw(&mut host, &mut c, &mut font, 262);
+        assert!(app.back_begin(&mut host, 1));
+        app.draw(&mut host, &mut c, &mut font, 263);
+        app.discard_transient();
+        assert_eq!(app.debug_mem_bytes(), 2 * bytes);
+        app.touch_cancel();
+        assert_eq!(app.debug_mem_bytes(), 0);
+        assert_eq!(app.offsets, [84]);
+    }
+
+    #[test]
+    #[ignore = "requires R3_FONT"]
+    fn cold_submenu_slide_does_not_freeze_blank_labels() {
+        let path = std::env::var("R3_FONT").unwrap();
+        let mut host = Shell::new();
+        let mut app = SettingsApp::new();
+        let mut f = Text::load_with_worker(&path, true).unwrap();
+        let mut pixels = vec![0; (W * H) as usize];
+        let mut c = Canvas::new(&mut pixels, W as usize, W, H);
+        app.open(&mut host, Page::Menu("播放设置"), 1);
+        app.draw(&mut host, &mut c, &mut f, 1);
+        assert_eq!(f.pending_hits(), 0);
+        let mut reference = Text::load_with_worker(&path, false).unwrap();
+        app.draw_page(Page::Menu("播放设置"), &host, &mut c, &mut reference);
+        let frozen = app.scratch.as_deref().unwrap();
+        assert_eq!(frozen.iter().zip(c.buf.iter()).position(|(a,b)| a != b), None);
+    }
+
+    #[test]
+    fn about_samples_after_the_slide_on_the_first_live_frame() {
+        let mut app = SettingsApp::new();
+        let mut shell = Shell::new();
+        app.open(&mut shell, Page::About, 100);
+        for now in [100, 200, 359] {
+            app.tick(&mut shell, now);
+            assert_eq!(app.sys_next, 0);
+            assert_eq!(app.wake_after_ms(now), None);
+            assert!(app.animating(now));
+        }
+        app.tick(&mut shell, 360);
+        assert!(app.poll_assets());
+        assert_eq!(app.wake_after_ms(360), Some(0));
+        app.tick(&mut shell, 376);
+        assert_eq!(app.sys_next, 1376);
+    }
+
     #[test]
     fn only_about_polls_and_only_on_its_second() {
         let mut app = SettingsApp::new();

@@ -1,7 +1,8 @@
 //! 音乐库的绘制：页头（大标题 + 搜索按钮 + 当前筛选）、分段控件、
 //! 歌曲 / 专辑 / 歌手 / 文件夹四个视图，以及底部迷你播放条。
 
-use crate::canvas::{blend565, rgb, Canvas};
+use crate::canvas::Pixel;
+use crate::canvas::{blend_pixel, rgb, Canvas};
 use crate::shell::app::App;
 use crate::font::Text;
 use crate::shell::telemetry::Cache;
@@ -13,11 +14,11 @@ use super::super::{icons::symbol,home::bold};
 use super::{
     mini_rect, tabs_rect, LibraryApp, GRID_CELL_W, GRID_COLS, GRID_COVER,
     GRID_GAP, GRID_M, GRID_PITCH, GROUP_H, HIST_HEAD, LIST_BOTTOM, LIST_TOP,
-    ROW_H, ROW_THUMB, SONG_ROW_CAP, TAB_H, TAB_Y,
+    ROW_H, ROW_THUMB,
 };
 
 impl LibraryApp {
-    fn text_lut(bg: u16, fg: u16, alpha: u32) -> [u16; 256] {
+    fn text_lut(bg: Pixel, fg: Pixel, alpha: u32) -> [Pixel; 256] {
         let mut lut = [bg; 256];
         for (cov, out) in lut.iter_mut().enumerate().skip(1) {
             let a = if alpha >= 255 {
@@ -25,36 +26,39 @@ impl LibraryApp {
             } else {
                 crate::canvas::div255_pub(cov as u32 * alpha)
             };
-            *out = if a >= 255 { fg } else { blend565(bg, fg, a) };
+            *out = if a >= 255 { fg } else { blend_pixel(bg, fg, a) };
         }
         lut
     }
 
-    /// 把页头、分段控件、空状态和迷你条画进整屏缓存图；只有主题、分类、
-    /// 过滤条件、曲目或播放状态变化时才需要重来一次。
+    /// 非空列表的中间区域每帧重画，缓存仅保存页头和迷你条两段原尺寸像素。
     pub(super) fn render_chrome(&mut self, host: &mut Shell, font: &mut Text, mini_only: bool) {
+        let empty = host.tracks.is_empty();
+        let rows = if empty { H } else { LIST_TOP + (H - LIST_BOTTOM) };
+        let len = (W * rows) as usize;
         let mut buf = std::mem::take(&mut self.chrome);
-        buf.resize((W * H) as usize, 0);
+        let mini_only = mini_only && !empty && buf.len() == len;
+        if buf.len() != len {
+            // 空库变成非空时也归还多余容量。先释放旧图，避免同时占用两份。
+            drop(buf);
+            buf = vec![0; len];
+        }
         {
-            let mut cc = Canvas::new(&mut buf, W as usize, W, H);
-            if host.tracks.is_empty() {
-                cc.fill(host.th.bg);
-            } else {
-                if !mini_only {
-                    // draw_header overwrites the gradient. List pixels never come from chrome.
-                    let end = TAB_Y + TAB_H + 10;
-                    cc.rect(0, end, W, LIST_TOP - end, host.th.bg);
-                }
-                cc.rect(0, LIST_BOTTOM, W, H - LIST_BOTTOM, host.th.bg);
-            }
+            let top = if empty { H } else { LIST_TOP };
+            let (header, mini) = buf.split_at_mut((W * top) as usize);
+            let mut cc = Canvas::new(header, W as usize, W, top);
+            if empty { cc.fill(host.th.bg); }
             if !mini_only {
                 self.draw_header(host, &mut cc, font);
                 if !self.in_detail(){self.draw_tabs(host, &mut cc, font);}
             }
-            if host.tracks.is_empty() {
+            if empty {
                 self.draw_empty(host, &mut cc, font);
             } else if host.playback.is_loaded() {
-                self.draw_mini(host, &mut cc, font, mini_rect());
+                let mut bar = Canvas::new(mini, W as usize, W, H - LIST_BOTTOM);
+                self.draw_mini(host, &mut bar, font, Rect { y: 0, ..mini_rect() });
+            } else {
+                mini.fill(host.th.bg);
             }
         }
         self.chrome = buf;
@@ -64,7 +68,6 @@ impl LibraryApp {
             query: self.query.clone(),
             scope: self.scope.as_ref().map(|s| s.key.clone()),
             tracks: host.tracks.len(),
-            albums: self.album_count,
             scanning: host.scanning,
             card_ok: host.device.card_ok,
             loaded: host.playback.is_loaded(),
@@ -101,12 +104,17 @@ impl LibraryApp {
     pub(super) fn draw_header(&self,host:&Shell,c:&mut Canvas,font:&mut Text){
         let t=host.th;let orange=if t.dark{rgb(255,94,36)}else{rgb(202,60,16)};
         c.rect(0,0,W,LIST_TOP,t.bg);
-        symbol(c,"back",32,81,t.text);
+        let nested = self.depth() > 0;
+        if nested { symbol(c,"back",32,81,t.text); }
         if self.in_detail(){
             bold(font,c,63,92,if self.artist_page(){"歌手"}else{"专辑"},32.,t.text);
             symbol(c,"search",377,80,t.text);symbol(c,"more",441,80,t.text);return
         }
-        bold(font,c,63,92,"音乐",32.,t.text);
+        if nested {
+            bold(font,c,63,92,"音乐",32.,t.text);
+        } else {
+            bold(font,c,24,93,"音乐",f32::from(crate::shell::ROOT_TITLE_SIZE),t.text);
+        }
         let albums=self.tab==Tab::Albums&&self.scope.is_none()&&self.query.is_empty()&&!self.search_mode;
         symbol(c,"heart",if albums{251}else{313},80,t.text);
         if albums{symbol(c,"disc",314,80,orange);}
@@ -139,6 +147,26 @@ impl LibraryApp {
             let s=font.ellipsize(&self.query,24.,120);font.draw(c,150,92,&s,24.,t.text2,255);
         }
     }
+    pub(crate) fn prepare_header(host: &Shell, font: &mut Text, pressed: bool) {
+        for (label, size) in [
+            ("音乐", crate::shell::ROOT_TITLE_SIZE),
+            ("歌曲专辑歌手文件夹歌单随机", 26),
+            ("播放全部", 27),
+            ("正在筛选…", 25),
+            ("正在筛选…", 26),
+            (host.playback.title(), 24),
+            (host.playback.subtitle(), 20),
+        ] {
+            for ch in label.chars().take(24) {
+                if pressed {
+                    if !font.prepare_launch_char(ch, size) { return; }
+                } else if font.can_prepare() {
+                    font.prepare_char(ch, size);
+                } else { return; }
+            }
+        }
+    }
+
     pub(super) fn draw_tabs(&self,host:&Shell,c:&mut Canvas,font:&mut Text){
         let t=host.th;let r=tabs_rect();let seg=r.w/5;
         c.rect(0,r.y+r.h-1,W,1,t.surf3);
@@ -220,10 +248,10 @@ impl LibraryApp {
         baseline: i32,
         s: &str,
         px: f32,
-        col: u16,
-        hl: u16,
+        col: Pixel,
+        hl: Pixel,
         alpha: u32,
-        solid_lut: Option<&[u16; 256]>,
+        solid_lut: Option<&[Pixel; 256]>,
     ) {
         if query.is_empty() {
             if let Some(lut) = solid_lut {
@@ -287,15 +315,18 @@ impl LibraryApp {
             self.row_lut_colors = colors;
         }
         let row_cache_enabled = self.row_cache_enabled;
+        self.visible_art_pending = 0;
         while y < self.view_bottom() && i < n {
             let gi = self.songs[i as usize];
             let tr = &host.tracks[gi];
             let r = Rect { x: 0, y, w: W, h: ROW_H };
             let full_row = y >= self.view_top() && y + ROW_H <= self.view_bottom();
             let art_state = self.art_contains(tr.path.as_str());
+            let top = y + (ROW_H - ROW_THUMB) / 2;
+            if !art_state && top < self.view_bottom() && top + ROW_THUMB > self.view_top() {
+                self.visible_art_pending += 1;
+            }
             Cache::CoverKeys.lookup(art_state);
-            // A cached placeholder may have missed its first request when the queue was full.
-            if !art_state { self.request_art(&tr.path, &tr.path, ROW_THUMB); }
             let has_divider = i + 1 < n;
             let cache_hit = self.row_cache_enabled
                 && self.song_rows.get(&gi).is_some_and(|row| {
@@ -339,8 +370,8 @@ impl LibraryApp {
                 drew_art = true;
             }
             if !drew_art {
-                let ki = self.thumb_index(&tr.path, ROW_THUMB);
-                c.blit_scaled_rrect(&self.thumbs[ki].2, ROW_THUMB as usize, ROW_THUMB as usize,
+                let ki = self.thumb_index(ROW_THUMB);
+                c.blit_scaled_rrect(&self.thumbs[ki].1, ROW_THUMB as usize, ROW_THUMB as usize,
                     22, r.y + (ROW_H - ROW_THUMB) / 2,
                     ROW_THUMB, ROW_THUMB, 10, 255);
             }
@@ -361,30 +392,13 @@ impl LibraryApp {
                     && font.text_ready(sub, 20.0);
                 if text_ready {
                     self.diag_rows_written = self.diag_rows_written.saturating_add(1);
-                    let mut px = self.song_row_pool.pop().unwrap_or_else(|| {
-                        vec![0u16; W as usize * ROW_H as usize]
-                    });
+                    let (mut px, mut art_key, mut query_string) = self.take_row_storage(gi);
                     debug_assert_eq!(px.len(), W as usize * ROW_H as usize);
                     for row in 0..ROW_H as usize {
                         let src = (r.y as usize + row) * c.stride;
                         px[row * W as usize..(row + 1) * W as usize]
                             .copy_from_slice(&c.buf[src..src + W as usize]);
                     }
-                    if self.song_row_order.len() >= SONG_ROW_CAP {
-                        if let Some(old) = self.song_row_order.pop_front() {
-                            if let Some(old_row) = self.song_rows.remove(&old) {
-                                crate::shell::telemetry::count("evict", "song_row", self.art_epoch, 1, old_row.px.len()*2);
-                                if self.song_row_pool.len() < SONG_ROW_CAP + 1 {
-                                    self.song_row_pool.push(old_row.px);
-                                }
-                                if self.song_row_strings.len() < SONG_ROW_CAP + 1 {
-                                    self.song_row_strings.push((old_row.art_key, old_row.query));
-                                }
-                            }
-                        }
-                    }
-                    let (mut art_key, mut query_string) = self.song_row_strings.pop()
-                        .unwrap_or_else(|| (String::with_capacity(384), String::with_capacity(48)));
                     art_key.clear();
                     art_key.push_str(&tr.path);
                     query_string.clear();
@@ -398,7 +412,6 @@ impl LibraryApp {
                         colors,
                         query: query_string,
                     });
-                    self.song_row_order.retain(|k| *k != gi);
                     self.song_row_order.push_back(gi);
                 }
             }
@@ -407,6 +420,21 @@ impl LibraryApp {
         }
         if y<self.view_bottom(){ c.rect(0,y,W,self.view_bottom()-y,t.bg); }
         c.clear_clip();
+        // During a fling the idle path doesn't run. A full title and artist
+        // often take more than four jobs. Fill from the leading edge only
+        // after visible rows, reserving half of the queue for a reversal.
+        let delta = self.scroll - self.drawn_scroll;
+        if delta != 0 && !host.rendering_snapshot() && font.can_prepare_scroll() {
+            let start = if delta > 0 { i } else { first - 1 };
+            let ahead = (delta.unsigned_abs() / 32 + 2).min(5) as i32;
+            'prefetch: for offset in 0..ahead {
+                let row = start + delta.signum() * offset;
+                let Some(&gi) = self.songs.get(row as usize) else { break };
+                for (ch, size) in super::row_letters(&host.tracks[gi]) {
+                    if !font.prepare_scroll_char(ch, size) { break 'prefetch; }
+                }
+            }
+        }
     }
 
     pub(super) fn draw_albums(&mut self, host: &Shell, c: &mut Canvas, font: &mut Text) {
@@ -458,12 +486,8 @@ impl LibraryApp {
                 let pixels = if let Some(px) = super::art_px_of(&self.art, self.draw_key.as_str()) {
                     px
                 } else {
-                    self.draw_sample.clear();
-                    self.draw_sample.push_str(&self.albums[index].key);
-                    let style_key = std::mem::take(&mut self.draw_sample);
-                    let ki = self.thumb_index(&style_key, GRID_COVER);
-                    self.draw_sample = style_key;
-                    &self.thumbs[ki].2
+                    let ki = self.thumb_index(GRID_COVER);
+                    &self.thumbs[ki].1
                 };
                 finish(&mut self.album_stages[1]);
                 if self.album_spans {
@@ -557,7 +581,7 @@ impl LibraryApp {
             font.draw(c, tx, r.y + 70, &self.draw_key, 21.0, t.text2, 225);
             symbol(c,"right",if self.tab==Tab::Artists{410}else{440},r.y+46,t.text3);
             if i + 1 < n {
-                c.rect(r.x + 24, r.y + r.h - 1, r.w - 48, 1, blend565(t.bg, t.rim, 12));
+                c.rect(r.x + 24, r.y + r.h - 1, r.w - 48, 1, blend_pixel(t.bg, t.rim, 12));
             }
             y += GROUP_H;
             i += 1;
@@ -573,19 +597,29 @@ impl LibraryApp {
         r: Rect,
     ) {
         let t = host.th;
-        c.rect(0,r.y,W,H-r.y,if t.dark{rgb(33,34,37)}else{t.surf});
+        let deck = self.browse.on_deck();
+        let (bg, title, sub, title_px, sub_px) = match (deck, t.dark) {
+            (true,true) => (0x171718,0xfaf9f7,0xa6a5a4,30.,25.),
+            (true,false) => (0xedeae5,0x201f1e,0x686663,30.,25.),
+            (false,_) => (if t.dark {rgb(33,34,37)} else {t.surf},t.text,t.text2,24.,20.),
+        };
+        c.rect(0,r.y,W,H-r.y,bg);
         c.rect(0,r.y,W,3,t.surf3);
         host.ensure_art_for_playback();
         if let Some(a)=host.art(){
             let n=crate::shell::ART_B as usize;
             c.blit_scaled_rrect(&a.big,n,n,18,r.y+14,62,62,10,255);
         }
-        font.ellipsize_into(host.playback.title(),24.,236,&mut self.draw_name);
-        font.ellipsize_into(host.playback.subtitle(),20.,236,&mut self.draw_sub);
-        font.draw(c,95,r.y+40,&self.draw_name,24.,t.text,255);
-        font.draw(c,95,r.y+68,&self.draw_sub,20.,t.text2,255);
-        symbol(c,if host.playback.playing{"pause"}else{"play"},372,r.y+45,t.text);
-        symbol(c,"next",438,r.y+45,t.text);
+        font.ellipsize_into(host.playback.title(),title_px,236,&mut self.draw_name);
+        font.ellipsize_into(host.playback.subtitle(),sub_px,236,&mut self.draw_sub);
+        if deck {
+            crate::shell::apps::home::bold(font,c,95,r.y+39,&self.draw_name,title_px,title);
+        } else {
+            font.draw(c,95,r.y+40,&self.draw_name,title_px,title,255);
+        }
+        font.draw(c,95,r.y+68,&self.draw_sub,sub_px,sub,255);
+        symbol(c,if host.playback.playing{"pause"}else{"play"},if deck {369} else {372},r.y+45,title);
+        symbol(c,"next",438,r.y+45,title);
     }
 
     /// 右侧滚动条：滑块长度按「可见高度 / 内容总高」算，橡皮筋越界时
@@ -620,11 +654,7 @@ impl LibraryApp {
         let cur=held.or_else(||sections.iter().rev().find(|s|s.1<=pos).map(|s|s.0)).unwrap_or('#');
         let orange=if t.dark{rgb(255,105,45)}else{rgb(188,55,13)};
         let cell=r.h/n.max(1);
-        // Only move the anchors during the header transition. Arbitrary
-        // intermediate font sizes would each enqueue the entire alphabet.
-        let compact=(LIST_BOTTOM-self.list_top()-8)/n.max(1);
-        let size=if self.focus_ui.moving(){compact.min(cell)}else{cell};
-        let base=((size-1)as f32).clamp(11.,18.);
+        let base=f32::from(self.index_size());
         if held.is_some(){c.rrect_alpha(r.x+1,r.y-3,43,r.h+6,13,t.text,15);}
         for (i,(ch,_)) in sections.iter().enumerate(){
             let y=r.y+((2*i as i32+1)*r.h)/(2*n);

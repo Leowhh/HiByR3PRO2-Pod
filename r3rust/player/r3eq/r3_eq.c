@@ -41,7 +41,7 @@ typedef struct {
     float s1[R3EQ_MAX_BANDS][R3EQ_MAX_CH];
     float s2[R3EQ_MAX_BANDS][R3EQ_MAX_CH];
     /* 预放大，同样走斜坡。 */
-    float pre_cur, pre_tgt, pre_stp;
+    float pre_cur, pre_tgt, pre_stp, output_gain;
     int ramp_left;
     unsigned char side[R3EQ_MAX_BANDS]; /* 0 both, 1 L, 2 R */
     float fast, slow, attack, request, up, down, smooth, slew;
@@ -169,7 +169,9 @@ static void r3eq_band_coef(R3EqCoef *c, int kind, float f0, float gain_db, float
 
 void *r3eq_new(void)
 {
-    return calloc(1, sizeof(R3Eq));
+    R3Eq *eq = calloc(1, sizeof(R3Eq));
+    if (eq) eq->output_gain = 1.0f;
+    return eq;
 }
 
 void r3eq_free(void *p)
@@ -214,10 +216,14 @@ static float r3eq_edge(R3Eq *eq, float l, float r) {
     eq->fast+=(level-eq->fast)*(level>eq->fast?eq->up:eq->down);
     eq->slow+=(level-eq->slow)*eq->smooth;
     eq->attack+=(eq->request-eq->attack)*eq->slew;
-    float amount=(eq->fast-1.42f*eq->slow)/(eq->fast+32.768f);
+    // A held bass tone has a crest factor near 1.57 relative to its
+    // rectified mean. Leave margin for detector ripple between cycles.
+    float amount=(eq->fast-1.70f*eq->slow)/(eq->fast+32.768f);
     if (amount <= 0) return 1;
     return r3_pow10(amount*eq->attack);
 }
+
+#include "headroom.inc"
 
 /* 重建系数与预放大。
  *
@@ -293,8 +299,8 @@ int r3eq_config(void *p, int bands, const int *hz, const int *gain_mdb,
     if (pre_mdb > 0) {
         pre_mdb = 0;
     }
-    if (pre_mdb < -24000) {
-        pre_mdb = -24000;
+    if (pre_mdb < -96000) {
+        pre_mdb = -96000;
     }
     eq->pre_tgt = r3_pow10((float)pre_mdb / 20000.0f);
 
@@ -327,29 +333,25 @@ int r3eq_config(void *p, int bands, const int *hz, const int *gain_mdb,
     return 0;
 }
 
-/* 软限幅兜底。
- *
- * 抬升段叠上去以后峰值很容易越过满量程，而这里又在软件音量之前，所以
- * 一旦按 i16 硬削，折角就永久写进波形了——听感就是"爆电平"。改成在
- * -2.7 dBFS 附近开始渐进压缩：导数在拐点处连续，不产生咔声，抬升带来
- * 的响度也留得住。 */
-static float r3_soft_clip(float x)
+/* Keep the filter state independent of listening volume. This runs once per
+ * block, after configuration. The Rust/C boundary only carries integers.
+ * Apply gain after filtering, before the one saturating conversion. */
+void r3eq_output_gain(void *p, int volume, int replay_q15)
 {
-    const float knee = 24000.0f;
-    const float room = 32767.0f - knee;
-    float a = x < 0.0f ? -x : x;
-    float t, y;
-
-    if (a <= knee) {
-        return x;
-    }
-    t = (a - knee) / room;
-    y = knee + room * (t / (1.0f + t));
-    return x < 0.0f ? -y : y;
+    R3Eq *eq = (R3Eq *)p;
+    if (eq) eq->output_gain = (float)(volume * replay_q15) / 3276800.0f;
 }
 
-/* Two monomorphic loops. Scale only at the limiter so the original
- * transfer curve and ramp time are identical at both sample depths. */
+/* Unit gain must preserve both signed endpoints and all 24 significant bits.
+ * Do not add 0.5 before testing full scale (positive 16-bit wraparound). */
+static inline int r3_quantize(float x, float unit)
+{
+    float limit = 32768.0f * unit;
+    if (x >= limit - 1.0f) return (int)limit - 1;
+    if (x <= -limit) return -(int)limit;
+    return (int)(x >= 0 ? x + 0.5f : x - 0.5f);
+}
+
 #define R3_SAMPLE short
 #define R3_UNIT 1.0f
 #define R3_STEADY r3eq_stereo_steady

@@ -1,4 +1,10 @@
 const PLAIN: u32 = u32::MAX;
+const LINE_MS: u64 = 220;
+struct LyricLight {
+    from: u32,
+    fade: Tween,
+    amount: u32,
+}
 fn words(text: &str) -> Lines {
     let mut lines = parse_lrc(text);
     if lines.is_empty() {
@@ -30,6 +36,13 @@ fn words(text: &str) -> Lines {
     lines
 }
 impl PlayerApp {
+    fn line_light(&self, ms: u32) -> u32 {
+        if self.lyr.get(self.lyr_cur as usize).is_some_and(|l| l.0 == ms) {
+            self.lyr_light.as_ref().map_or(255, |l| l.amount)
+        } else {
+            self.lyr_light.as_ref().filter(|l| l.from == ms).map_or(0, |l| 255 - l.amount)
+        }
+    }
     fn plain(&self) -> bool {
         self.lyr.first().is_some_and(|line| line.0 == PLAIN)
     }
@@ -195,28 +208,21 @@ impl PlayerApp {
                 if y + line / 2 < top + head || y + line / 2 > top + end {
                     continue;
                 }
-                let active = !plain
-                    && self
-                        .lyr
-                        .get(self.lyr_cur as usize)
-                        .is_some_and(|l| l.0 == *ms);
+                let light = if plain { 255 } else { self.line_light(*ms) };
                 let size = if big { 45. } else { 34. };
-                let ink = if active || plain { t.text } else { t.text2 };
+                let ink = blend_pixel(t.text2, t.text, light);
                 let edge = (y + line / 2 - top - head).min(top + end - y - line / 2);
-                let alpha = if active || plain {
-                    255
-                } else {
-                    (edge * 175 / 42).clamp(0, 175) as u32
-                };
+                let dim = (edge * 175 / 42).clamp(0, 175) as u32;
+                let alpha = dim + (255 - dim) * light / 255;
                 let mut fs = size;
                 if f.width(s, fs) > 422 {
                     fs = if big { 34. } else { 28. }
                 }
                 if f.width(s, fs) <= 422 {
-                    if active {
-                        bold(f, c, 29, y + line / 2 + fs as i32 / 3, s, fs, ink)
-                    } else {
-                        f.draw(c, 29, y + line / 2 + fs as i32 / 3, s, fs, ink, alpha)
+                    let baseline = y + line / 2 + fs as i32 / 3;
+                    f.draw(c, 29, baseline, s, fs, ink, alpha);
+                    if !plain && light > 0 {
+                        f.draw(c, 30, baseline, s, fs, ink, light * 155 / 255);
                     }
                 } else {
                     let cut = s
