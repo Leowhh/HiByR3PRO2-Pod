@@ -1,22 +1,41 @@
 //! Embedded album art: pull the picture out of FLAC/MP3 files and decode it
-//! to a square RGB565 texture for the shell. Runs on a worker thread.
+//! to a square native texture for the shell. Runs on a worker thread.
 
+use crate::canvas::Pixel;
 use std::fs::File;
 use std::io::{Cursor, Read, Seek, SeekFrom};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
+pub(crate) mod cache;
+
+#[derive(Clone)]
 pub struct Cover {
-    /// ART_B² RGB565 pixels.
-    pub px: Vec<u16>,
+    /// Share the native allocation with the decoder cache and every full-size view.
+    /// Wrapping the Vec leaves its pixel buffer in place.
+    pub px: Arc<Vec<Pixel>>,
     /// Accent colours sampled from the artwork (main, secondary).
-    pub pal: (u16, u16),
+    pub pal: (Pixel, Pixel),
+}
+
+// None remains a retryable failure. Only a complete metadata walk can
+// produce Absent; a failed decode (including a size limit) never does.
+#[derive(Clone)]
+enum Artwork<T> {
+    Image(T),
+    Absent,
+}
+
+impl<T> Artwork<T> {
+    fn image(self) -> Option<T> {
+        match self { Self::Image(value) => Some(value), Self::Absent => None }
+    }
 }
 
 /// 内嵌封面原始数据上限。设备只有 56MB 内存，超大内嵌图在解码时会瞬间
 /// 吃掉几十 MB 直接触发内核 OOM，而这种尺寸在 480 宽屏上根本看不出区别。
 const MAX_PIC_BYTES: usize = 4 * 1024 * 1024;
 
-/// 解码后像素数据上限（RGB/RGBA 展开后）。超过就放弃封面，改用生成图占位。
+/// 解码后像素数据上限（RGB/RGBA 展开后）。超过就放弃封面，改用默认封面。
 const MAX_DECODE_BYTES: usize = 4 * 1024 * 1024;
 
 /// 渐进式 JPEG 仍按未压缩的全部 DCT 系数限制尺寸。大图按 MCU 行无损压缩，
@@ -66,7 +85,7 @@ fn flac_picture_data(b: &[u8]) -> Option<(usize, &[u8])> {
 }
 
 /// Pull the first front-cover picture from a FLAC file's metadata blocks.
-fn flac_picture(path: &str) -> Option<Vec<u8>> {
+fn flac_picture(path: &str) -> Option<Artwork<Vec<u8>>> {
     let mut f = File::open(path).ok()?;
     let mut hdr = [0u8; 4];
     f.read_exact(&mut hdr).ok()?;
@@ -74,18 +93,24 @@ fn flac_picture(path: &str) -> Option<Vec<u8>> {
         return None;
     }
     let mut first: Option<Vec<u8>> = None;
+    let mut first_block = true;
+    let mut complete = true;
     loop {
         let mut bh = [0u8; 4];
         f.read_exact(&mut bh).ok()?;
         let last = bh[0] & 0x80 != 0;
         let ty = bh[0] & 0x7f;
         let len = ((bh[1] as usize) << 16) | ((bh[2] as usize) << 8) | bh[3] as usize;
+        // Unsupported blocks and any PICTURE (even malformed or too
+        // large) rule out a durable negative result.
+        complete &= if first_block { ty == 0 && len == 34 } else { matches!(ty, 1..=5) };
+        first_block = false;
         if ty == 6 && len > 32 && len <= MAX_PIC_BYTES {
             let mut b = vec![0u8; len];
             f.read_exact(&mut b).ok()?;
             if let Some((ptype, data)) = flac_picture_data(&b) {
                 if ptype == 3 {
-                    return Some(data.to_vec()); // front cover wins
+                    return Some(Artwork::Image(data.to_vec())); // front cover wins
                 }
                 if first.is_none() {
                     first = Some(data.to_vec());
@@ -98,11 +123,18 @@ fn flac_picture(path: &str) -> Option<Vec<u8>> {
             break;
         }
     }
-    first
+    if let Some(data) = first { return Some(Artwork::Image(data)); }
+    if !complete { return None }
+    // Seeking beyond EOF succeeds. Verify the frame sync after the last
+    // block, including when the only metadata is STREAMINFO.
+    let mut sync = [0u8; 4];
+    f.read_exact(&mut sync).ok()?;
+    (sync[0] == 0xff && sync[1] & 0xfe == 0xf8 && sync[2] >> 4 != 0
+        && sync[2] & 15 != 15 && sync[3] & 1 == 0).then_some(Artwork::Absent)
 }
 
 /// Pull the APIC frame out of an ID3v2 tag at the start of an MP3.
-fn id3_picture(path: &str) -> Option<Vec<u8>> {
+fn id3_picture(path: &str) -> Option<Artwork<Vec<u8>>> {
     let mut f = File::open(path).ok()?;
     let mut hdr = [0u8; 10];
     if f.read(&mut hdr).ok()? != 10 || &hdr[0..3] != b"ID3" {
@@ -113,6 +145,11 @@ fn id3_picture(path: &str) -> Option<Vec<u8>> {
     if total == 0 || total > MAX_PIC_BYTES {
         return None;
     }
+    // Keep the existing best-effort APIC extraction. Cache absence only
+    // for ordinary, fully parsed v2.3/4 tags (no extended header/flags).
+    let mut complete = matches!(ver, 3 | 4) && hdr[4..6] == [0, 0]
+        && hdr[6..].iter().all(|v| *v < 128)
+        && path.get(path.len().saturating_sub(4)..).is_some_and(|s| s.eq_ignore_ascii_case(".mp3"));
     let mut b = vec![0u8; total];
     f.read_exact(&mut b).ok()?;
     let mut p = 0usize;
@@ -122,6 +159,9 @@ fn id3_picture(path: &str) -> Option<Vec<u8>> {
         if id[0] == 0 {
             break;
         }
+        complete &= id != b"APIC" && id.iter().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+            && b[p+8..p+10] == [0, 0]
+            && (ver != 4 || b[p+4..p+8].iter().all(|v| *v < 128));
         let size = if ver >= 4 {
             syncsafe(&b[p + 4..p + 8])
         } else {
@@ -159,7 +199,7 @@ fn id3_picture(path: &str) -> Option<Vec<u8>> {
                     if q < body.len() {
                         let data = body[q..].to_vec();
                         if ptype == 3 {
-                            return Some(data);
+                            return Some(Artwork::Image(data));
                         }
                         if front.is_none() {
                             front = Some(data);
@@ -171,9 +211,15 @@ fn id3_picture(path: &str) -> Option<Vec<u8>> {
         if frame_end_raw > b.len() {
             break;
         }
+        complete &= size > 0;
         p = frame_end_raw;
     }
-    front
+    if let Some(data) = front { return Some(Artwork::Image(data)); }
+    if !complete || p == 0 || !b[p..].iter().all(|&v| v == 0) { return None }
+    let mut sync = [0u8; 4];
+    f.read_exact(&mut sync).ok()?;
+    (sync[0] == 0xff && sync[1] & 0xe6 == 0xe2 && sync[1] & 0x18 != 0x08
+        && sync[2] >> 4 != 15 && sync[2] & 12 != 12).then_some(Artwork::Absent)
 }
 
 enum Img {
@@ -291,7 +337,7 @@ fn decode_with_status(data: &[u8], target: usize) -> Option<(Img, bool)> {
         dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
         let mut reader = dec.read_info().ok()?;
         // PNG 解码器不支持像 JPEG 那样按比例降采样，只能整图解码。
-        // 所以先按尺寸估算内存，超限就直接放弃，交给生成图占位。
+        // 所以先按尺寸估算内存，超限就直接放弃，交给默认封面。
         let out_size = reader.output_buffer_size();
         if out_size > MAX_DECODE_BYTES {
             return None;
@@ -362,18 +408,14 @@ fn avg(img: &Img, x0: usize, y0: usize, x1: usize, y1: usize) -> (u32, u32, u32)
     (r / n, g / n, b / n)
 }
 
-fn pack565(r: u32, g: u32, b: u32) -> u16 {
-    (((r >> 3) & 0x1f) << 11 | ((g >> 2) & 0x3f) << 5 | ((b >> 3) & 0x1f)) as u16
-}
-
 /// Area-average the image down to `d` × `d`, also sampling the accent colour.
-fn to_square(img: &Img, d: usize) -> (Vec<u16>, (u16, u16)) {
+fn to_square(img: &Img, d: usize) -> (Vec<Pixel>, (Pixel, Pixel)) {
     let (w, h) = match img {
         Img::Rgb { w, h, .. } => (*w, *h),
         Img::Rgba { w, h, .. } => (*w, *h),
         Img::Gray { w, h, .. } => (*w, *h),
     };
-    let mut px = vec![0u16; d * d];
+    let mut px = vec![Pixel::default(); d * d];
     let mut sr = 0u64;
     let mut sg = 0u64;
     let mut sb = 0u64;
@@ -387,17 +429,17 @@ fn to_square(img: &Img, d: usize) -> (Vec<u16>, (u16, u16)) {
             sr += r as u64;
             sg += g as u64;
             sb += b as u64;
-            px[dy * d + dx] = pack565(r, g, b);
+            px[dy * d + dx] = crate::canvas::rgb(r, g, b);
         }
     }
     let n = (d * d) as u64;
     let (ar, ag, ab) = ((sr / n) as u32, (sg / n) as u32, (sb / n) as u32);
-    let main = pack565(ar, ag, ab);
+    let main = crate::canvas::rgb(ar, ag, ab);
     // A lighter, more saturated horizon colour for gradients.
     let lr = (ar + (255 - ar) * 3 / 8).min(255);
     let lg = (ag + (255 - ag) * 3 / 8).min(255);
     let lb = (ab + (255 - ab) * 3 / 8).min(255);
-    (px, (main, pack565(lr, lg, lb)))
+    (px, (main, crate::canvas::rgb(lr, lg, lb)))
 }
 
 /// 同一专辑的连续曲目通常内嵌完全相同的封面。只保留最近一张原始图片和
@@ -406,8 +448,7 @@ fn to_square(img: &Img, d: usize) -> (Vec<u16>, (u16, u16)) {
 struct LastDecoded {
     bytes: Vec<u8>,
     size: usize,
-    px: Vec<u16>,
-    pal: (u16, u16),
+    cover: Cover,
 }
 
 static LAST_DECODED: Mutex<Option<LastDecoded>> = Mutex::new(None);
@@ -415,19 +456,35 @@ const LAST_DECODED_MAX_PICTURE: usize = 512 * 1024;
 
 /// Load the cover for `path`; `size` is the square output edge.
 pub fn load(path: &str, size: usize) -> Option<Cover> {
-    let _decode_guard = DECODE_LOCK.lock().unwrap();
+    cache::load(path, size)
+}
+
+/// A speculative request may read an existing texture but must never
+/// enter the decoder queue ahead of a missing visible cover.
+pub(crate) fn cached(path: &str, size: usize) -> Option<Cover> {
+    cache::cached(path, size)
+}
+
+fn original(path: &str, size: usize, background: bool) -> Option<Artwork<Cover>> {
+    // A speculative thumbnail must never queue up behind a visible request.
+    let _decode_guard = if background {
+        DECODE_LOCK.try_lock().ok()?
+    } else {
+        DECODE_LOCK.lock().unwrap_or_else(|p| p.into_inner())
+    };
     let memprof = std::env::var_os("R3_MEMPROF").is_some();
     let started = std::time::Instant::now();
-    let data = if path.to_ascii_lowercase().ends_with(".flac") {
+    let picture = if path.to_ascii_lowercase().ends_with(".flac") {
         flac_picture(path)?
     } else if path.to_ascii_lowercase().ends_with(".ape"){
         let tags=ape_decoder::read_tag(&mut File::open(path).ok()?).ok()??;
         let art=&tags.field("Cover Art (Front)")?.value;
         let start=art.iter().position(|&b|b==0)?+1;
-        art.get(start..)?.to_vec()
+        Artwork::Image(art.get(start..)?.to_vec())
     } else {
         id3_picture(path)?
     };
+    let Artwork::Image(data) = picture else { return Some(Artwork::Absent) };
     if memprof {
         eprintln!(
             "covermem begin size={size} picture={} jpeg={} path={path}",
@@ -441,7 +498,7 @@ pub fn load(path: &str, size: usize) -> Option<Cover> {
             if std::env::var_os("R3_COVER_STATS").is_some() || memprof {
                 eprintln!("cover cache=hit size={size} picture_bytes={} path={path}", data.len());
             }
-            return Some(Cover { px: hit.px.clone(), pal: hit.pal });
+            return Some(Artwork::Image(hit.cover.clone()));
         }
         *last = None;
     }
@@ -452,15 +509,18 @@ pub fn load(path: &str, size: usize) -> Option<Cover> {
     if memprof {
         eprintln!(
             "covermem end size={size} decoded={decoded_bytes} out={} dc={used_dc} elapsed_ms={} path={path}",
-            px.len() * 2,
+            px.len() * crate::canvas::PIXEL_BYTES,
             started.elapsed().as_millis(),
         );
     }
-    if data.len() <= LAST_DECODED_MAX_PICTURE {
+    let cover = Cover { px: Arc::new(px), pal };
+    // A background pass already has its own disk destination. Do not
+    // retain a speculative picture and its source bytes in idle RAM.
+    if !background && data.len() <= LAST_DECODED_MAX_PICTURE {
         let mut last = LAST_DECODED.lock().unwrap();
-        *last = Some(LastDecoded { bytes: data, size, px: px.clone(), pal });
+        *last = Some(LastDecoded { bytes: data, size, cover: cover.clone() });
     }
-    Some(Cover { px, pal })
+    Some(Artwork::Image(cover))
 }
 
 #[cfg(test)]
@@ -468,6 +528,46 @@ mod tests {
     // QA harness 通过 `#[path]` 直接包含本文件；正式 `r3player` 是单一
     // bin target，避免同名 lib/bin 的原生库链接元数据互相影响。
     use super::*;
+
+    #[test]
+    fn only_complete_metadata_with_no_picture_can_report_absence() {
+        let dir = std::env::temp_dir().join(format!("r3-cover-absent-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let flac = dir.join("plain.flac");
+        let mp3 = dir.join("plain.mp3");
+        let flac = flac.to_str().unwrap();
+        let mp3 = mp3.to_str().unwrap();
+        assert!(flac_picture(flac).is_none() && id3_picture(mp3).is_none());
+
+        let mut file = b"fLaC\x00\x00\x00\x22".to_vec();
+        file.extend_from_slice(&[0; 34]);
+        file.extend_from_slice(&[0x81, 0, 0, 2, 0, 0, 0xff, 0xf8, 0xc9, 0x18]);
+        std::fs::write(flac, &file).unwrap();
+        assert!(matches!(flac_picture(flac), Some(Artwork::Absent)));
+        for (ty, len) in [(0x86, 2), (0x81, 99), (0xff, 2)] {
+            file[42] = ty;
+            file[45] = len;
+            std::fs::write(flac, &file).unwrap();
+            assert!(flac_picture(flac).is_none());
+        }
+
+        let mut tag = b"ID3\x03\0\0\0\0\0\x0cTIT2\0\0\0\x02\0\0\0X\xff\xfb\x90\0".to_vec();
+        for version in [3, 4] {
+            tag[3] = version;
+            std::fs::write(mp3, &tag).unwrap();
+            assert!(matches!(id3_picture(mp3), Some(Artwork::Absent)));
+        }
+        for (index, value) in [(5, 0x40), (17, 0x82), (17, 5), (22, 0)] {
+            let mut broken = tag.clone();
+            broken[index] = value;
+            std::fs::write(mp3, broken).unwrap();
+            assert!(id3_picture(mp3).is_none());
+        }
+        tag[10..14].copy_from_slice(b"APIC");
+        std::fs::write(mp3, tag).unwrap();
+        assert!(id3_picture(mp3).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn malformed_picture_lengths_do_not_wrap_or_loop() {
@@ -667,7 +767,7 @@ mod tests {
 
 /// Decode a local screensaver photograph on a worker. Share the album
 /// decoder's memory guard and aspect-fill the portrait display, never stretch.
-pub(crate) fn screen_photo(path: &std::path::Path) -> Option<Vec<u16>> {
+pub(crate) fn screen_photo(path: &std::path::Path) -> Option<Vec<Pixel>> {
     let _guard = DECODE_LOCK.lock().ok()?;
     let file = File::open(path).ok()?;
     let meta = file.metadata().ok()?;
@@ -693,7 +793,7 @@ pub(crate) fn screen_photo(path: &std::path::Path) -> Option<Vec<u16>> {
             let x0=left+x*cw/480;
             let x1=(left+(x+1)*cw/480).max(x0+1);
             let (r,g,b)=avg(&img,x0,y0,x1,y1);
-            pixels.push(pack565(r,g,b));
+            pixels.push(crate::canvas::rgb(r,g,b));
         }
     }
     Some(pixels)

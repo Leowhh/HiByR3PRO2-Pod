@@ -2,7 +2,7 @@
 //! memory budget) so back never blocks on the card and restores scroll.
 use super::*;
 use crate::{
-    canvas::{blend565, rgb},
+    canvas::{blend_pixel, rgb},
     shell::{
         apps::{home::bold, icons::symbol},
         card_guard, selection,
@@ -259,7 +259,7 @@ impl Picker {
                 let top = LIST + i as i32 * STEP - scroll;
                 let cy = top + STEP / 2;
                 if i != 0 {
-                    c.rect(97, top, 363, 1, blend565(card, t.text, 22));
+                    c.rect(97, top, 363, 1, blend_pixel(card, t.text, 22));
                 }
                 symbol(
                     c,
@@ -281,7 +281,7 @@ impl Picker {
                     let selected = self.chosen(&level.dir.join(name));
                     c.circle_aa(418, cy, 17, if selected { accent } else { t.text3 });
                     if selected {
-                        symbol(c, "tick", 418, cy, 0xffff)
+                        symbol(c, "tick", 418, cy, crate::canvas::WHITE)
                     } else {
                         c.circle_aa(418, cy, 15, card)
                     }
@@ -289,7 +289,7 @@ impl Picker {
             }
         }
         c.clear_clip();
-        c.rect(0, FOOT, W, 1, blend565(bg, t.text, 25));
+        c.rect(0, FOOT, W, 1, blend_pixel(bg, t.text, 25));
         let text = match self.page {
             "选择照片" if count == 0 => "使用曲库封面".to_string(),
             "选择照片" => format!("使用 {count} 张照片"),

@@ -1,13 +1,11 @@
 // Optional prewarm on an idle player. Does not open audio, modify the library or write to the card.
-#[path="../gbk.rs"] mod gbk;
-#[path="../text_codec.rs"] mod text_codec;
-#[path="../metadata.rs"] mod metadata;
+use r3player::metadata;
 use std::io::BufRead;
 fn main()->std::io::Result<()>{
     unsafe {libc::nice(17);}
     let out=std::env::args().nth(1).expect("output cache");
     let mut cache=metadata::Cache::new();
-    let file=std::fs::File::open("/usr/data/r3dev/library.txt")?;
+    let file=std::fs::File::open(metadata::LIBRARY)?;
     for row in std::io::BufReader::new(file).lines().skip(1){
         let row=row?;let path=row.split('\t').next().unwrap_or("");
         if metadata::companion(std::path::Path::new(path)){continue}

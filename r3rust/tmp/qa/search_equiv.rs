@@ -2,13 +2,18 @@
 //! Compile with rustc directly; this is not part of the device binary.
 #![allow(dead_code)]
 
+#[path = "../../player/src/shell/telemetry.rs"]
+mod telemetry;
+
 mod shell {
+    pub(crate) use crate::telemetry;
     #[derive(Clone, Debug)]
     pub struct Track {
         pub path: String,
         pub title: String,
         pub artist: String,
         pub ext: String,
+        pub start_ms: u32,
     }
 
     pub fn folder_name(path: &str) -> String {
@@ -21,6 +26,11 @@ mod shell {
     }
 
     pub mod input {
+        pub fn pinyin_initial(ch: char) -> char {
+            if ch.is_ascii_alphabetic() { return ch.to_ascii_uppercase(); }
+            pinyin_syllable(ch).and_then(|s| s.chars().next())
+                .map(|c| c.to_ascii_uppercase()).unwrap_or('#')
+        }
         pub fn pinyin_syllable(ch: char) -> Option<&'static str> {
             match ch {
                 '邓' => Some("deng"),
@@ -67,6 +77,7 @@ fn tr(path: &str, title: &str, artist: &str) -> Track {
         title: title.into(),
         artist: artist.into(),
         ext: "flac".into(),
+        start_ms: 0,
     }
 }
 

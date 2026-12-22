@@ -1,0 +1,54 @@
+/* 一张 320 × 480 的预览在全屏与后台之间连续变换，标签跟随卡片。 */
+#switcher{
+ position:absolute;inset:0;z-index:2;overflow:hidden;isolation:isolate;
+ pointer-events:none;touch-action:none;background:var(--bg)
+}
+#switcher.shown:not(.leaving){pointer-events:auto}
+.swBackdrop,.swHomePage,.swStrip,.swCard,.swFrame{position:absolute;inset:0}
+.swHomePage{pointer-events:none;will-change:filter,transform}
+.swTint{
+ position:absolute;inset:0;pointer-events:none;
+ background:linear-gradient(#10132268 0%,#1013223d 45%,#08112155)
+}
+.swStrip{pointer-events:none}
+.swCard{transform-origin:0 0;will-change:transform;touch-action:none}
+#switcher.shown:not(.leaving) .swCard:not(.gone){pointer-events:auto;cursor:pointer}
+.swFrame{
+ overflow:hidden;pointer-events:none;background:var(--bg);isolation:isolate;
+ box-shadow:0 13px 38px rgb(0 0 0 / calc(.38 * var(--shadow,1))),0 1px 4px rgb(0 0 0 / calc(.2 * var(--shadow,1)))
+}
+.swFrame::after{
+ content:"";position:absolute;inset:0;border-radius:inherit;z-index:5;
+ background:rgb(7 11 20 / var(--shade));box-shadow:inset 0 0 0 1px #ffffff24
+}
+.swFrame .page *{animation-play-state:paused!important;transition:none!important}
+#screen .swFace{
+ position:absolute;left:0;top:80px;width:320px;height:320px;
+ z-index:10;pointer-events:none;overflow:hidden
+}
+.swLabel{
+ position:absolute;left:7px;bottom:calc(100% + 9px);display:flex;align-items:center;gap:10px;
+ height:34px;color:white;white-space:nowrap;font-size:20px;
+ font-weight:560;text-shadow:0 1px 5px #0008;pointer-events:none
+}
+.swLabel .glyph{width:33px;height:33px;border-radius:10px}
+.swCard:focus-visible .swFrame{outline:3px solid white;outline-offset:2px}
+#screen.switching #grip,#screen.switching #status{z-index:4}
+/* 横条随窗口一起缩放、裁切。进入堆叠后仅保留原有的底边输入。 */
+.swGrip{z-index:4}
+#pages>.swFace+.page::after{content:"";z-index:10}
+#screen.modal #pages>.swFace+.page::after{content:none}
+#screen:has(#pages>.swFace) #grip span{opacity:0}
+#screen.switching #grip span{background:white;opacity:calc(.84 * var(--desktop-grip,0))}
+#screen.switching:has(.shown:not(.leaving)) #status{--cell-ink:#101114;color:white;opacity:1;visibility:visible;text-shadow:0 1px 4px #0006}
+/* 浅色应用的深色状态栏随窗口接近屏幕边缘再换色。 */
+@media (prefers-reduced-motion:no-preference){
+ #screen:has(#pages>.swFace) #status{--bar-delay:120ms}
+ #screen:is(:has(#pages>.swFace),.switching.isHome) #status{
+  transition:color 140ms var(--bar-delay,0ms),text-shadow 140ms var(--bar-delay,0ms)
+ }
+ #screen:is(:has(#pages>.swFace),.switching.isHome) #status .cellStatus text{
+  transition:fill 140ms var(--bar-delay,0ms)
+ }
+ #screen:not(.switching):has(#pages>.swFace) #grip span{transition:opacity 80ms}
+}

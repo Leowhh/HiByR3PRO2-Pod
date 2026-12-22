@@ -1,0 +1,119 @@
+/* 电源键、指示灯与充放电状态 */
+/* The power switch and trial lights do not change the source or the cable. */
+.lampBrief{display:flex;align-items:center;gap:7px}
+.lampBulb{flex:none;display:inline-block;border-radius:50%;width:9px;height:9px;background:var(--io-lamp);box-shadow:0 0 0 .5px #0002,0 0 8px color-mix(in srgb,var(--io-lamp) 44%,transparent)}
+.lampMaster{display:flex;justify-content:flex-start;align-items:center;gap:16px;text-align:left;width:100%;padding:0 14px 0 19px;height:72px;font-size:16px;font-weight:560;background:radial-gradient(circle at 4% 50%,color-mix(in srgb,var(--io-lamp) 14%,transparent),transparent 46%)}
+.lampMaster>span{margin-right:auto;min-width:0}
+.lampMaster small{display:block;white-space:nowrap;letter-spacing:-.15px;font-size:13px;font-weight:450;color:var(--pSub);margin-top:4px}
+.lampMaster .lampBulb{width:14px;height:14px;box-shadow:0 0 0 6px color-mix(in srgb,var(--io-lamp) 14%,transparent),0 0 14px color-mix(in srgb,var(--io-lamp) 65%,transparent),0 0 0 1px #0001}
+.lampMaster .switch{flex:none}
+[data-lamp=off] .lampBulb{background:var(--rowArrow);box-shadow:none}
+[data-lamp=charge] .lampBulb{animation:lampBreathe 2.65s ease-in-out infinite}
+@media (prefers-reduced-motion:reduce){[data-lamp=charge] .lampBulb{animation:none}}
+.lampGrid{display:grid;background:var(--sBase);grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+#screen .ledPage .pGroup:has(.lampGrid){overflow:visible;background:transparent}
+.lampGrid button{height:70px;display:flex;flex-direction:column;border-radius:13px;font-size:13px;gap:2px;line-height:1.22;background:var(--group);font-variant-numeric:tabular-nums}
+.lampGrid button i{display:block;width:21px;height:5px;border-radius:10px;background:var(--stone);box-shadow:0 0 0 .5px #0003;margin-bottom:5px}
+.lampGrid button b{font-weight:580;letter-spacing:-.12px;font-size:14px}
+.lampGrid button small{color:var(--pSub);font-size:12px;font-weight:460}
+.lampGrid button.lit{background:linear-gradient(155deg,color-mix(in srgb,var(--stone) 14%,transparent),transparent 87%),var(--group);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--stone) 66%,var(--pSub))}
+.lampGrid button.lit i{box-shadow:0 0 8px color-mix(in srgb,var(--stone) 58%,transparent)}
+.lampGrid button[aria-pressed=true]{box-shadow:inset 0 0 0 1.6px color-mix(in srgb,var(--stone) 65%,var(--fg))}
+.lampGrid button:disabled{opacity:.76}
+#screen .ledPage .pSection p{font-size:13px;letter-spacing:0}
+.batteryReadout{display:block;width:100%;padding:15px 15px 17px;border-bottom:1px solid var(--line);background:linear-gradient(120deg,#36bc6a1d,transparent)}
+.batteryReadout>div:first-child{display:flex;align-items:center;justify-content:space-between}
+.batteryReadout b{font-size:33px;letter-spacing:-1px;font-weight:560;line-height:1.05;font-variant-numeric:tabular-nums}
+.batteryReadout b small{font-size:19px;margin-left:2px}
+.batteryReadout span{display:flex;align-items:center;gap:4px;font-size:14px;color:var(--pSub)}
+.cellMeter{background:var(--line);height:8px;margin-top:13px;border-radius:6px}
+.cellMeter i{display:block;height:100%;background:#43c76b;border-radius:6px}
+.usbOff{display:flex;flex-direction:column;height:100%;justify-content:center;align-items:center;color:#eee;gap:4px}
+.usbOff i{display:grid;place-items:center;height:78px;width:78px;border-radius:50%;color:#56dd86;background:#13261c;margin-bottom:14px}
+.usbOff strong{font-size:32px;font-weight:550}
+.usbOff span{font-size:15px;color:#9c9fa5}
+.usbOff small{position:absolute;bottom:26px;color:#929499}
+.sleepMode{margin:3px 20px 0}
+.sleepMode .tabs4{border-radius:16px}
+#screen .sleepPage .timePicker,#screen .sleepPage .snap{height:169px}
+#screen .sleepPage .snap{padding:61.5px 0}
+#screen .sleepPage .timePicker:before{top:61.5px}
+#screen .sleepPage .sleepActions{margin-top:8px}
+
+
+#screen .quickEditor{position:relative;isolation:isolate;padding:12px 11px 3px;border-radius:16px;overflow:hidden;clip-path:inset(0 round 16px)}
+#screen .quickPrefsPage .pSection:last-child{margin-bottom:0}
+#screen .quickPrefsPage .pList{padding-bottom:6px}
+#screen .quickPrefsPage .bar .tryPanel{color:var(--accent);font-size:15px;font-weight:550}
+#screen .ledPage .pList{padding-bottom:0}
+#screen .quickEditor>.behind{filter:saturate(.82) brightness(.67) blur(9px);inset:-11px}
+#screen .quickEditor button{color:#fff;background:linear-gradient(120deg,#cfdfff32,#fff1),#1e213644;box-shadow:inset 0 1px #ffffff42,inset 0 0 0 1px #ffffff38,0 2px 7px #0001;font-size:15px;gap:5px;height:55px;border-radius:14px;cursor:grab}
+#screen .quickEditor button:active{background:#ffffff20}
+#screen .quick5{background-color:color-mix(in srgb,var(--sub) 91%,transparent);backdrop-filter:blur(26px) saturate(128%);-webkit-backdrop-filter:blur(26px) saturate(128%)}
+#screen .quickEditor .soundQuick{grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+#screen .quickEditor .soundQuick button{font-size:14px;gap:4px}
+#screen .quickEditor .soundQuick svg{width:17px}
+#screen .quick5 .quickPair button.timerLong{font-size:13px}
+#screen .quick5 .soundQuick button.timerLong svg{display:none}
+
+
+.shortPro{display:flex;align-items:center;justify-content:center;gap:5px;min-width:0}
+#screen .shortPro>button{flex:none;min-width:49px;height:42px;width:auto;position:relative;isolation:isolate;font-size:14px;font-variant-numeric:tabular-nums;font-weight:600;letter-spacing:0}
+#screen .shortPro>.nowSource{min-width:44px;max-width:120px;font-weight:510;font-size:12px;overflow:hidden}
+#screen .shortPro>button:not(.nowSource){padding:0 7px}
+#screen .shortPro>button:not(.nowSource):before{position:absolute;z-index:-1;content:"";inset:7px 0;border-radius:10px;background:var(--line)}
+#screen .shortPro button.on:before{background:var(--accent)}
+#screen .shortPro button.on{color:var(--inv)}
+#screen .cinemaNav .shortPro{margin-left:5px}
+#screen .cinemaNav .shortPro button:not(.on):before{background:#ffffff24}
+#screen .cinemaNav .shortPro button.on{color:var(--inv)}
+#screen .segmentPro{position:absolute;display:block;z-index:2;top:0;bottom:0;border:2px solid var(--accent);border-block-width:0;min-width:2px;background:color-mix(in srgb,var(--accent) 24%,transparent);pointer-events:none}
+#screen .lineTrack .segmentPro{top:-5px;bottom:-5px;border-radius:2px}
+#screen .lineTrack:has(.segmentPro){overflow:visible}
+
+
+#screen .voicingPage{background:var(--sBase);--tuneAccent:color-mix(in srgb,var(--accent) 86%,var(--fg))}
+.tuneTop,.tuneChart,.tuneTabs,.tuneAxes,.tuneCompare{position:absolute;left:12px;width:296px}
+.tuneTop,.tuneTabs,.tuneCompare,.tuneCompare div,.tuneAxis,.tuneAxis span,.tuneChart div{display:flex;align-items:center}
+.tuneTop{top:77px;justify-content:space-between;height:44px}
+#screen .voicingPage .tuneTop button{background:var(--group);height:44px;color:var(--fg);border-radius:14px;gap:6px}
+#screen .voicingPage .tuneTop .studioPlay{width:46px}
+#screen .voicingPage .studioPlay svg{width:18px;height:18px}
+#screen .voicingPage .tuneTop [data-act="pickVoice"]{width:177px;font-weight:590;font-size:16px;letter-spacing:-.2px;padding:0 12px}
+.tuneTop b{min-width:0;font-weight:565}
+.tuneTop svg{flex:none}
+#screen .voicingPage .switchPro{width:58px;background:transparent}
+#screen .switchPro .switch{display:block}
+#screen .tuneChart{display:block;top:128px;height:66px;border-radius:15px;background:var(--group);color:var(--tuneAccent);text-align:start;padding:0}
+.tuneChart div{font-size:12px;line-height:17px;position:absolute;letter-spacing:.04px;left:11px;right:11px;top:5px;justify-content:space-between;font-variant-numeric:tabular-nums;color:var(--pSub)}
+.tuneChart div b{font-weight:570;color:var(--fg)}
+.tuneChart svg{position:absolute;bottom:2px;left:3px;width:290px;height:44px}
+.tuneTabs{top:196px;height:46px;justify-content:space-between}
+.tuneTabs button{font-size:15px;font-weight:510;color:var(--pSub);width:25%;height:44px;position:relative}
+.tuneTabs button[aria-pressed=true]{color:var(--fg);font-weight:670}
+.tuneTabs button[aria-pressed=true]:after{content:"";position:absolute;background:var(--accent);bottom:2px;border-radius:2px;width:22px;height:3px}
+.tuneAxes{top:246px;background:var(--group);border-radius:16px;padding:0 10px;height:168px}
+.tuneAxis{height:56px;gap:6px}
+.tuneAxis+.tuneAxis{border-top:1px solid var(--line)}
+#screen .tuneAxis button{display:flex;flex-direction:column;align-items:flex-start;width:68px;min-width:68px;height:52px;line-height:20px;gap:1px;padding-left:2px}
+.tuneAxis button b{font-size:15px;font-weight:535;letter-spacing:-.25px}
+.tuneAxis output{font-variant-numeric:tabular-nums;color:var(--tuneAccent);font-size:14px;font-weight:570}
+.tuneAxis span{flex:auto;min-width:0;font-size:13px;gap:6px;color:var(--pSub);white-space:nowrap;justify-content:space-between}
+.tuneAxis input{flex:1;min-width:0;width:40px;height:48px;appearance:none;-webkit-appearance:none;cursor:pointer;margin:0;padding:0;touch-action:none;background:linear-gradient(90deg,var(--control) min(50%,var(--p)),var(--tuneAccent) min(50%,var(--p)),var(--tuneAccent) max(50%,var(--p)),var(--control) max(50%,var(--p))) center / 100% 5px no-repeat,linear-gradient(var(--pSub) 0 0) center / 1px 16px no-repeat}
+.tuneAxis input::-webkit-slider-thumb{appearance:none;background:var(--fg);border-radius:50%;width:21px;height:21px;box-shadow:0 1px 4px #0004}
+.tuneAxes p{font-size:13px;font-weight:445;margin:0;text-align:center;line-height:1.56;letter-spacing:0;height:55px;display:grid;place-items:center;border-top:1px solid var(--line);color:var(--pSub)}
+.tuneCompare{top:421px;gap:8px}
+.tuneCompare div{flex:1;background:var(--group);padding:0 3px;border-radius:15px}
+#screen .tuneCompare button{font-size:15px;font-weight:540;height:44px;gap:7px;position:relative;isolation:isolate;flex:1;color:var(--pSub)}
+#screen .tuneCompare div button[aria-pressed=true]{font-weight:650;color:var(--fg)}
+.tuneCompare div button[aria-pressed=true]:before{position:absolute;content:"";inset:3px 0;border-radius:12px;background:var(--control);z-index:-1}
+#screen .tuneCompare>button{flex:none;width:89px;background:var(--group);color:var(--fg);border-radius:15px}
+#screen .tuneCompare>button[aria-pressed=true]{color:var(--tuneAccent);border:1px solid currentColor}
+.tuneStep{display:flex;align-items:center;justify-content:space-around;font-variant-numeric:tabular-nums;font-size:23px;margin:15px 6px 24px}
+.tuneStep button{width:56px;height:48px;border-radius:15px;background:var(--control)}
+.tuneStep strong{min-width:72px;text-align:center}
+
+
+#screen .quick5 .quickPair.soundQuick{grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+#screen .quick5 .soundQuick button{gap:5px;padding:0 3px;font-variant-numeric:tabular-nums;white-space:nowrap}
+#screen .quick5 .soundQuick button svg{width:18px;height:18px}

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Summarize R3 uxframes.csv without mixing idle waits into acceptance windows.
 
-The strict interval is the exact 62.000 Hz panel period (16129 us), derived from
-htotal=610, vtotal=810 and pixclock=30634200 Hz. Percentiles use nearest rank.
-A window must be supplied by the scenario harness for a formal result. Without
---start-ms/--end-ms, all rows are diagnostic only unless --all-is-interaction
-is explicitly present.
+The 2026-12-15 target is 60 FPS. Use the largest integral microsecond
+within 1/60 second. Keep the 62 Hz panel reference separate from acceptance.
+Percentiles use nearest rank.
+This compatibility tool only reports diagnostics, including for manually
+declared windows. Use interaction_report.py for labelled r95 traces.
 """
 
 import argparse
@@ -15,7 +15,9 @@ import math
 import re
 from pathlib import Path
 
-PERIOD_US = 16129
+TARGET_FPS = 60
+PERIOD_US = 1_000_000 // TARGET_FPS
+PANEL_US = 1_000_000 * 610 * 810 // 30_634_200
 REQUIRED = {
     "seq", "now_ms", "since_present_us", "input_events",
     "input_to_flip_return_us", "draw_us", "present_us", "poller_us",
@@ -54,7 +56,8 @@ def distribution(values):
 
 def summarize(csv_path, start_ms, end_ms, routes, min_frames,
               period_us, all_is_interaction, active_only):
-    raw = list(csv.DictReader(csv_path.open("r", encoding="utf-8", newline="")))
+    with csv_path.open("r", encoding="utf-8", newline="") as source:
+        raw = list(csv.DictReader(source))
     if not raw or not raw[0] or not REQUIRED.issubset(raw[0]):
         missing = sorted(REQUIRED - set(raw[0] if raw and raw[0] else {}))
         raise SystemExit(f"unsupported CSV; missing columns: {missing}")
@@ -155,7 +158,7 @@ def summarize(csv_path, start_ms, end_ms, routes, min_frames,
     over_33 = sum(v > 33000 for v in intervals)
     over_50 = sum(v > 50000 for v in intervals)
     latency_stats = distribution(latency)
-    window_declared = start_ms is not None or end_ms is not None or all_is_interaction
+    window_declared = (start_ms is not None and end_ms is not None) or all_is_interaction
     enough = len(intervals) >= max(1, min_frames - 1)
     frame_pass = enough and over_period == 0 and over_33 == 0 and over_50 == 0
     latency_pass = bool(latency) and latency_stats["p95_us"] <= 32000 \
@@ -205,10 +208,8 @@ def summarize(csv_path, start_ms, end_ms, routes, min_frames,
             "enough_frames": enough,
             "frame_pass": frame_pass,
             "latency_pass": latency_pass,
-            "strict_pass": bool(window_declared and frame_pass and latency_pass
-                                and (not dropped or dropped["dropped_after_cap"] == 0)),
-            "note": "诊断范围不是正式交互窗" if not window_declared else
-                    ("CSV环形缓冲发生丢弃" if dropped and dropped["dropped_after_cap"] else ""),
+            "strict_pass": None,
+            "note": "仅作诊断。使用 interaction_report.py 核验动作、页面、时间戳和导出完整性。",
         },
     }
 

@@ -20,7 +20,7 @@ while [ $i -lt 9 ]; do
   else
     inj 240 240 240 540 280 14 40
   fi
-  sleep 0.84
+  sleep 1
   i=$((i + 1))
 done
 i=0
@@ -30,7 +30,7 @@ while [ $i -lt 9 ]; do
   else
     inj 240 540 240 240 280 14 40
   fi
-  sleep 0.84
+  sleep 1
   i=$((i + 1))
 done
 echo "TOUCH_DONE" >> "$LOG"

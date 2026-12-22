@@ -1,5 +1,5 @@
 /* r3player: initial custom frontend for the HiBy R3 PRO II.
- * Framebuffer: 480x720 RGB565, 480x1440 virtual (double buffered, FBIOPAN_DISPLAY).
+ * Framebuffer: 480x720 XRGB8888, 480x1440 virtual (double buffered, FBIOPAN_DISPLAY).
  * Input: /dev/input/event1 touch (gt9xx), event0 gpio keys, event2 adc keys.
  */
 #include <alsa/asoundlib.h>
@@ -10,6 +10,7 @@
 #include <math.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,7 +26,7 @@
 static int fb_fd = -1;
 static struct fb_var_screeninfo v;
 static struct fb_fix_screeninfo f;
-static unsigned char *map;
+static uint32_t *map;
 static int front = 0;
 static int bl_fd = -1;
 
@@ -46,7 +47,7 @@ static void on_signal(int sig) { (void)sig; quit = 1; }
 static snd_mixer_elem_t *mixer_find(const char *name)
 {
     if (!mixer) return NULL;
-    for (snd_mixer_elem_t *e = snd_mixer_first_elem(mixer); e; e = snd_mixer_next_elem(e))
+    for (snd_mixer_elem_t *e = snd_mixer_first_elem(mixer); e; e = snd_mixer_elem_next(e))
         if (strcmp(snd_mixer_selem_get_name(e), name) == 0)
             return e;
     return NULL;
@@ -127,9 +128,22 @@ static void *audio_thread(void *arg)
     return NULL;
 }
 
-static uint16_t *buf_ptr(int buf)
+static int valid_fb(const struct fb_var_screeninfo *v, const struct fb_fix_screeninfo *f)
 {
-    return (uint16_t *)(map + (size_t)buf * f.line_length * v.yres);
+    return v->xres == 480 && v->yres == 720 &&
+           v->xres_virtual == 480 && v->yres_virtual == 1440 &&
+           v->xoffset == 0 && (v->yoffset == 0 || v->yoffset == 720) &&
+           v->bits_per_pixel == 32 && v->transp.length == 0 &&
+           v->red.offset == 16 && v->green.offset == 8 && v->blue.offset == 0 &&
+           v->red.length == 8 && v->green.length == 8 && v->blue.length == 8 &&
+           !(v->red.msb_right | v->green.msb_right | v->blue.msb_right) &&
+           f->line_length == 480 * sizeof(uint32_t) &&
+           f->smem_len >= f->line_length * v->yres_virtual;
+}
+
+static uint32_t *buf_ptr(int buf)
+{
+    return map + (size_t)buf * v.xres * v.yres;
 }
 
 static unsigned long now_ms(void)
@@ -145,20 +159,21 @@ static int fb_flip(int buf)
     return ioctl(fb_fd, FBIOPAN_DISPLAY, &v) == 0;
 }
 
-static void fill_rect(uint16_t *p, int x, int y, int w, int h, uint16_t color)
+static void fill_rect(uint32_t *p, int x, int y, int w, int h, uint32_t color)
 {
     if (x < 0) { w += x; x = 0; }
     if (y < 0) { h += y; y = 0; }
     if (x + w > (int)v.xres) w = (int)v.xres - x;
     if (y + h > (int)v.yres) h = (int)v.yres - y;
+    if (w <= 0 || h <= 0) return;
     for (int j = 0; j < h; j++) {
-        uint16_t *row = p + (size_t)(y + j) * (f.line_length / 2) + x;
+        uint32_t *row = p + (size_t)(y + j) * v.xres + x;
         for (int i = 0; i < w; i++)
             row[i] = color;
     }
 }
 
-static void fill_circle(uint16_t *p, int cx, int cy, int r, uint16_t color)
+static void fill_circle(uint32_t *p, int cx, int cy, int r, uint32_t color)
 {
     for (int dy = -r; dy <= r; dy++) {
         int dx = 0;
@@ -167,13 +182,13 @@ static void fill_circle(uint16_t *p, int cx, int cy, int r, uint16_t color)
     }
 }
 
-static void set_pixel(uint16_t *p, int x, int y, uint16_t c)
+static void set_pixel(uint32_t *p, int x, int y, uint32_t c)
 {
     if (x >= 0 && x < (int)v.xres && y >= 0 && y < (int)v.yres)
-        p[(size_t)y * (f.line_length / 2) + x] = c;
+        p[(size_t)y * v.xres + x] = c;
 }
 
-static void fill_triangle(uint16_t *p, int x0, int y0, int size, uint16_t c)
+static void fill_triangle(uint32_t *p, int x0, int y0, int size, uint32_t c)
 {
     for (int y = 0; y < size; y++) {
         int half = size / 2 - y / 3;
@@ -183,13 +198,13 @@ static void fill_triangle(uint16_t *p, int x0, int y0, int size, uint16_t c)
     }
 }
 
-static void draw_ui(uint16_t *p)
+static void draw_ui(uint32_t *p)
 {
-    const uint16_t bg = 0x0841;      /* near black */
-    const uint16_t bar = 0x18e3;     /* header */
-    const uint16_t accent = 0x07e0;  /* green */
-    const uint16_t dim = 0x4208;
-    const uint16_t white = 0xffff;
+    const uint32_t bg = 0x080808;      /* near black */
+    const uint32_t bar = 0x181c18;     /* header */
+    const uint32_t accent = 0x00ff00;  /* green */
+    const uint32_t dim = 0x424142;
+    const uint32_t white = 0xffffff;
 
     fill_rect(p, 0, 0, v.xres, v.yres, bg);
     fill_rect(p, 0, 0, v.xres, 64, bar);
@@ -278,18 +293,21 @@ int main(void)
         perror("fb ioctl");
         return 1;
     }
-    map = mmap(NULL, f.smem_len, PROT_READ | PROT_WRITE, MAP_SHARED, fb_fd, 0);
+    if (!valid_fb(&v, &f)) {
+        fprintf(stderr, "r3player requires 480x720 XRGB8888 with two tightly packed pages\n");
+        return 1;
+    }
+    size_t bytes = (size_t)f.line_length * v.yres_virtual;
+    map = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fb_fd, 0);
     if (map == MAP_FAILED) { perror("mmap"); return 1; }
 
     bl_set(BL_ON);
     mixer_init();
     pthread_create(&audio_tid, NULL, audio_thread, NULL);
 
-    /* Paint both buffers so the first flip never shows stale pixels. */
-    draw_ui(buf_ptr(0));
-    draw_ui(buf_ptr(1));
-    fb_flip(0);
-    front = 0;
+    /* Paint the hidden page first, even if the kernel left page 1 visible. */
+    front = (int)(v.yoffset / v.yres);
+    render();
 
     int fds[3];
     fds[0] = open("/dev/input/event1", O_RDONLY | O_NONBLOCK); /* touch */
@@ -355,5 +373,7 @@ int main(void)
     pthread_join(audio_tid, NULL);
     if (mixer) snd_mixer_close(mixer);
     bl_set(BL_ON);
+    munmap(map, bytes);
+    close(fb_fd);
     return 0;
 }

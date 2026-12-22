@@ -3,8 +3,8 @@
 //! (theme, playback, device, tracks). Every screen is an `App` that draws
 //! itself and handles the touches the host forwards to it.
 //!
-//! Adding an app = one file implementing this trait + one registration line
-//! in `Shell::new` (and a `Route` variant). The app owns its view state and
+//! Register a new route in APP_ROUTES and `Shell::build_app`.
+//! The app owns its view state and
 //! caches; the host owns everything that must stay consistent app-to-app.
 
 use crate::canvas::Canvas;
@@ -38,14 +38,19 @@ pub trait App {
         None
     }
 
+    /// A normal mini bar or unobscured player can share a cover transition.
+    fn can_morph(&self) -> bool { false }
+    fn desktop_gesture(&self) -> bool { false }
     fn on_wallpaper(&self)->bool {false}
-    // Shared library thumbnails. Other routes never start independent decoders.
+    // Reuse resident library artwork. The host handles requests after dismissal.
     fn thumbnail(&mut self,_c:&mut Canvas,_path:&str,_x:i32,_y:i32,_size:i32,_round:bool){}
-    fn cached_art(&self,_path:&str)->Option<(&[u16],usize)>{None}
     fn thumbnails_pending(&self)->bool{false}
     fn poll_thumbnails(&mut self)->bool{false}
     fn saved_grid(&self)->Option<String>{None}
     fn restore_grid(&mut self, _text:&str)->bool { false }
+    /// A shortcut resets the page. Only reuse an existing frame if the app
+    /// can verify its contents and refresh any changing pixels in place.
+    fn refresh_launch_frame(&self, _host: &mut Shell, _id: u8) -> bool { false }
     fn shortcut(&mut self, _host:&mut Shell, _id:u8, _now:u64) {}
 
     /// 桌面布局从配置里恢复（小组件在上还是在下、四格的顺序）。
@@ -140,6 +145,7 @@ pub trait App {
     fn home_left(&self)->Option<i32>{None}
     /// 桌面缓存是否已建好。没建好时宿主用快照当底图，避免每帧现场重画 40ms。
     fn deck_ready(&self)->bool{false}
+    fn deck_stale(&self, _host: &Shell) -> bool { false }
     fn tracking_page(&self, _now: u64) -> bool { false }
     /// True while the app still owes frames.
     fn animating(&self, now: u64) -> bool {
@@ -154,6 +160,10 @@ pub trait App {
     fn assets_pending(&self) -> bool {
         false
     }
+
+    /// Accept ready data behind the frozen opening frame. Must not block,
+    /// draw, or change the snapshot already in flight.
+    fn prepare_launch(&mut self, _host: &Shell, _font: &mut Text) {}
 
     /// A quiet timeout, with no event or animation waiting for a frame.
     fn discard_transient(&mut self) {}
@@ -184,6 +194,8 @@ pub trait App {
 
     /// Theme switched: drop caches derived from the palette.
     fn on_theme_changed(&mut self) {}
+    /// Shared thumbnails can be requested independently of the current route.
+    fn set_art_paper(&mut self, _paper: i32) {}
 
     /// Debug hook used by the host preview tool to force a scroll offset.
     fn debug_scroll(&mut self, v: i32) {

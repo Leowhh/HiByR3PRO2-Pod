@@ -1,0 +1,39 @@
+/* 桌面编辑：占位、抬起与落位 */
+/* Raised objects move alone. A quiet seat shows exactly where they will land. */
+#screen .rearrange .slot.movingOrigin,#screen .quickEditor .movingOrigin{
+ background:#cbe1ff24;box-shadow:inset 0 0 0 1.5px #f2f8ff88,inset 0 0 18px #0c152e35;
+ color:transparent;opacity:1;transform:none;transition:none
+}
+#screen .movingOrigin>*{visibility:hidden}
+.rearrange .float .dropIt,.rearrange .float .pickArea{display:none}
+#screen .rearrange .slot.float{
+ z-index:12;background:linear-gradient(145deg,#ffffff25,#ffffff08),#304766c9;
+ box-shadow:inset 0 1px 1px #ffffff69,0 12px 25px -8px #02072088;
+ opacity:.99;transform:scale(1.045);will-change:translate;pointer-events:none
+}
+#screen .rearrange .wide.float{background:transparent;box-shadow:none;filter:drop-shadow(0 9px 12px #0004)}
+#screen .rearrange.draggingItem .slot:not(.float) .dropIt{opacity:.55}
+#screen .quickAir{
+ pointer-events:none;color:#fff;background:linear-gradient(125deg,#ffffff32,#ffffff09),#373e50f2;
+ z-index:9;border-radius:14px;gap:5px;font-size:15px;opacity:.99;
+ box-shadow:0 9px 18px -4px #080d1b57,inset 0 0 0 1px #fff7;
+ transform:scale(1.045);will-change:translate;transition:none
+}
+#screen .quickAir svg{width:18px}
+.homePage .desktop>.behind{inset:-10px}
+.desktop .homeDots button:after{width:var(--dotSize,6px)}
+.desktop .homeDots button.on:after{width:var(--dotSize,14px)}
+#screen .quick.fromCorner{bottom:0;top:auto;display:flex;flex-direction:column;border-radius:22px 22px 0 0;box-shadow:inset 0 1px 1px #fff3,0 -8px 22px #0002;padding:0 16px 13px}
+#screen .quick.fromCorner .sheetClose{order:-1;height:27px}
+#screen .quick.fromCorner .quickTitle{margin-top:0}
+#screen .quick.fromCorner .soundQuick{padding-bottom:12px}
+#screen .quick.following,#screen .departingQuick .quick{will-change:transform;transition:none}
+.departingQuick{position:absolute;inset:0;pointer-events:none;z-index:4;overflow:hidden}
+#screen .departingQuick *{pointer-events:none}
+@media(prefers-reduced-motion:reduce){
+ #screen .rearrange .slot.float,#screen .quickAir{transform:none}
+}
+
+.desktop .homePages.fingerPaging + .homeDots button:after{transition:none}
+#screen .quickLabel{display:flex;align-items:center;justify-content:center;gap:inherit;white-space:nowrap;pointer-events:none}
+#screen .quickLabel svg{flex:none}

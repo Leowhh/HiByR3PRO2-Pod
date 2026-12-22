@@ -1,0 +1,24 @@
+import { createRoot } from 'react-dom/client';
+import { App } from '@/App';
+import '@/styles/base.css';
+import '@/styles/screen.css';
+import '@/styles/chassis.css';
+import '@/styles/home-tiles.css';
+import '@/styles/home.css';
+import '@/styles/music.css';
+import '@/styles/settings-list.css';
+import '@/styles/wheel.css';
+import '@/styles/keypad.css';
+import '@/styles/lists.css';
+import '@/styles/calendar.css';
+import '@/styles/desktop-editor.css';
+import '@/styles/directory.css';
+import '@/styles/jacks.css';
+import '@/styles/type.css';
+import '@/styles/usb.css';
+import '@/styles/power.css';
+import '@/styles/physical.css';
+import '@/styles/sim.css';
+import '@/styles/app-switcher.css';
+
+createRoot(document.getElementById('root')!).render(<App />);

@@ -1,0 +1,94 @@
+#!/bin/sh
+# One scanout format. No display choice is read from writable storage.
+set -eu
+umask 077
+FB=/sys/class/graphics/fb0
+BASE=/usr/lib/lyra666
+DATA=/usr/data/lyra666
+BIN=$DATA/r3player.bin
+NEW=$DATA/r3player.new
+
+fail() { echo "$*" >&2; exit 1; }
+geometry() {
+    [ "$(cat "$FB/bits_per_pixel")" = 32 ] &&
+    [ "$(cat "$FB/stride")" = 1920 ] &&
+    [ "$(cat "$FB/virtual_size")" = 480,1440 ]
+}
+digest() { sha256sum "$1" | cut -d ' ' -f1; }
+check_hash() {
+    case "$1" in ''|*[!0-9a-f]*) fail 'bad sha256';; esac
+    [ "${#1}" = 64 ] || fail 'bad sha256 length'
+}
+regular() { [ -f "$1" ] && [ ! -L "$1" ]; }
+check_data() {
+    grep -q ' /usr/data ubifs rw,' /proc/mounts || fail 'userdata unavailable'
+    [ ! -L "$DATA" ] || fail 'invalid update directory'
+}
+player() {
+    geometry || fail 'unexpected display'
+    check_data
+    if [ -e "$BIN" ] || [ -L "$BIN" ]; then
+        regular "$BIN" && [ -x "$BIN" ] || fail 'invalid installed player'
+        sha=$(digest "$BIN")
+        check_hash "$sha"
+        regular "$DATA/$sha.ok" || fail 'unverified player'
+        # A fresh firmware must not be masked by an update for another base.
+        parent=$(cat "$DATA/$sha.ok")
+        check_hash "$parent"
+        if [ "$parent" = "$(cat "$BASE/base.sha256")" ]; then
+            echo "$BIN"
+            return
+        fi
+    fi
+    echo "$BASE/r3player.bin"
+}
+case "${1:-status}" in
+    status)
+        echo platform=lyra-r3proii-rgb666-v1
+        echo "bpp=$(cat "$FB/bits_per_pixel") stride=$(cat "$FB/stride") virtual=$(cat "$FB/virtual_size")"
+        echo "base=$(cat "$BASE/base.sha256")"
+        if path=$(player); then echo "selected=$path"; else echo 'selected=maintenance'; exit 1; fi
+        ;;
+    player) player ;;
+    prepare|install)
+        check_data
+        mkdir -p "$DATA"
+        exec 9>"$DATA/.lock"
+        flock -n 9 || fail 'update busy'
+        [ ! -L "$BIN" ] && { [ ! -e "$BIN" ] || [ -f "$BIN" ]; } || fail 'invalid target'
+        if [ "$1" = prepare ]; then
+            case "${2:-}" in ''|*[!0-9]*) fail 'expected size in bytes';; esac
+            [ "$2" -gt 0 ] && [ "$2" -le 33554432 ] || fail 'unexpected size'
+            rm -f "$NEW" "$DATA/.checking"
+            df -k /usr/data | awk -v n="$2" 'END {exit !($(NF-2) >= int((n+1023)/1024)+1024)}' ||
+                fail 'insufficient userdata space'
+            echo "ready=$2"
+            exit 0
+        fi
+        check_hash "${2:-}"
+        regular "$NEW" || fail 'upload missing'
+        # Claim this upload before inspecting it. Another adb push must not
+        # replace the verified path between the hash check and publication.
+        mv -f "$NEW" "$DATA/.checking"
+        NEW=$DATA/.checking
+        trap 'rm -f "$NEW"' EXIT
+        [ "$(digest "$NEW")" = "$2" ] || fail 'upload checksum mismatch'
+        case "$(od -An -tx1 -N20 "$NEW" | tr -d '[:space:]')" in
+            7f454c46010101??????????????????02000800) ;;
+            *) fail 'expected MIPS executable' ;;
+        esac
+        strings "$NEW" | grep -Fq LYRA_R3PROII_XRGB8888_V1 || fail 'expected RGB666 build'
+        # Publish the small seal first. A power loss before the final rename
+        # leaves the running image and its own seal untouched.
+        chmod 0755 "$NEW"
+        cp "$BASE/base.sha256" "$DATA/.seal.$$"
+        mv -f "$DATA/.seal.$$" "$DATA/$2.ok"
+        sync
+        mv -f "$NEW" "$BIN"
+        trap - EXIT
+        sync
+        [ "$(digest "$BIN")" = "$2" ] || fail 'readback failed'
+        echo "installed=$2"
+        ;;
+    *) fail 'usage: lyra-display [status|player|prepare BYTES|install SHA256]' ;;
+esac

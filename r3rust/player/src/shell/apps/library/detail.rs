@@ -217,8 +217,10 @@ impl LibraryApp {
             let tr = &h.tracks[first];
             let key=Self::sized_key(&tr.path,HEAD_COVER);
             self.request_art(&key,&tr.path,HEAD_COVER);
-            let pixels=if let Some(data)=self.art_px(&key){data}else{
-                let idx=self.thumb_index(&tr.path,HEAD_COVER);&self.thumbs[idx].2
+            let cache=self.covers.clone();
+            let cache=cache.borrow();
+            let pixels=if let Some(data)=cache.art_px(&key){data}else{
+                let idx=self.thumb_index(HEAD_COVER);&self.thumbs[idx].1
             };
             c.blit_scaled_rrect(pixels,HEAD_COVER as usize,HEAD_COVER as usize,24,base+16,HEAD_COVER,HEAD_COVER,if artist{HEAD_COVER/2}else{14},255);
             let name = f.ellipsize(&self.scope.as_ref().unwrap().name, 35., 272);

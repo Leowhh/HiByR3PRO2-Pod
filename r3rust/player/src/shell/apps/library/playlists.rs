@@ -399,12 +399,7 @@ impl Lists {
                 if n == 0 {
                     self.name(h, None)
                 } else if let Some(k) = self.pending.take() {
-                    let l = &mut h.collection.lists[n - 1];
-                    let before=l.entries.len();
-                    let mut seen:std::collections::HashSet<_>=l.entries.iter().cloned().collect();
-                    l.entries.extend(k.into_iter().filter(|v|seen.insert(v.clone())));
-                    if l.entries.len()>before {
-                        h.save_lists();
+                    if h.music_mut().append_keys(n-1,k) {
                         h.show_toast("已加入歌单".into())
                     } else {
                         h.show_toast("已在歌单中".into())

@@ -1,7 +1,7 @@
 //! Fixed-viewport audio editors. All coordinates refer to the same native
 //! 480x720 surface as the rest of the shell (1.5x the 320x480 design).
 use super::*;
-use crate::canvas::{blend565, rgb};
+use crate::canvas::{blend_pixel, rgb};
 use crate::eq::studio::{
     graphic, hz_at, position, ten, Band, Curve, Param as PeqBank, Voice as VoiceBank, BANKS, MAX,
     POINTS, VOICES,
@@ -376,6 +376,7 @@ impl Lab {
                 })
             }
         }
+        p.manual = self.pre != 0;
         eq::monitor(Some(eq::Monitor(
             p,
             on,

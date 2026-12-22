@@ -1,0 +1,17 @@
+sha8,run,scenario,actions,intervals,fps,over60,p95_us,p99_us,max_us,move_up_median_us,rss_kib,rest_rss_kib,peak_kib,empty_kib,drop_kib,glyph_pending,glyph_pending_measured,visible_art_pending,visible_art_pending_measured,rack_caption_pending,rack_caption_pending_measured
+dcbe0acc,1,gestures,85,3061,60.374,69,16270,32470,48715,16234.0,23120,22724,28208,21104,1956,,,,,,
+354bfdff,1,gestures,85,3068,60.357,67,16270,32468,48737,16231.0,22536,22172,27100,20516,1964,,,,,,
+dcbe0acc,2,gestures,85,3065,60.394,59,16271,32465,64974,16229.5,22648,22276,27296,20628,1960,,,,,,
+354bfdff,2,gestures,85,3052,60.254,68,16270,32470,64985,16231.5,22088.0,21680,26940,20032,1968,,,,,,
+dcbe0acc,3,gestures,85,3061,60.334,66,16272,32470,48733,16233.0,22620,22308.0,27780,20616,1956,,,,,,
+354bfdff,3,gestures,85,3058,60.295,65,16270,32473,64934,16231.5,22312,21984,27196,20292,1968,,,,,,
+dcbe0acc,1,loading_settings,1,23,56.667,2,,,32472,,,,,,,0,24,0,0,0,0
+dcbe0acc,1,loading_music,1,25,53.098,3,,,48747,,,,,,,0,26,0,1,0,0
+dcbe0acc,1,loading_list,10,588,61.596,1,,,17356,,,,,,,0,598,6,598,0,0
+dcbe0acc,1,loading_rack,20,255,30.8,255,,,32651,,,,,,,0,275,0,275,0,275
+dcbe0acc,1,loading_all,36,970,48.107,271,,,48747,,,,,,,0,1006,9,888,0,285
+354bfdff,1,loading_settings,1,25,57.032,2,,,32481,,,,,,,0,26,0,0,0,0
+354bfdff,1,loading_music,1,26,53.382,3,,,48710,,,,,,,0,27,0,1,0,0
+354bfdff,1,loading_list,10,589,61.596,2,,,17934,,,,,,,0,599,8,599,0,0
+354bfdff,1,loading_rack,20,252,30.799,252,,,32565,,,,,,,0,272,0,272,0,272
+354bfdff,1,loading_all,36,969,48.135,271,,,48712,,,,,,,0,1005,11,886,0,282

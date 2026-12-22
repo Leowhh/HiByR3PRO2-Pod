@@ -317,7 +317,7 @@ pub fn companion(path: &std::path::Path) -> bool {
         .and_then(|n| n.to_str())
         .is_some_and(|n| n.starts_with("._"))
 }
-pub const CACHE: &str = "/usr/data/r3dev/tags-v1.tsv";
+pub use crate::services::storage::{LIBRARY, TAGS as CACHE};
 pub fn hash(path: &str) -> u64 {
     path.bytes().fold(0xcbf29ce484222325, |n, b| {
         (n ^ b as u64).wrapping_mul(0x100000001b3)

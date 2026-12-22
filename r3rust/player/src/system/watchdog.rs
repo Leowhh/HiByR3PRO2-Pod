@@ -14,7 +14,7 @@ use std::sync::Mutex;
 static BEAT_LOCK: Mutex<()> = Mutex::new(());
 static BEAT_CLOSED: AtomicBool = AtomicBool::new(false);
 
-/// 心跳文件。与 ui.conf、events.log 同在 /usr/data/r3dev 下。
+/// 与固件内已有 supervisor 的通信路径，独立于用户数据版本。
 pub const BEAT: &str = "/usr/data/r3dev/heartbeat";
 /// 主循环的发心跳间隔。写盘在系统工作线程上做，不占界面线程。
 pub const INTERVAL_S: u64 = 2;

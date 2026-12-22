@@ -231,6 +231,7 @@ impl Peaks {
 
 /// UI 每帧直接读的共享状态：进度用原子变量，元数据只在切歌时换一次。
 pub struct SharedState {
+    pub path_flags: AtomicU8,
     pub peaks: Peaks,
     pub playing: AtomicU8,
     pub ended: AtomicU8,
@@ -250,6 +251,7 @@ pub struct SharedState {
 impl SharedState {
     pub fn new() -> SharedState {
         SharedState {
+            path_flags:AtomicU8::new(0),
             peaks: Peaks::new(),
             playing: AtomicU8::new(PAUSED),
             ended: AtomicU8::new(0),
@@ -284,6 +286,7 @@ impl SharedState {
     }
 
     pub fn set_media(&self, m: Option<Arc<MediaMeta>>) {
+        self.path_flags.store(0,Ordering::Release);
         self.peaks.publish(&Peaks::new());
         *self.media.lock().unwrap() = m;
         self.gen.fetch_add(1, Ordering::Release);
@@ -336,9 +339,15 @@ impl Default for SharedState {
     }
 }
 
+// Confirmed at PCM write, never inferred from preference switches.
+pub const PCM_EXACT:u8=1;
+pub const DAC_VOLUME:u8=2;
+pub const PURE_ACTIVE:u8=4;
+
 /// Shell 里的播放状态副本（每帧从 SharedState 同步一次）。
 #[derive(Clone, Default)]
 pub struct Snapshot {
+    pub path_flags:u8,
     pub media: Option<Arc<MediaMeta>>,
     pub playing: bool,
     pub ended: bool,

@@ -3,3 +3,7 @@
 # (the Windows default) that would otherwise mark the whole tree stale.
 # Binaries are auto-detected and left untouched.
 * text=auto eol=lf
+r3rust/player/assets/**/*.rgb binary
+r3rust/player/assets/**/*.tile binary
+r3rust/player/assets/**/*.mask binary
+r3rust/tools/fb_now.raw binary

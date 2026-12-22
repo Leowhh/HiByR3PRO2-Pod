@@ -12,7 +12,7 @@ sleep 3
 inj 152 414 152 414 60 1 60
 sleep 13
 inj 196 171 196 171 60 1 60
-sleep 1.5
+sleep 2
 i=0
 while [ $i -lt 18 ]; do
   if [ $((i % 2)) -eq 0 ]; then
@@ -20,7 +20,7 @@ while [ $i -lt 18 ]; do
   else
     inj 240 240 240 540 280 14 40
   fi
-  sleep 0.84
+  sleep 1
   i=$((i + 1))
 done
 echo "TOUCH_DONE" >> "$LOG"

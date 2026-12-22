@@ -13,18 +13,18 @@ inj 152 414 152 414 60 1 60
 # Wait for full library publication before opening search.
 sleep 10
 inj 428 86 428 86 60 1 60
-sleep 0.7
+sleep 1
 # Switch the on-screen keyboard from Chinese composition to English.
 inj 40 659 40 659 60 1 60
-sleep 0.4
+sleep 1
 inj 130 543 130 543 60 1 60
-sleep 0.35
+sleep 1
 inj 102 601 102 601 60 1 60
-sleep 0.35
+sleep 1
 inj 33 485 33 485 60 1 60
-sleep 0.7
+sleep 1
 inj 421 657 421 657 60 1 60
-sleep 1.2
+sleep 2
 i=0
 while [ $i -lt 16 ]; do
   if [ $((i % 2)) -eq 0 ]; then
@@ -32,7 +32,7 @@ while [ $i -lt 16 ]; do
   else
     inj 240 240 240 540 280 14 40
   fi
-  sleep 0.84
+  sleep 1
   i=$((i + 1))
 done
 echo "TOUCH_DONE" >> "$LOG"

@@ -1,0 +1,19 @@
+/* 主屏图标底座与玻璃层 */
+/* Each tile keeps the original layout box. Art, glass and hands are inert. */
+.glyph{position:relative;isolation:isolate;flex:none;display:inline-flex;justify-content:center;align-items:center;height:56px;width:56px;border-radius:29%;color:white}
+.glyph:before,.glyph:after{content:"";position:absolute;inset:0;pointer-events:none;background-size:100% 100%;background-repeat:no-repeat}
+.glyph:before{z-index:-1;background-color:var(--solid,var(--ink));opacity:.946;-webkit-mask:var(--cut) center/100% 100%;mask:var(--cut) center/100% 100%}
+.glyph:after{background-image:var(--fg,none)}
+.glyph .tileHands{position:absolute;inset:0;width:100%;height:100%;z-index:1;pointer-events:none;overflow:visible}
+.glyph>.pinArt{overflow:hidden;-webkit-mask:var(--cut) center/100% 100%;mask:var(--cut) center/100% 100%}
+.glyph[data-finish="0"]:before{background:#e6eeff07;opacity:1;-webkit-backdrop-filter:blur(6px) saturate(1.22);backdrop-filter:blur(6px) saturate(1.22)}
+.glyph[data-finish="0"]{box-shadow:0 2px 4px -1px #040f292b,0 5px 12px -4px #06132629}
+.glyph[data-finish="1"]:before,.glass1 .glyph:not([data-art]):before{background:#43577291;backdrop-filter:blur(9px) saturate(1.3);-webkit-backdrop-filter:blur(9px) saturate(1.3)}
+.glyph[data-finish="2"]:before,.glass2 .glyph:not([data-art]):before{opacity:1}
+.desktop .homeDots{bottom:13px;height:32px;z-index:3}
+.desktop .homeDots button{width:26px;height:32px}
+.desktop .homeDots button:after{width:6px;height:6px;background:#fffa;box-shadow:0 1px 3px #0006;transition:width .18s}
+.desktop .homeDots button.on:after{width:14px;background:white}
+@media(max-width:725px) and (min-width:591px){#views button{min-width:47px;padding:0 4px}}
+@media(max-width:353px) and (orientation:portrait){#views button{padding:0 1px;font-size:10px}.flatBtn,.iconBtn{width:35px}}
+@media(max-height:600px) and (orientation:landscape){#views button{height:clamp(26px,10dvh,40px)}}

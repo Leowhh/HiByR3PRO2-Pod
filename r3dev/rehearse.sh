@@ -1,21 +1,20 @@
 #!/bin/sh
-# Offline rehearsal of out/r3proii.upt inside the r3dev image (needs qemu-mipsel):
-#   docker run --rm -v <project>:/in r3dev sh /in/r3dev/rehearse.sh [stock.zip]
-# 1. runs overlay/etc/init.d/S91r3dev under the STOCK MIPS BusyBox with a fake /proc/mounts
-# 2. runs the stock recovery updater (rootfs2 /etc/ota_bin/local_ota_update.sh) against the
-#    package with fake MTD tools, then checks the kernel/rootfs land byte-identical and the
-#    ota partition flips to ota:kernel.
-#
+# Offline rehearsal of the RGB666 release against the factory recovery.
+# Run in the r3dev image, with the project mounted read-only at /in:
+#   docker run --rm --network none -v <project>:/in:ro r3dev sh /in/r3dev/rehearse.sh [stock.zip|recovery.bin]
 # qemu-mipsel -L resolves guest absolute paths sysroot-first, falling back to the host. So
 # files that exist in the recovery sysroot (/etc, /tmp) are edited there, while /fake, /pkg and
 # /dev/mtdN exist only on the host and are opened as-is. The one device-fs read the scripts
 # make, /proc/mtd, is redirected to /fake/mtd (qemu pins /proc to the host's); everything else
 # runs unmodified.
 
+[ -f /.dockerenv ] && [ ! -e /work ] && [ ! -e /fake ] || exit 99
+for n in 0 1 2 3 4 5 6; do [ ! -e "/dev/mtd$n" ] || exit 99; done
 HERE=$(cd "$(dirname "$0")" && pwd)
-STOCK_ZIP=${1:-/in/HiBy_R3PROII_1.6_202611191824.zip}
+RECOVERY=${1:-/in/HiBy_R3PROII_1.6_202611191824.zip}
 STOCK_SHA256=6d82d92518361ebcc82d6df00ca89449b7de8ee6badd2c60a88bb5534f59b00f
-OUT=$HERE/out
+RECOVERY_SHA256=6bc14636e5166acb9a321599ad89516759dc14cd62a1187ae5650517dc86a8e1
+OUT=$HERE/out/display147/single
 WORK=/work
 
 fail() { echo "ERROR: $*" >&2; exit 1; }
@@ -25,16 +24,24 @@ md5_of() { md5sum < "$1" | cut -d" " -f1; }
 command -v qemu-mipsel >/dev/null 2>&1 || fail "qemu-mipsel not installed (apk add qemu-mipsel)"
 
 step "unpacking the stock recovery rootfs and the built package"
-rm -rf "$WORK" /fake
-mkdir -p "$WORK/stock" "$WORK/rec"
-[ "$(sha256sum < "$STOCK_ZIP" | cut -d" " -f1)" = "$STOCK_SHA256" ] || fail "not the stock HiBy R3 PRO II 1.6 zip"
-unzip -q -o "$STOCK_ZIP" '*_burn.zip' -d "$WORK/stock"
-unzip -q -o "$WORK"/stock/*_burn.zip 'images/rootfs2.squashfs' 'images/kernel.bin' -d "$WORK/stock/burn"
-unsquashfs -processors 4 -d "$WORK/rec" "$WORK/stock/burn/images/rootfs2.squashfs" >/dev/null 2>&1
-xorriso -osirrox on -indev "$OUT/r3proii.upt" -extract / /fake/pkg >/dev/null 2>&1
+(cd "$OUT" && sha256sum -c SHA256SUMS) || fail "release checksum mismatch"
+unsquashfs -cat "$OUT/rootfs.squashfs" usr/lib/lyra666/r3player.bin | grep -aFq LYRA_R3PROII_XRGB8888_V1 || fail "missing RGB666 player"
+mkdir -p "$WORK/stock" || exit 1
+case "$(sha256sum < "$RECOVERY" | cut -d' ' -f1)" in
+    "$STOCK_SHA256")
+        unzip -q "$RECOVERY" '*_burn.zip' -d "$WORK/stock" || exit 1
+        unzip -q "$WORK"/stock/*_burn.zip 'images/rootfs2.squashfs' -d "$WORK/stock/burn" || exit 1
+        RECOVERY=$WORK/stock/burn/images/rootfs2.squashfs ;;
+    "$RECOVERY_SHA256") ;; # Verified, read-only recovery partition dump.
+    *) fail "unknown HiBy R3 PRO II 1.6 recovery input" ;;
+esac
+unsquashfs -processors 4 -d "$WORK/rec" "$RECOVERY" bin sbin lib usr etc tmp >/dev/null || exit 1
+xorriso -osirrox on -indev "$OUT/r3proii.upt" -extract / /fake/pkg >/dev/null 2>&1 || exit 1
+cat /fake/pkg/ota_v0/xImage.0* > "$WORK/kernel.bin" || exit 1
+[ "$(md5_of "$WORK/kernel.bin")" = a4ce11afdb804b3c79e9007c28f4d241 ] || fail "unexpected kernel"
 
 # Device environment at host paths the guest can open directly.
-mkdir -p /fake/bin /fake/card/.r3dev
+mkdir -p /data /fake/bin
 for n in 0 1 2 3 4 5 6; do : > "/dev/mtd$n"; done
 
 # qemu-mipsel -L resolves guest absolute paths sysroot-first with a host fallback. /etc and /tmp
@@ -46,35 +53,7 @@ sed -i 's|cat /proc/mtd|cat /fake/mtd|' "$WORK/rec"/etc/ota_bin/ota_utils.sh "$W
 # A host copy at the same absolute path lets the child writers (simple linear scripts) launch.
 cp -a "$WORK/rec/etc/ota_bin" /etc/ota_bin
 
-# --- step 1: the SD-card boot hook under the stock MIPS BusyBox -----------------------------
-step "hook: S91r3dev (stock MIPS BusyBox, fake /proc/mounts)"
-: > /fake/mounts
-printf 'echo hook-ran\n' > /fake/card/.r3dev/init.sh
-sed -e 's|/proc/mounts|/fake/mounts|' -e 's|sleep 3|sleep 1|' \
-    "$HERE/overlay/etc/init.d/S91r3dev" > /fake/S91r3dev
-
-( qemu-mipsel -L "$WORK/rec" "$WORK/rec/bin/busybox" sh /fake/S91r3dev start ) &
-sleep 2
-[ -e /fake/card/.r3dev/init.log ] && fail "hook ran with no card mounted"
-
-printf '/dev/mmcblk0p1 /fake/card vfat rw 0 0\n' > /fake/mounts
-sleep 2
-[ "$(cat /fake/card/.r3dev/init.log 2>/dev/null)" = "hook-ran" ] \
-    || fail "hook did not run once the card was mounted: $(cat /fake/card/.r3dev/init.log 2>/dev/null)"
-: > /fake/card/.r3dev/init.log
-sleep 2
-[ -s /fake/card/.r3dev/init.log ] && fail "hook ran twice for the same mount"
-
-: > /fake/mounts
-sleep 2
-printf '/dev/mmcblk0p1 /fake/card vfat rw 0 0\n' > /fake/mounts
-sleep 2
-[ "$(cat /fake/card/.r3dev/init.log 2>/dev/null)" = "hook-ran" ] \
-    || fail "hook did not re-run after the card was remounted"
-echo "   idle without a card, runs once per mount, re-runs after remount"
-
-# --- step 2: the stock recovery updater on the package, fake MTD tools ----------------------
-step "updater: local_ota_update.sh (rootfs2) on out/r3proii.upt"
+step "updater: local_ota_update.sh (rootfs2) on the RGB666 release"
 
 # Fake MTD tools: the scripts need mtdinfo (size line), flash_erase (erase), nandwrite
 # (stream -> partition), nanddump (first 256 bytes). They resolve /dev/mtdN to /fake/mtdN.
@@ -107,7 +86,7 @@ case "$(basename "$dev")" in
   mtd3) size=5242880;  blocks=40;;
   mtd4) size=25165824; blocks=192;;
   mtd5) size=524288;   blocks=4;;
-  mtd6) size=67108864; blocks=512;;
+  mtd6) size=47185920; blocks=360;;
   *)    size=0;        blocks=0;;
 esac
 echo "Name:                           $(basename "$dev")"
@@ -120,15 +99,15 @@ chmod 0755 /fake/bin/*
 # Partition layout from the burn config; the ota slot starts at kernel2.
 cat > /fake/mtd <<'EOF'
 dev:    size   erasesize  name
-mtd0: 00080000 00020000 "boot"
+mtd0: 00080000 00020000 "uboot"
 mtd1: 00500000 00020000 "kernel"
 mtd2: 02d00000 00020000 "rootfs"
 mtd3: 00500000 00020000 "kernel2"
 mtd4: 01800000 00020000 "rootfs2"
 mtd5: 00080000 00020000 "ota"
-mtd6: 20000000 00020000 "userdata"
+mtd6: 02d00000 00020000 "userdata"
 EOF
-: > /fake/mtd0 /fake/mtd1 /fake/mtd2 /fake/mtd3 /fake/mtd4 /fake/mtd6
+for n in 0 3 4 6; do echo intact >"/fake/mtd$n"; done
 printf '%-256s' 'ota:kernel2' > /fake/mtd5
 
 env PATH="/fake/bin:/usr/sbin:/sbin:/usr/bin:/bin" \
@@ -138,14 +117,15 @@ rc=$?
 tail -n 20 "$WORK/updater.log"
 [ "$rc" = 0 ] || fail "updater exited $rc (see $WORK/updater.log)"
 
-[ "$(md5_of /fake/mtd1)" = "$(md5_of "$WORK/stock/burn/images/kernel.bin")" ] \
+for n in 0 3 4 6; do echo intact | cmp - "/fake/mtd$n" || fail "unexpected write to mtd$n"; done
+cmp /fake/mtd1 "$WORK/kernel.bin" \
     || fail "kernel partition does not match the stock kernel"
-[ "$(md5_of /fake/mtd2)" = "$(md5_of "$OUT/rootfs.squashfs")" ] \
+cmp /fake/mtd2 "$OUT/rootfs.squashfs" \
     || fail "rootfs partition does not match the built rootfs"
-case "$(head -c 12 /fake/mtd5)" in
-    ota:kernel*) ;;
+case "$(head -c 12 /fake/mtd5 | tr -d '\000\377 \n')" in
+    ota:kernel) ;;
     *) fail "ota slot was not flipped to ota:kernel: $(head -c 12 /fake/mtd5)" ;;
 esac
 
 step "done"
-echo "   hook runs once per mount; updater flashed kernel+rootfs byte-identical and set ota:kernel"
+echo "   updater flashed kernel+rootfs byte-identical and set ota:kernel"

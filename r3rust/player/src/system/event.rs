@@ -6,8 +6,7 @@ use std::collections::VecDeque;
 use std::io::Write;
 use std::sync::{Mutex, OnceLock};
 
-/// 落盘路径。与 ui.conf、preferences-v1.txt 同在 /usr/data/r3dev 下。
-pub const LOG: &str = "/usr/data/r3dev/events.log";
+pub(crate) use crate::services::storage::EVENTS as LOG;
 /// 内存里保留的条数。UI 只显示最近的几条，旧记录留在日志文件里。
 const CAP: usize = 256;
 /// 同一条事件在窗口内合并成一行。挂载与电源每 2 秒采样一次，

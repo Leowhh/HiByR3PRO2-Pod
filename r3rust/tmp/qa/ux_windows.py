@@ -12,7 +12,7 @@ import json
 import statistics
 from pathlib import Path
 
-PERIOD_US = 16129
+PERIOD_US = 1_000_000 // 60
 
 
 def pct(values, p):
@@ -96,8 +96,11 @@ def analyze(rows, period=PERIOD_US):
         "over_period": over_period,
         "over_33ms": over_33,
         "over_50ms": over_50,
-        "strict_frame_pass": len(intervals) >= 300 and over_period == 0,
-        "strict_latency_pass": bool(latencies) and pct(latencies, 95) <= 32000 and max(latencies) <= 50000,
+        "strict_frame_pass": None,
+        "strict_latency_pass": None,
+        "diagnostic_only": True,
+        "frame_thresholds_only": len(intervals) >= 300 and over_period == 0,
+        "latency_thresholds_only": bool(latencies) and pct(latencies, 95) <= 32000 and max(latencies) <= 50000,
         "per_gesture": per_gesture,
     }
 

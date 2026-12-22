@@ -1,19 +1,24 @@
 #!/usr/bin/env python3
 """r3player 逐帧采集自动化：截图定位入口 -> 点击进入曲库 -> 滚动 -> 拉取 CSV。
 
-不修改播放器源码，只使用设备已有 qa-evinj 与 R3_UXPROBE 导出。
+使用设备已有 qa-evinj、fb-read 和 R3_UXPROBE 导出。
+fb-read 需在重启后仍可用，路径可通过 R3_QA_FB_READ 指定。
 用法：python qa-auto-collect.py <输出目录>
 """
 import csv
+import os
+import shlex
 import statistics
 import subprocess
 import sys
 import time
 from pathlib import Path
 
+from fb_layout import PAGE_BYTES, capture_ok, rgb_at
+
 ADB = r"C:\Program Files (x86)\pcsuite\adb_41\adb.exe"
 EVINJ = "/usr/data/r3dev/qa-evinj"
-W, H = 480, 720
+FB_READ = os.getenv("R3_QA_FB_READ") or "/usr/data/r3dev/fb-read"
 
 
 def adb(*args, timeout=60):
@@ -46,28 +51,23 @@ def wait_shell(limit=90):
 
 
 def dump_rgb(outdir, tag, tries=8):
-    """抓一帧 RGB565；adb shell 间歇性 closed，必须校验远端字节数后重试。"""
+    """抓取当前显示的 XRGB8888 页，拒绝未完成的截屏与旧文件。"""
     local = Path(outdir) / f"fb-{tag}.raw"
-    for i in range(tries):
-        shell("sync; sleep 1; dd if=/dev/fb0 of=/tmp/qa-fb.raw bs=1024 count=675 2>/dev/null; echo DONE")
-        size = shell("wc -c < /tmp/qa-fb.raw 2>/dev/null").strip()
-        if size.isdigit() and int(size) == W * H * 2:
-            adb("pull", "/tmp/qa-fb.raw", str(local), timeout=60)
-            data = local.read_bytes()
-            if len(data) == W * H * 2:
+    remote = "/tmp/qa-fb.raw"
+    for _ in range(tries):
+        info = shell(f"sync; sleep 1; {shlex.quote(FB_READ)} {remote}")
+        if capture_ok(info):
+            partial = local.with_suffix(".raw.part")
+            partial.unlink(missing_ok=True)
+            adb("pull", remote, str(partial), timeout=60)
+            if partial.is_file() and partial.stat().st_size == PAGE_BYTES:
+                data = partial.read_bytes()
+                partial.replace(local)
                 return data
+            partial.unlink(missing_ok=True)
         time.sleep(1)
         subprocess.run([ADB, "reconnect", "device"], capture_output=True, timeout=30)
     return None
-
-
-def px(data, x, y):
-    i = (y * W + x) * 2
-    v = data[i] | (data[i + 1] << 8)
-    r = (v >> 11) & 0x1F
-    g = (v >> 5) & 0x3F
-    b = v & 0x1F
-    return r * 255 // 31, g * 255 // 63, b * 255 // 31
 
 
 def is_red(c):
@@ -79,7 +79,7 @@ def find_music_row(data):
     """在左侧图标列找最上方的红色图标行，返回其中心 y。"""
     rows = []
     for y in range(100, 660):
-        hits = sum(1 for x in range(28, 96, 4) if is_red(px(data, x, y)))
+        hits = sum(1 for x in range(28, 96, 4) if is_red(rgb_at(data, x, y)))
         if hits >= 6:
             rows.append(y)
     if not rows:
@@ -97,7 +97,7 @@ def find_music_row(data):
 
 def in_library(data):
     """曲库页左侧有红色播放三角（约 40,212），抽屉页该处是橙色听书图标。"""
-    hits = sum(1 for x in range(20, 110, 3) for y in range(196, 232, 3) if is_red(px(data, x, y)))
+    hits = sum(1 for x in range(20, 110, 3) for y in range(196, 232, 3) if is_red(rgb_at(data, x, y)))
     return hits >= 12
 
 

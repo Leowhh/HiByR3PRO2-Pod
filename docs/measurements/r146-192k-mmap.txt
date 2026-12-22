@@ -1,0 +1,33 @@
+1.0.0.146: normal scheduler, UI nice -12 rc=0
+1.0.0.146: selected track index=3427
+audio: nonblock=false
+audio: open hw:0,0 rc=0
+audio: access=0 format=6 period=4096 buffer=32768 start=16384
+audio: hw_params_any rc=0
+audio: set_access(0) rc=0
+audio: set_format(6) rc=0
+audio: set_channels(2) rc=0
+audio: set_rate_near(192000) rc=0 -> 192000
+audio: set_period_near(4096) rc=0 -> 4096
+audio: set_buffer_near(32768) rc=0 -> 32768
+audio: hw_params rc=0
+audio: negotiated format=6 rate=192000 channels=2
+audio: negotiated period=4096 buffer=32768
+audio: sw_params_current rc=0
+audio: set_avail_min(1) rc=0
+audio: set_start_threshold(16384) rc=0
+audio: set_stop_threshold(32768) rc=0
+audio: sw_params rc=0
+audio: prepare rc=0 state=2
+audio: mixer initialized
+audio: DSP rate=192000 type=1 active_bands=16 preamp_mdb=-3100
+audio: S24_LE samples=2048 low8_in=2043 low8_out=0 volume=0 eq=false
+audio: write ok frames=1024 state=2
+audio: state=2 delay=16384 rc=0 written=16384
+audio: start rc=0 state=3
+wave: 70 bins in 5569ms
+audio: parked drain=0 prepare=0 at=12452864
+uxframes exported path=/tmp/qa146/frames.csv rows=1766 dropped_after_cap=0
+audio: longest writer gap 71313us
+audio: summary rate=192000 buffer=32768 min_queued=Some(9600) boosts=2 xruns=0
+audio: finished

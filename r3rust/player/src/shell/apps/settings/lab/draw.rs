@@ -1,18 +1,20 @@
+use crate::canvas::Pixel;
 use super::*;
 pub(super) struct Ink<'a, 'b> {
+    switches: &'a mut switches::Switches,
     pub c: &'a mut Canvas<'b>,
     pub f: &'a mut Text,
-    pub bg: u16,
-    pub card: u16,
-    pub fg: u16,
-    pub dim: u16,
-    pub button: u16,
-    pub edge: u16,
-    pub hot: u16,
+    pub bg: Pixel,
+    pub card: Pixel,
+    pub fg: Pixel,
+    pub dim: Pixel,
+    pub button: Pixel,
+    pub edge: Pixel,
+    pub hot: Pixel,
 }
 // Fractional coverage at both edges of a connected 2px stroke. Avoids
 // small sawteeth from rounding the dB response to a row at each sample.
-fn stroke(c: &mut Canvas, x: i32, y: i32, xx: i32, yy: i32, ink: u16) {
+fn stroke(c: &mut Canvas, x: i32, y: i32, xx: i32, yy: i32, ink: Pixel) {
     let swap = (yy - y).abs() > (xx - x).abs();
     let (a, b, t, u) = if swap { (y, yy, x, xx) } else { (x, xx, y, yy) };
     let d = (b - a).abs().max(1);
@@ -33,41 +35,32 @@ fn stroke(c: &mut Canvas, x: i32, y: i32, xx: i32, yy: i32, ink: u16) {
     }
 }
 impl Ink<'_, '_> {
-    pub fn label(&mut self, x: i32, y: i32, s: &str, size: i32, col: u16) {
+    pub fn label(&mut self, x: i32, y: i32, s: &str, size: i32, col: Pixel) {
         self.f
             .draw(self.c, x, y + size * 28 / 100, s, size as f32, col, 255)
     }
-    pub fn center(&mut self, x: i32, y: i32, s: &str, size: i32, col: u16) {
+    pub fn center(&mut self, x: i32, y: i32, s: &str, size: i32, col: Pixel) {
         let w = self.f.width(s, size as f32);
         self.label(x - w / 2, y, s, size, col)
     }
-    pub fn right(&mut self, x: i32, y: i32, s: &str, size: i32, col: u16) {
+    pub fn right(&mut self, x: i32, y: i32, s: &str, size: i32, col: Pixel) {
         let w = self.f.width(s, size as f32);
         self.label(x - w, y, s, size, col)
     }
-    pub fn heavy(&mut self, x: i32, y: i32, s: &str, size: i32, col: u16) {
+    pub fn heavy(&mut self, x: i32, y: i32, s: &str, size: i32, col: Pixel) {
         bold(self.f, self.c, x, y + size * 28 / 100, s, size as f32, col)
     }
-    pub fn title(&mut self, x: i32, y: i32, s: &str, size: i32, col: u16) {
+    pub fn title(&mut self, x: i32, y: i32, s: &str, size: i32, col: Pixel) {
         let w = self.f.width(s, size as f32);
         self.heavy(x - w / 2, y, s, size, col)
     }
-    pub fn pill(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, col: u16) {
+    pub fn pill(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, col: Pixel) {
         self.c.rrect(x, y, w, h, r, col)
     }
-    pub fn switch(&mut self, x: i32, y: i32, on: bool) {
-        self.pill(
-            x - 32,
-            y - 18,
-            64,
-            36,
-            18,
-            if on { self.hot } else { self.button },
-        );
-        self.c
-            .circle_aa(x + if on { 14 } else { -14 }, y, 15, rgb(244, 244, 244))
+    pub fn switch(&mut self, key: S, x: i32, y: i32, on: bool) {
+        self.switches.small(self.c, key, x, y, on, self.button, self.hot);
     }
-    pub fn down(&mut self, x: i32, y: i32, col: u16) {
+    pub fn down(&mut self, x: i32, y: i32, col: Pixel) {
         self.c.line(x - 6, y - 3, x, y + 3, 2, col);
         self.c.line(x, y + 3, x + 6, y - 3, 2, col)
     }
@@ -113,20 +106,20 @@ impl Ink<'_, '_> {
         if param {
             // Shade down to the lower bound before stroking, never paint over
             // the lower edge of the response or the second channel.
-            // RGB565 gives the fill only a few red codes. Mix neighbouring
-            // codes with a small ordered pattern anchored to screen pixels.
-            let base = blend565(self.bg, self.card, 160);
-            let ramp: Vec<[u16; 4]> = (0..span * 2)
+            // Anchor ordered rounding to the screen to keep the gradient
+            // stable as the curve moves.
+            let base = blend_pixel(self.bg, self.card, 160);
+            let ramp: Vec<[Pixel; 4]> = (0..span * 2)
                 .map(|j| {
                     let a = (span * 2 - j) * 96 / (2 * span);
                     std::array::from_fn(|i| {
                         let bias = [0, 128, 192, 64][i];
-                        let ch = |v: u16, m: u16| {
-                            let l = ((base >> v) & m) as i32;
-                            let r = ((self.hot >> v) & m) as i32;
-                            ((l * (256 - a) + r * a + bias) >> 8) as u16
+                        let ch = |shift: u32| {
+                            let l = ((base >> shift) & 255) as i32;
+                            let r = ((self.hot >> shift) & 255) as i32;
+                            ((l * (256 - a) + r * a + bias) >> 8) as u32
                         };
-                        (ch(11, 31) << 11) | (ch(5, 63) << 5) | ch(0, 31)
+                        rgb(ch(16), ch(8), ch(0))
                     })
                 })
                 .collect();
@@ -149,7 +142,7 @@ impl Ink<'_, '_> {
         for ch in 0..=usize::from(curve.split) {
             let color = if ch == 1 { rgb(62, 153, 255) } else { self.hot };
             let color = if shade {
-                blend565(self.card, color, 105)
+                blend_pixel(self.card, color, 105)
             } else {
                 color
             };
@@ -169,7 +162,8 @@ impl Ink<'_, '_> {
     }
 }
 impl Lab {
-    pub(in super::super) fn draw(&self, h: &Shell, c: &mut Canvas, f: &mut Text) {
+    pub(in super::super) fn draw(&self, h: &Shell, c: &mut Canvas, f: &mut Text, switches: &mut switches::Switches) {
+        if self.popup != Popup::None { switches.release(); }
         let dark = h.th.dark;
         let graphic = matches!(self.mode, Ten | Five | Param);
         let bg = if dark {
@@ -210,9 +204,10 @@ impl Lab {
         } else {
             rgb(217, 218, 221)
         };
-        let edge = blend565(card, fg, 23);
+        let edge = blend_pixel(card, fg, 23);
         c.fill(bg);
         let mut k = Ink {
+            switches,
             c,
             f,
             bg,
@@ -258,7 +253,7 @@ impl Lab {
     }
     fn five_page(&self, h: &Shell, k: &mut Ink) {
         k.label(24, 149, "启用五段均衡", 30, k.fg);
-        k.switch(424, 149, self.active(h) || self.editing);
+        k.switch("five", 424, 149, self.active(h) || self.editing);
         for (i, p) in eq::PRESETS.iter().enumerate() {
             let x = 24 + 147 * (i as i32 % 3);
             let y = 183 + 65 * (i as i32 / 3);
@@ -320,7 +315,7 @@ impl Lab {
         let w = k.f.width(&name, 28.);
         k.center(218, 149, &name, 30, k.fg);
         k.down(238 + w / 2, 149, k.fg);
-        k.switch(419, 149, self.enabled);
+        k.switch("tone", 419, 149, self.enabled);
         k.pill(18, 192, 444, 99, 24, k.card);
         k.label(
             35,
@@ -388,7 +383,7 @@ impl Lab {
         );
         let looping = h.prefs.audition.is_some();
         k.pill(328, 632, 134, 66, 21, if looping { k.hot } else { k.card });
-        let ink = if looping { 0xffff } else { k.fg };
+        let ink = if looping { crate::canvas::WHITE } else { k.fg };
         symbol(k.c, "repeat", 361, 665, ink);
         k.center(411, 665, "8 秒", 26, ink);
     }
@@ -404,7 +399,7 @@ impl Lab {
         let w = k.f.width(name, 24.);
         k.center(275, 156, name, 24, k.fg);
         k.down(293 + w / 2, 156, k.fg);
-        k.switch(411, 156, self.active(h) || self.editing);
+        k.switch("ten", 411, 156, self.active(h) || self.editing);
         k.pill(18, 202, 444, 120, 24, k.card);
         for y in [225, 300] {
             for j in (36..445).step_by(8) {
@@ -474,7 +469,7 @@ impl Lab {
             k.fg,
         );
         symbol(k.c, "right", 451, 148, k.dim);
-        k.pill(8, 178, 464, 266, 22, blend565(k.bg, k.card, 160));
+        k.pill(8, 178, 464, 266, 22, blend_pixel(k.bg, k.card, 160));
         for j in 0..=4 {
             k.c.rect(31, 204 + 48 * j, 418, 1, k.edge)
         }
@@ -567,7 +562,7 @@ impl Lab {
                 "试听草稿"
             },
             26,
-            if self.monitor { 0xffff } else { k.fg },
+            if self.monitor { crate::canvas::WHITE } else { k.fg },
         );
         k.pill(286, 627, 177, 66, 33, k.fg);
         k.title(374, 660, "应用", 27, k.bg);
@@ -582,7 +577,7 @@ impl Lab {
         let circle = unit_circle();
         for side in [-1, 1] {
             for n in 0..7 {
-                let ink = blend565(k.card, k.hot, (245 - n * 29) as u32);
+                let ink = blend_pixel(k.card, k.hot, (245 - n * 29) as u32);
                 let mut last = None;
                 for &(xx, yy) in circle {
                     let (u, v) = (xx * (99 + n * 10) / 4, yy * (57 + n * 15) / 4);
@@ -599,7 +594,7 @@ impl Lab {
         k.center(421, 224, "R", 24, k.hot);
         k.pill(20, 339, 440, 197, 24, k.card);
         k.label(38, 376, "声场扩展", 29, k.fg);
-        k.switch(410, 376, on);
+        k.switch("field", 410, 376, on);
         k.c.rect(39, 413, 421, 1, k.edge);
         symbol(k.c, "fieldPro", 54, 445, k.fg);
         k.label(85, 445, "立体声宽度", 28, k.fg);
@@ -660,7 +655,7 @@ impl Lab {
         k.c.rect(38, 555, 422, 1, k.edge);
         for (y, title, key) in [(517, "单声道", "mono"), (593, "交换左右声道", "swap")] {
             k.label(38, y, title, 29, k.fg);
-            k.switch(410, y, h.prefs.get(key) == 1);
+            k.switch(key, 410, y, h.prefs.get(key) == 1);
         }
     }
 }

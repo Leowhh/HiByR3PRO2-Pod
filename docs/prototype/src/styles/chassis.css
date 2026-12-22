@@ -1,0 +1,32 @@
+/* 机身外壳：边缘高光、拉丝与阴影 */
+/* An edge to catch the light, a clear body, and a softer shadow underneath. */
+#screen.isHome #status,#screen.isHome #grip{color:white;text-shadow:0 1px 4px #08102655}
+#screen.isHome #grip span{background:#fff;opacity:.84}
+.desktop,.behind{position:absolute;inset:0;isolation:isolate;overflow:hidden;color:white}
+.behind{background:linear-gradient(#17274950,#09162e05 34%,#08162d25 63%,#050d2475),var(--lake) center center/cover no-repeat;z-index:-1}
+.sky1{background:radial-gradient(135% 112% at -20% -16%,#f8faf4 10%,#63e0fb 37%,#1764c2 55%,transparent 55.6%),radial-gradient(119% 105% at 120% 126%,#0c2137 15%,#414f99 48%,#7973e2 55%,#f3b4ec 61%,#bbadff00 61.5%),linear-gradient(150deg,#182236 5%,#061b48 46%,#138ee6 68%,#cbeeff)}
+.sky1:after{content:"";position:absolute;inset:0;background:linear-gradient(163deg,#08132e57,#09173800 38%,#11132714 57%,#07132950)}
+.sky2{background:#10161e}.behind .glBack{position:absolute;inset:-38px;filter:blur(24px) saturate(1.55) brightness(.72);width:auto;height:auto;border-radius:0}
+.sky3{background:radial-gradient(ellipse 110% 75% at -15% 5%,#95a49a,#374845 53%,#142927 92%,transparent 93%),linear-gradient(157deg,#293330,#737f6d 49%,#171e1b 69%)}
+.sky4{background:linear-gradient(#0004,#0001 45%,#0006),var(--ownpic) center/cover}
+.frost{background:linear-gradient(145deg,#ffffff2b,transparent 47%,#ffffff12),#0c17344a;box-shadow:inset 0 1.1px .6px #fff9,inset 1px 0 .5px #fff4,inset -1px 0 1px #fff2,inset 0 -1px 1px #fff5,inset 1px -4px 7px #ffffff12,0 4px 12px #080d221d;backdrop-filter:saturate(150%) blur(14px);-webkit-backdrop-filter:saturate(150%) blur(14px)}
+.glassPlayer{position:absolute;left:14px;top:38px;width:292px;height:117px;border-radius:25px;display:flex;gap:13px;align-items:center;padding:13px 13px 16px}
+.glCover{width:84px;height:84px;border-radius:13px;overflow:hidden;flex:none;box-shadow:0 2px 9px #14092338}
+.glCover .sleeve{height:100%;width:100%;border-radius:inherit}
+.glMeta{position:relative;min-width:0;flex:1;align-self:stretch}
+.glTitle{display:flex;flex-direction:column;text-align:left;align-items:stretch;width:calc(100% - 28px);min-width:0;gap:2px;height:44px;text-shadow:0 1px 4px #1220362b}
+.glTitle strong{font-size:17.5px;line-height:22px;letter-spacing:-.5px;font-weight:670}
+.glTitle span{font-size:13px;font-weight:490;opacity:.87;line-height:17px;letter-spacing:-.12px}
+.glQueue{position:absolute;top:-3px;right:-10px;width:42px;height:45px;opacity:.88}
+.glTransport{display:flex;align-items:center;justify-content:space-between;margin:2px -1px 0 -7px}
+.glTransport button{width:46px;height:42px;filter:drop-shadow(0 1px 2px #07112836)}
+.glTransport .gPlay svg{width:26px;height:26px}
+.glProgress{position:absolute;left:24px;right:24px;height:3px;bottom:10px;background:#ffffff42;border-radius:8px;overflow:hidden;justify-content:flex-start}
+.glProgress i{height:100%;background:#fff;border-radius:6px}
+/* 在单屏范围内缩放桌面内容，避免缩小时露出相邻页。壁纸保持满屏。 */
+.homeContent{position:absolute;inset:0;overflow:clip;transform-origin:center}
+.desktop .homePages{top:40px;bottom:35px;width:max-content;z-index:1}
+.desktop .launch{display:grid;grid-template-columns:repeat(2,1fr);grid-template-rows:repeat(3,1fr);gap:4px 8px;padding:0 14px}
+.homeIcon{position:relative;display:flex;flex-direction:column;gap:5px;font-size:13px;font-weight:540;letter-spacing:.1px;line-height:17px;user-select:none}
+.homeIcon>span{text-shadow:0 1px 4px #041129c7,0 0 1px #0006}
+#screen .homeIcon.pressed,#screen .homeIcon:active{transform:scale(.91);opacity:.9}

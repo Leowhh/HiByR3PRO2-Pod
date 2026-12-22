@@ -71,6 +71,11 @@ Thumbs.db
 !/r3rust/tmp/qa/*.py
 !/r3rust/tmp/qa/*.md
 !/r3rust/tmp/qa/*.c
+!/r3rust/tmp/qa/fb_layout.h
 !/r3rust/tmp/qa/*.rs
 !/r3rust/tmp/qa/scene-*.txt
 !/r3rust/tmp/qa/stress20.txt
+
+# 交互原型：Vite 工程依赖与构建产物
+/docs/prototype/node_modules/
+/docs/prototype/dist/

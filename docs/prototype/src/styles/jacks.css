@@ -1,0 +1,67 @@
+/* 3.5 mm / 4.4 mm 接口示意 */
+/* The two analog jack sizes keep the same 43 px outer collar. */
+.portJack{
+ border-radius:50%;
+ background:conic-gradient(from 13deg,
+  #be7910,#efaf21 24deg,#ffed99 43deg,#e2a52e 58deg,
+  #aa6508 82deg,#ffcf3d 124deg,#c17a0b 150deg,#834404 179deg,
+  #e5a623 214deg,#ffe883 231deg,#dfa031 243deg,#ac670a 270deg,
+  #fac531 294deg,#fff0a4 317deg,#be7910);
+ box-shadow:inset 0 0 0 1px #fff1b762,inset 0 0 0 3px #63330042,0 0 0 1px #0008,0 2px 5px #0004
+}
+.portJack i{
+ height:30px;width:30px;border-radius:50%;
+ background:radial-gradient(circle at 50% 60%,#08090a 25%,#31291e 50%,#050506 54%,#493a21 70%);
+ box-shadow:inset 0 2px 3px 3px #000a,0 1px 1px #ffebb8a3,0 0 0 1px #3e2607
+}
+.balJack i{height:34px;width:34px}
+.bypassPro{opacity:1}
+.bypassPro>span{color:var(--muted)}
+#screen .proNotice{min-height:44px;text-align:left;margin:0;width:100%;padding:3px 5px;font-weight:500;color:var(--accent);gap:6px;font-size:13px}
+#screen .proInfo p{font-size:15px;line-height:1.52;margin:10px 2px 16px;text-align:left}
+#screen .dsdPanel{border:1px solid var(--line);border-radius:17px;margin-top:5px;padding:11px 15px 13px;background:linear-gradient(115deg,color-mix(in srgb,var(--accent) 11%,var(--group)),var(--group))}
+.dsdPanel>div:first-child{display:flex;justify-content:space-between;align-items:center;font-size:13px;line-height:24px;color:var(--muted)}
+.dsdPanel b{font-size:16px;font-weight:610;letter-spacing:-.24px;color:var(--fg);font-variant-numeric:tabular-nums}
+#screen .dsdPanel{padding:9px 10px}
+#screen .dsdPanel .tabs4{margin:6px 0 0;padding:2px;gap:2px;height:45px;background:var(--sBase)}
+#screen .dsdPanel .tabs4 button{font-size:14px;height:41px;min-height:41px;font-variant-numeric:tabular-nums}
+#screen .dsdPanel .tabs4 button[aria-pressed=true]{background:var(--control);color:var(--fg)}
+#screen .dsdPage .pSection{margin:10px 0}
+#screen .dsdPage .prefRow{min-height:47px}
+#screen .dsdPage .pSection p{margin:6px 7px;font-size:13px}
+#screen .levelsPage .pSection,.playFlowPage .pSection,.playUIPage .pSection,.soundPage .pSection{margin:8px 0 14px}
+#screen .soundPage .prefRow{min-height:49px}
+#screen .levelsPage .pSection h3,#screen .playFlowPage .pSection h3{margin-bottom:3px}
+#screen .soundPage .studioPlay,#screen .prefs .bar .studioPlay{background:transparent;color:var(--fg);width:44px;height:44px}
+#screen .prefs .bar .studioPlay svg{width:19px;height:19px}
+#screen .actions5 .trayList [data-act="playPrefs"]{grid-column:1/-1;display:flex;flex-direction:row;gap:8px;min-height:46px;height:46px}
+#screen .actions5 .trayList [data-act="playPrefs"] span{font-size:15px}
+#screen .actions5 .trayList [data-act="playPrefs"] svg{width:18px}
+
+
+#screen #saverScreen{display:block;position:absolute;inset:0;width:320px;height:480px;z-index:11;background:#050608;color:white;overflow:hidden;opacity:1;transform:none}
+#screen #saverScreen[hidden]{display:none}
+.idleScene{position:absolute;inset:0;isolation:isolate}
+.idleScene .idleWash{position:absolute;top:-20px;left:-105px;width:530px;height:530px;filter:blur(24px) brightness(.4);opacity:.82}
+.idleScene .idleArt{position:absolute;width:244px;height:244px;left:38px;top:107px;border-radius:13px;box-shadow:0 7px 33px #0006}
+.idleScene .idlePhoto{position:absolute;width:100%;height:100%;left:0;top:0;object-fit:cover}
+.idleScene.rotation:after{content:"";position:absolute;inset:0;background:linear-gradient(#0005,transparent 38%,transparent 67%,#0005)}
+.idleScene b{position:relative;display:block;font-size:42px;line-height:1.1;font-weight:540;letter-spacing:-1.8px;margin-top:29px;z-index:2;text-shadow:0 1px 9px #0003}
+.idleText{position:absolute;bottom:55px;width:100%;padding:0 21px;text-align:center;display:grid;grid-template-columns:minmax(0,1fr);gap:6px}
+.idleText strong{font-size:20px;font-weight:600}
+.idleText span{font-size:15px;opacity:.8}
+#saverScreen>small{position:absolute;bottom:17px;left:0;right:0;font-size:13px;font-weight:450;text-shadow:0 1px 4px #0008}
+#screen .idleSample{height:84px;width:100%;gap:13px;text-align:left;padding:12px}
+.idleSample>div{position:relative;width:46px;height:61px;border-radius:7px;overflow:hidden;flex:none}
+.idleSample>div .idleWash{display:none}
+.idleSample .idleArt,.idleSample img{width:61px;height:61px;position:absolute;left:50%;transform:translateX(-50%);object-fit:cover}
+.idleSample>span:nth-child(2){margin-right:auto;display:grid;gap:5px;font-size:16px}
+.idleSample b{font-weight:550}
+.idleSample small{font-size:13px;color:var(--pSub)}
+.idleSample>span:last-child{display:flex;align-items:center;color:var(--accent);font-size:15px;gap:6px}
+#screen .saverPage .pSection{margin-bottom:12px}
+#screen .saverPage .pSection p{line-height:1.52}
+@media(prefers-reduced-motion:no-preference){
+ .idleScene{animation:idleIn .65s ease-out}
+ @keyframes idleIn{from{opacity:.65}to{opacity:1}}
+}

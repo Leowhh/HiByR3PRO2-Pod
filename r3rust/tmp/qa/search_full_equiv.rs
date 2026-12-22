@@ -1,15 +1,16 @@
 //! Full-library song-view differential and cancellation checks.
-//! Host-only QA binary. Compile with rustc; no device code is linked.
+//! Host-only QA binary. Pass the host Cargo build's libc rlib to rustc via --extern.
 #![allow(dead_code, non_snake_case)]
 
-mod input_real {
-    #[path = "/in/player/src/shell/input/dict.rs"]
-    pub mod dict;
-    #[path = "/in/player/src/shell/input/pinyin.rs"]
-    pub mod pinyin;
-}
+#[path = "../../player/src/shell/input/dict.rs"]
+mod dict;
+#[path = "../../player/src/shell/input/pinyin.rs"]
+mod pinyin;
+#[path = "../../player/src/shell/telemetry.rs"]
+mod telemetry;
 
 mod shell {
+    pub(crate) use crate::telemetry;
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct Track {
         pub path: String,
@@ -30,7 +31,7 @@ mod shell {
     }
 
     pub mod input {
-        pub(crate) use crate::input_real::pinyin::{initial as pinyin_initial, initial_mask as pinyin_initial_mask, syllable as pinyin_syllable};
+        pub(crate) use crate::pinyin::{initial as pinyin_initial, initial_mask as pinyin_initial_mask, syllable as pinyin_syllable};
     }
 }
 
@@ -208,8 +209,10 @@ fn main() {
     let cancel = ViewCancel::new();
     let token = ViewCancel::key(7);
     cancel.restart(7);
+    assert!(!cancel.cancelled(token));
     assert!(compute_song_view(&tracks, "love", None, 1, Some((&cancel, 7))).is_some());
     cancel.restart(8);
+    assert!(cancel.cancelled(token));
     assert!(compute_song_view(&tracks, "love", None, 1, Some((&cancel, 7))).is_none());
     cancel.stop();
     assert!(cancel.stopped());

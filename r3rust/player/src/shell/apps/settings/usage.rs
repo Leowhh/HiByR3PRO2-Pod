@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    canvas::{blend565,rgb},
+    canvas::{blend_pixel,rgb},
     shell::{apps::{home::bold,icons::symbol},energy, timepiece},
 };
 
@@ -45,12 +45,12 @@ fn displayed_shares_sum_to_one_hundred() {
 }
 pub(super) fn chart(c:&mut Canvas,f:&mut Text,h:&Shell,y:i32) {
     let t=h.th;
-    let paper=if t.dark{rgb(30,30,34)}else{0xffff};
+    let paper=if t.dark{rgb(30,30,34)}else{crate::canvas::WHITE};
     let muted=if t.dark{rgb(169,170,177)}else{rgb(101,102,111)};
     let blue=if t.dark{rgb(56,163,255)}else{rgb(0,114,220)};
     let green=rgb(39,181,90);
-    let rim=blend565(paper,t.text,30);
-    let inactive=blend565(paper,t.text,96);
+    let rim=blend_pixel(paper,t.text,30);
+    let inactive=blend_pixel(paper,t.text,96);
     let p=&h.prefs;
     let latest=p.history.last().map(|v|v.0).into_iter().chain(p.activity.hours.keys().next_back().copied()).max();
     let today=latest.unwrap_or(0).div_euclid(24);
@@ -138,7 +138,7 @@ pub(super) fn chart(c:&mut Canvas,f:&mut Text,h:&Shell,y:i32) {
         let cy=top+41+81*j as i32;
         if j>0{c.rect(100,cy-41,362,1,rim)}
         c.rrect(36,cy-23,46,46,13,col);
-        symbol(c,ic,59,cy,0xffff);
+        symbol(c,ic,59,cy,crate::canvas::WHITE);
         f.draw(c,100,cy-1,label,22.,t.text,255);
         let n=totals.map_or(0,|a|a[i]);
         let w=(n as u64*194/sum.max(1) as u64)as i32;

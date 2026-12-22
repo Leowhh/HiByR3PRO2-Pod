@@ -14,7 +14,7 @@ pub fn read_only(device: &str) -> bool {
         "mmcblk1p1" | "mmcblk1" => "mmcblk1",
         _ => return false,
     };
-    let Ok(text) = fs::read_to_string("/usr/data/r3dev/card-guard-v1") else {return false};
+    let Ok(text) = crate::services::storage::read(crate::services::storage::CARD_GUARD) else {return false};
     let cid = fs::read_to_string(format!("/sys/block/{disk}/device/cid")).unwrap_or_default();
     protects(&text, cid.trim())
 }

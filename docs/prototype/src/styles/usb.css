@@ -1,0 +1,38 @@
+/* Type-C 与通用设置 */
+/* Type-C and general settings stay within the native 320 × 480 viewport. */
+#screen .general4Page .pList{padding:1px 13px 3px}
+#screen .general4Page .prefRow{height:47px;min-height:47px}
+#screen .general4Page .pSection{margin:0 0 14px}
+#screen .general4Page .pSection:first-child{margin-top:6px}
+#screen .general4Page .pSection:last-child{margin-bottom:0}
+.cellStatus{display:inline-flex;gap:3px;align-items:center;vertical-align:middle;white-space:nowrap;font-variant-numeric:tabular-nums}
+.cellStatus svg{display:inline-block;flex:none}
+.cellStatus text{font-family:-apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif;font-variant-numeric:tabular-nums;text-shadow:none}
+#screen.isHome #status .cellStatus,.glance4 .lockedStatus .cellStatus{--cell-ink:#101114}
+.glance4.paperLight4:not(.timeCard4) .lockedStatus .cellStatus{--cell-ink:#fff}
+#status .conn svg{display:block;flex:none}
+#screen .usbPage .pList,#screen .ledPage .pList,#screen .batteryPage .pList{padding-bottom:5px}
+#screen .usbPage .pSection,#screen .ledPage .pSection,#screen .batteryPage .pSection{margin:0 0 13px}
+#screen .usbPage .pSection:first-child,#screen .ledPage .pSection:first-child,#screen .batteryPage .pSection:first-child{margin-top:6px}
+#screen .usbPage .pSection:last-child,#screen .ledPage .pSection:last-child,#screen .batteryPage .pSection:last-child{margin-bottom:0}
+#screen .usbPage .pSection p,#screen .ledPage .pSection p{margin-top:6px;line-height:1.5}
+#screen .usbPage .prefRow{min-height:46px}
+#screen .ioTabs .tabs4,#screen .sleepMode .tabs4{margin:0;padding:3px;background:var(--group)}
+#screen .ioTabs button,#screen .sleepMode .tabs4 button{height:44px;font-size:15px;color:var(--pSub);border-radius:13px}
+#screen .ioTabs button[aria-pressed=true],#screen .sleepMode .tabs4 button[aria-pressed=true]{color:var(--fg);background:color-mix(in srgb,var(--fg) 14%,var(--group));font-weight:620}
+#screen.light .ioTabs .tabs4,#screen.light .sleepMode .tabs4{background:#e1e1e6}
+#screen.light .ioTabs button[aria-pressed=true],#screen.light .sleepMode .tabs4 button[aria-pressed=true]{background:white;box-shadow:0 1px 3px #0002}
+.ioSocket{display:flex;align-items:center;background:linear-gradient(105deg,#6673f11d,transparent 73%),var(--group)}
+.ioSocket>button{justify-content:flex-start;min-width:0;text-align:left;gap:11px;height:64px;font-size:15px;padding:0 14px 0 12px}
+.ioSocket>button:first-child{flex:1}
+.ioSocket>button>i{display:grid;place-items:center;width:36px;height:36px;flex:none;border-radius:50%;background:#8170ff2b;color:#bbb3ff}
+.light .ioSocket>button>i{color:#624ada}
+.ioSocket>button>span{flex:1;min-width:0}
+.ioSocket>button:active,.lampMaster:active{background:var(--hit)}
+.ioSocket b,.ioSocket small{display:block;white-space:nowrap}
+.ioSocket b{font-weight:570;font-size:16px}
+.ioSocket small{font-size:13px;color:var(--pSub);margin-top:2px;font-weight:450}
+.ioSocket>button>svg{color:var(--rowArrow)}
+.ioSocket>button+button{padding:0;width:58px;flex-direction:column;justify-content:center;align-items:center;gap:0;position:relative}
+.ioSocket>button+button:before{content:"";position:absolute;left:0;width:1px;height:30px;background:var(--line)}
+.ioSocket>button+button svg,.ioSocket>button+button small{color:var(--accent)}

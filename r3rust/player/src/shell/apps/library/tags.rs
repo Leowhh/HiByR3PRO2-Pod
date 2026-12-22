@@ -1,132 +1,103 @@
-//! Read only the bounded tag blocks needed for library facets, on demand.
-//! Never walk the card or decode cover images on the touch thread.
-use super::*;
+//! The window borrows the catalog's immutable groups. Polling never takes a
+//! database lock and closing the window does not cancel the shared index.
+use super::Shell;
+use crate::services::library::database::{self, Facets, Groups};
 use std::{
     collections::BTreeMap,
-    fs::File,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{Arc, Weak},
 };
 pub(super) const FACETS: [&str; 5] = ["音乐流派", "年代与年份", "作曲家", "高解析度", "音频格式"];
-use crate::metadata::Tags;
-pub(super) type Groups = Vec<(String, Vec<usize>)>;
-type Results = [Groups; 4];
+
 #[derive(Default)]
 pub(super) struct Index {
-    pub data: Option<Results>,
-    pub formats: Groups,
+    pub data: Option<Arc<Facets>>,
+    formats: Groups,
     pub failed: bool,
-    pub rx: Option<crate::ui_sync::UiReceiver<Option<Results>>>,
-    stop: Arc<AtomicBool>,
-}
-impl Drop for Index {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-    }
+    source: Weak<database::Index>,
+    waiting: bool,
 }
 impl Index {
     pub fn start(&mut self, h: &Shell, k: usize) {
+        let index = &h.catalog.index;
+        let source = Arc::downgrade(index);
+        if !self.source.ptr_eq(&source) {
+            *self = Self {
+                source,
+                ..Self::default()
+            };
+        }
+        if let Some(groups) = index.facets.get() {
+            self.data = Some(groups.clone());
+            self.waiting = false;
+            self.failed = false;
+            self.formats = Vec::new();
+            return;
+        }
         if k == 4 {
+            // Before the first scan finishes, formats need no tag I/O.
             if self.formats.is_empty() {
                 let mut formats = BTreeMap::<String, Vec<usize>>::new();
                 for (i, t) in h.tracks.iter().enumerate() {
-                    formats
-                        .entry(if t.ext.is_empty() {
-                            "未知格式".into()
-                        } else {
-                            t.ext.to_ascii_uppercase()
-                        })
-                        .or_default()
-                        .push(i)
+                    let key = if t.ext.is_empty() {
+                        "未知格式".into()
+                    } else {
+                        t.ext.to_ascii_uppercase()
+                    };
+                    formats.entry(key).or_default().push(i);
                 }
                 self.formats = formats.into_iter().collect();
             }
             return;
         }
-        if self.data.is_some() || self.rx.is_some() {
+        if self.waiting {
             return;
         }
-        self.failed = false;
-        let (tx, rx) = crate::ui_sync::channel(8);
-        let tracks = h.tracks.clone();
-        self.stop = Arc::new(AtomicBool::new(false));
-        let stop = self.stop.clone();
-        self.rx = Some(rx);
-        if std::thread::Builder::new()
-            .name("music-tags".into())
-            .spawn(move || {
-                #[cfg(target_os = "linux")]
-                unsafe {
-                    libc::nice(15);
-                }
-                let mut maps: [BTreeMap<String, Vec<usize>>; 4] = Default::default();
-                let mut last = "";
-                let mut t = Tags::default();
-                for (i, tr) in tracks.iter().enumerate() {
-                    if stop.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    if last != tr.path {
-                        last = &tr.path;
-                        t = Tags::default();
-                        if let Ok(f) = File::open(last) {
-                            t.read(f);
-                        }
-                    }
-                    for (m, v) in maps.iter_mut().zip([&t.genre, &t.year, &t.composer]) {
-                        m.entry(if v.is_empty() {
-                            "未标注".into()
-                        } else {
-                            v.clone()
-                        })
-                        .or_default()
-                        .push(i)
-                    }
-                    if let Some(label) = t.high_resolution(&tr.ext) {
-                        maps[3].entry(label).or_default().push(i);
-                    }
-                    if i % 24 == 23 {
-                        std::thread::sleep(std::time::Duration::from_millis(8))
-                    }
-                }
-                let mut groups = maps.map(|m| m.into_iter().collect::<Groups>());
-                for (n, g) in groups.iter_mut().enumerate() {
-                    if n == 1 {
-                        g.reverse();
-                    }
-                    if let Some(i) = g.iter().position(|p| p.0 == "未标注") {
-                        let unknown = g.remove(i);
-                        g.push(unknown)
-                    }
-                }
-                let _ = tx.send(Some(groups));
-            })
-            .is_err()
-        {
-            self.failed = true;
-            self.rx = None
+        self.failed = !h.device.card_ok && h.library_root.is_some() && !h.scanning;
+        if !self.failed {
+            // The runtime handles persistence once the card is validated.
+            // Standalone previews and custom roots use a memory-only index.
+            if !h.scanning
+                || h.library_root.as_deref() != Some(crate::services::library::MUSIC_ROOT)
+            {
+                index.start(&h.tracks, None, Default::default());
+            }
+            self.waiting = true;
         }
     }
+    pub fn stale(&self, h: &Shell) -> bool {
+        !self.source.ptr_eq(&Arc::downgrade(&h.catalog.index))
+    }
+    pub fn pending(&self) -> bool {
+        self.waiting
+    }
     pub fn poll(&mut self) -> bool {
-        let Some(rx) = &self.rx else { return false };
-        match rx.try_recv() {
-            Err(crate::ui_sync::TryRecvError::Empty) => return false,
-            Ok(data) => self.data = data,
-            Err(_) => self.failed = true,
+        if !self.waiting {
+            return false;
         }
-        self.rx = None;
+        if let Some(index) = self.source.upgrade() {
+            self.data = index.facets.get().cloned();
+            if self.data.is_none() && !index.failed() {
+                return false;
+            }
+        }
+        self.failed = self.data.is_none();
+        self.waiting = false;
         true
     }
     pub fn get(&self, k: usize) -> &[(String, Vec<usize>)] {
-        if k == 4 {
+        if let Some(data) = &self.data {
+            &data[k]
+        } else if k == 4 {
             &self.formats
         } else {
-            self.data.as_ref().map_or(&[], |d| d[k].as_slice())
+            &[]
         }
     }
 }
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::metadata::Tags;
+    use std::fs::File;
     #[test]
     fn hires_matches_the_prototype_boundary() {
         let mut t = Tags {

@@ -1,21 +1,22 @@
+use super::*;
+
 // Screen drawing for the shell, split by app. Every size here is chosen for
 // the real panel: 480x720 at ~300 ppi behaves like a phone screen, so body
 // text is ~26-32 px and controls are >= 80 px tall.
 //
-// Included into `shell.rs` with `include!`, so these files share that
-// module's imports and privacy.
+
 
 // 空闲预热按字形进度合并。后台队列被清空、工作线程断开或同步
 // 预算恢复都可能没有代次变化，允许在队列静止后额外试一次。
 #[derive(Clone, Copy)]
-struct SnapshotRetry {
-    generation: u64,
-    after: u64,
-    retried: bool,
+pub(super) struct SnapshotRetry {
+    pub(super) generation: u64,
+    pub(super) after: u64,
+    pub(super) retried: bool,
 }
 
 impl SnapshotRetry {
-    fn pending(previous: Option<Self>, font: &Text, now: u64) -> Self {
+    pub(super) fn pending(previous: Option<Self>, font: &Text, now: u64) -> Self {
         let generation = font.generation();
         Self {
             generation,
@@ -24,7 +25,7 @@ impl SnapshotRetry {
         }
     }
 
-    fn due(self, font: &Text, now: u64) -> bool {
+    pub(super) fn due(self, font: &Text, now: u64) -> bool {
         now >= self.after && (font.generation() != self.generation
             || (!self.retried && !font.async_waiting()))
     }
@@ -34,7 +35,7 @@ impl Shell {
     // Captures from the display already contain system chrome. Restore the
     // narrow background strips from adjacent plain rows before compositing
     // an overlay, otherwise the time and home pill appear a second time.
-    fn clear_frozen_chrome(c:&mut Canvas, frame:&[u16], dx:i32, dy:i32) {
+    pub(super) fn clear_frozen_chrome(c:&mut Canvas, frame:&[Pixel], dx:i32, dy:i32) {
         let w=W as usize;
         let top=(STATUS_H-4) as usize;
         for y in 0..top {
@@ -57,7 +58,9 @@ impl Shell {
         let hits = font.pending_hits();
         {
             let mut cv = Canvas::new(&mut buf, W as usize, W, H);
+            let was_snapshot = std::mem::replace(&mut self.rendering_snapshot, true);
             self.with_app(Route::Home, |app, host| app.draw(host, &mut cv, font, now));
+            self.rendering_snapshot = was_snapshot;
         }
         // 快照即使暂时含占位字形也先保留，避免转场每帧现场重画桌面；
         // 记录本次字形代次，等缺字补齐后只重建一次。
@@ -65,8 +68,7 @@ impl Shell {
         let pending = font.pending_hits() != hits
             || (self.mem_available_kb.is_some_and(|kb| kb >= 12 * 1024) && !self.home_deck_ready());
         let mut dim = self.take_home_buffer(true);
-        dim.copy_from_slice(&buf);
-        crate::canvas::shade_blocks(&mut dim,191);
+        backdrop::refresh(&buf, &mut dim, &mut self.home_filter);
         self.home_snap = Some(buf);
         self.home_dim_snap = Some(dim);
         self.home_retry = pending.then(|| SnapshotRetry::pending(self.home_retry, font, now));
@@ -78,78 +80,67 @@ impl Shell {
         }
     }
 
-    fn draw_surface(&mut self, c: &mut Canvas, font: &mut Text, s: Surface) {
-        if s.p <= 0
-            && self.snap_route != Some(s.route)
-            && self.last_frame_for(s.route).is_none()
-        {
-            return;
-        }
+    pub(super) fn draw_surface(&mut self, c: &mut Canvas, font: &mut Text, s: Surface) {
         let p = s.p.clamp(0, 1024);
-        let r = lerp_rect(Rect { x: 0, y: 0, w: W, h: H }, s.rect, 1024 - p);
-        let radius = 40 * (1024 - p) / 1024;
-        let archived = self.last_frame_for(s.route).is_some();
-        if !archived && (self.snap_route != Some(s.route) || self.snap.is_none()) {
-            self.render_snapshot(s.route, font);
-        }
-        if s.axis != Edge::None {
-            let (dx,dy) = if s.axis==Edge::Left {(pixels(1024-p,W),0)}
-                else {(0,-pixels(1024-p,H))};
-            if let Some(frame) = self.last_frame_for(s.route).or(self.snap.as_ref()) {
-                c.blit_at(frame,W as usize,dx,dy,W,H,255);
-                if archived { Self::clear_frozen_chrome(c,frame,dx,dy); }
-            }
+        let r = s.window();
+        let linked = backdrop::tile(s.rect);
+        let alpha = if linked { backdrop::content(p) } else { (p*255/300).min(255) };
+        let radius = backdrop::window_radius(r.w, if linked { alpha } else { 255 });
+        let cover = (p > 0 && (linked || alpha == 255)).then(|| backdrop::interior(r, radius));
+        self.draw_backdrop(c, backdrop::blur(p), cover, linked.then_some(s.rect));
+        if alpha == 0 {
+            if linked && p > 0 { self.draw_tile(c, s.rect, r, radius); }
             return;
         }
-        if let Some(frame) = self.last_frame_for(s.route) {
-            // Keep the app at its final 1:1 layout and reveal it through the
-            // expanding container. Scaling a full portrait page into a square
-            // icon made text and controls visibly differ from the opened page.
-            c.blit_region_rrect(
-                frame,
-                W as usize,
-                r.x,
-                r.y,
-                r.w.max(1),
-                r.h.max(1),
-                radius.max(2),
-                255,
-            );
-        } else if let Some(snap) = &self.snap {
-            c.blit_region_rrect(
-                snap,
-                W as usize,
-                r.x,
-                r.y,
-                r.w.max(1),
-                r.h.max(1),
-                radius.max(2),
-                255,
-            );
+        if self.snap_route != Some(s.route) || self.snap.is_none() {
+            self.prepare_window(s.route,font);
         }
+        if let Some(frame) = &self.snap {
+            let dst = (r.x, r.y, r.w, r.h);
+            if let Some(home) = self.home_snap.as_ref().filter(|_| linked && alpha < 255) {
+                c.blit_app_over_tile(frame, home, (s.rect.x as usize, s.rect.y as usize),
+                    s.rect.w as usize, dst, radius, alpha as u32);
+            } else {
+                c.blit_app(frame, dst, radius, alpha as u32);
+            }
+        } else if linked && alpha < 255 {
+            self.draw_tile(c, s.rect, r, radius);
+        }
+        self.window_grip(c,r,alpha);
         if p < 1023 && radius > 1 {
             let rim = self.th.rim;
-            c.rrect_outline(r.x, r.y, r.w, r.h, radius, rim, 22);
+            c.rrect_outline(r.x, r.y, r.w, r.h, radius, rim, (alpha/6) as u32);
         }
     }
 
-    fn draw_snapshot_into(&mut self, route: Route, font: &mut Text, buf: &mut [u16]) {
+    pub(crate) fn rendering_snapshot(&self) -> bool { self.rendering_snapshot }
+
+    pub(super) fn draw_snapshot_into(&mut self, route: Route, font: &mut Text, buf: &mut [Pixel]) {
         let mut cv = Canvas::new(buf, W as usize, W, H);
-        cv.fill(self.th.bg);
+        // Fresh instances open on the root menu or the Songs tab. Both
+        // paint every row, even with an empty library or pending search.
+        // Existing instances may instead be showing a nested overlay.
+        if !matches!(route, Route::Settings | Route::Library) || self.resident(route) {
+            cv.fill(self.th.bg);
+        }
         let now = self.now;
         // 画快照期间把 route 换成目标页面：APP 画图时读到的 host.route 要对。
         let prev = std::mem::replace(&mut self.route, route);
+        let was_snapshot = std::mem::replace(&mut self.rendering_snapshot, true);
         self.with_app(route, |app, host| app.draw(host, &mut cv, font, now));
+        self.rendering_snapshot = was_snapshot;
         self.route = prev;
     }
 
-    fn render_snapshot(&mut self, route: Route, font: &mut Text) {
+    pub(super) fn render_snapshot(&mut self, route: Route, font: &mut Text) {
+        self.return_window();
         let t_snap = std::time::Instant::now();
         let mut buf = self
             .snap
             .take()
-            .unwrap_or_else(|| vec![0u16; (W * H) as usize]);
+            .unwrap_or_else(|| vec![Pixel::default(); (W * H) as usize]);
         self.draw_snapshot_into(route, font, &mut buf);
+        font.keep_snapshot_jobs();
         self.snap = Some(buf);
         self.snap_route = Some(route);
         if std::env::var_os("R3_PROF").is_some() {
@@ -157,8 +148,19 @@ impl Shell {
         }
     }
 
-    fn cache_snapshot(&mut self, route: Route, font: &mut Text) {
-        if self.snap_cache.iter().any(|(r, _)| *r == route) {
+    pub(super) fn take_cached_snapshot(&mut self, route: Route) -> Option<Vec<Pixel>> {
+        let pos = self.snap_cache.iter().position(|(r, _)| *r == route)?;
+        Some(self.snap_cache.swap_remove(pos).1)
+    }
+
+    pub(super) fn cache_snapshot(&mut self, route: Route, font: &mut Text) {
+        // Only the three startup pages own warm slots. A settled capture is
+        // newer than the startup page and must survive a subsequent idle pass.
+        if !matches!(route, Route::Library | Route::Settings | Route::Clock)
+            || self.snap_cache.iter().any(|(r, _)| *r == route)
+            || (self.snap_route == Some(route) && self.snap.is_some())
+            || self.has_frame(route)
+        {
             return;
         }
         let retry = self.snap_retry.iter().find(|(r, _)| *r == route).map(|(_, retry)| *retry);
@@ -166,7 +168,8 @@ impl Shell {
             return;
         }
         let t_snap = std::time::Instant::now();
-        let mut buf = vec![0u16; (W * H) as usize];
+        let mut buf = if self.snap_route.is_none() { self.snap.take() } else { None }
+            .unwrap_or_else(|| vec![Pixel::default(); (W * H) as usize]);
         let hits = font.pending_hits();
         self.draw_snapshot_into(route, font, &mut buf);
         self.snap_retry.retain(|(r, _)| *r != route);
@@ -180,27 +183,22 @@ impl Shell {
         }
     }
 
-    fn activate_snapshot(&mut self, route: Route) -> bool {
+    pub(super) fn activate_snapshot(&mut self, route: Route) -> bool {
+        self.return_window();
         if self.snap_route == Some(route) && self.snap.is_some() {
             return true;
         }
-        let pos = self.snap_cache.iter().position(|(r, _)| *r == route);
-        let Some(pos) = pos else { return false };
-        let (_, buf) = self.snap_cache.swap_remove(pos);
-        if let Some(old) = self.snap.take() {
-            if let Some(old_route) = self.snap_route.replace(route) {
-                self.snap_cache.push((old_route, old));
-            }
-        } else {
-            self.snap_route = Some(route);
-        }
+        let Some(buf) = self.take_cached_snapshot(route) else { return false };
+        // The previous window can be a transient pull/launch image. Never
+        // enqueue it as a fresh startup page when switching applications.
+        self.snap_route = Some(route);
         self.snap = Some(buf);
         true
     }
 
     // ---- status bar ------------------------------------------------------
 
-    fn on_wallpaper(&self)->bool{
+    pub(super) fn on_wallpaper(&self)->bool{
         self.route==Route::Home && self.modal_p==0 && self.sheet_p==0 &&
             self.slot(Route::Home).and_then(|i|self.apps[i].as_ref()).is_some_and(|a|a.on_wallpaper())
     }
@@ -240,11 +238,13 @@ impl Shell {
         std::str::from_utf8(&buf[..i]).unwrap_or("")
     }
 
-    fn indicators(&self,c:&mut Canvas,font:&mut Text,y:i32,locked:bool){
+    pub(super) fn indicators(&self,c:&mut Canvas,font:&mut Text,y:i32,locked:bool){
         use apps::icons::symbol;
-        let photo=locked||self.on_wallpaper();
-        let ink=if photo {0xffff}else{self.th.text};
-        let inverse=if photo||self.th.dark {rgb(16,17,20)}else{0xffff};
+        let photo=locked || self.switcher.over_wallpaper()
+            || self.surface.is_some_and(|s| s.window().y >= STATUS_H/2)
+            || self.on_wallpaper() && self.surface.is_none();
+        let ink=if photo {crate::canvas::WHITE}else{self.th.text};
+        let inverse=if photo||self.th.dark {rgb(16,17,20)}else{crate::canvas::WHITE};
         if locked {symbol(c,"lock",29,y+25,ink);}
         else {
             let mut clock_buf=[0u8;16];
@@ -279,7 +279,7 @@ impl Shell {
         if self.device.wifi_up {symbol(c,"wifi",x-30,y+22,ink);}
     }
 
-    fn draw_hud(&mut self, c: &mut Canvas, font: &mut Text, kind: HudKind, _now: u64) {
+    pub(super) fn draw_hud(&mut self, c: &mut Canvas, font: &mut Text, kind: HudKind, _now: u64) {
         if self.device.line && matches!(kind,HudKind::Volume){return;}
         if self.route == Route::NowPlaying {
             return;
@@ -305,7 +305,7 @@ impl Shell {
     }
 
     /// 底部文本提示：胶囊底 + 浅色文字，居中，自动随内容变宽。
-    fn draw_toast(&mut self, c: &mut Canvas, font: &mut Text, text: &str) {
+    pub(super) fn draw_toast(&mut self, c: &mut Canvas, font: &mut Text, text: &str) {
         let t = self.th;
         let size = 20.0;
         let tw = font.width(text, size);
@@ -318,6 +318,21 @@ impl Shell {
     }
 
     // ---- 播放器抽屉与封面（宿主部分） -------------------------------------
+    pub(super) fn mini_source_visible(&self) -> bool {
+        self.modal_from == Route::Library && !self.tracks.is_empty() && self.playback.is_loaded()
+            && self.apps.iter().flatten().any(|a| a.id() == Route::Library && a.can_morph())
+    }
+
+    pub(super) fn player_top(&self) -> i32 {
+        if self.shared_track == Some(true) && self.modal_p > 0 {
+            // The mini bar is already present at p=0, so move from its top
+            // edge. Leave room for the cover before it crosses the lyrics.
+            let remaining = (1024-self.modal_p).clamp(0,1024);
+            return pixels(remaining,H-112) - 200*remaining*(1024-remaining)/(1024*1024);
+        }
+        pixels(1024-self.modal_p,H)
+    }
+
     /// 播放器抽屉：作为一层从底部滑上来的页面，画在当前页面之上。
     pub(crate) fn draw_modal(&mut self, c: &mut Canvas, font: &mut Text, now: u64) {
         let p = self.modal_p;
@@ -325,13 +340,13 @@ impl Shell {
             return;
         }
         let over = 1024 - p;
-        let y = pixels(over,H);
+        let y = self.player_top();
         if p < 1024 {
             static CLIP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
             let clip = *CLIP.get_or_init(|| std::env::var_os("R3_UX_PANEL_SHADE").is_none_or(|v| v != "0"));
             // The drawer gradient covers every row below the rounded header.
             let height = if clip { (y+44).min(H) } else { H };
-            c.dim_rect(0, 0, W, height, (over * 110 / 1024) as u32);
+            c.dim_rect(0, 0, W, height, (over * p * 360 / (1024 * 1024)) as u32);
         }
         self.with_app(Route::NowPlaying, |app, host| {
             app.draw_layer(host, c, font, now, y, 255)
@@ -346,40 +361,71 @@ impl Shell {
         }
     }
 
+    // A live transport can accept an image even mid-swipe. The system's
+    // captured windows and the shared mini-player transition must stay frozen.
+    pub(crate) fn live_player_cover(&self) -> bool {
+        self.route == Route::NowPlaying && self.modal_p == 1024 && self.modal_anim.is_none()
+            && self.lock == 0 && self.lock_anim.is_none() && self.saver_since.is_none()
+            && self.sheet_p == 0 && self.sheet_anim.is_none() && self.power.is_none()
+            && !self.switcher.active() && self.surface.is_none() && self.detail.is_none()
+            && matches!(self.drag, Drag::None | Drag::App | Drag::Pending)
+    }
+
+    /// Return NEXT first for prefetch. Drawing and loading must agree on
+    /// queue order, including an explicit "play next" and implicit full queue.
+    pub(crate) fn player_neighbors(&self) -> [Option<usize>; 2] {
+        let Some(cur) = self.playback.track_index() else { return [None; 2] };
+        let n = if self.queue.is_empty() { self.tracks.len() } else { self.queue.len() };
+        if n < 2 || cur >= self.tracks.len() || self.shuffle { return [None; 2] }
+        let pos = if self.queue.is_empty() { cur } else { self.queue_pos(cur) };
+        let next = self.play_next.filter(|&i| i < self.tracks.len()
+            && (self.queue.is_empty() || self.queue.contains(&i)));
+        [next.or_else(|| self.queue_get((pos + 1) % n)), self.queue_get((pos + n - 1) % n)]
+            .map(|id| id.filter(|&i| i < self.tracks.len()))
+    }
+
+    /// Seed the TF pass once after restoring playback. Never clone a full
+    /// library queue or guess the next random selection.
+    pub(crate) fn player_warm_order(&self) -> Vec<usize> {
+        let Some(cur) = self.playback.track_index() else { return Vec::new() };
+        if self.shuffle || cur >= self.tracks.len() { return vec![cur] }
+        let n = if self.queue.is_empty() { self.tracks.len() } else { self.queue.len() };
+        let pos = if self.queue.is_empty() { cur } else { self.queue_pos(cur) };
+        self.player_neighbors().into_iter().flatten().chain([cur])
+            .chain((1..n.min(33)).filter_map(|step| self.queue_get((pos + step) % n)))
+            .collect()
+    }
+
+    pub(crate) fn player_cover_pixels(&self, path: &str) -> Option<&Arc<Vec<Pixel>>> {
+        if let Some((_, px, _)) = self.cover.as_ref().filter(|(k, _, _)| k == path) {
+            return Some(px);
+        }
+        self.adjacent_covers.iter().find(|a| a.path == path)?.image.as_ref().map(|a| &a.px)
+    }
+
     fn ensure_art(&mut self, key: &str) {
-        let needs = match &self.art {
-            Some(a) => a.key != key,
-            None => true,
-        };
-        if !needs {
+        let embedded = self.player_cover_pixels(key);
+        let fallback = embedded.is_none().then(|| self.prefs.get("paper"));
+        if self.art.as_ref().is_some_and(|a| a.key == key && a.fallback == fallback) {
             return;
         }
-        let embedded = match &self.cover {
-            Some((k, px, pal)) if k == key => Some((px.clone(), *pal)),
-            _ => None,
-        };
         let big = match embedded {
-            Some((px, _pal)) => px,
-            None => gen_art(art_style(key), ART_B, ART_B),
+            Some(px) => Arc::clone(px),
+            None => Arc::new(gen_art(self.prefs.get("paper"), ART_B, ART_B)),
         };
-        self.art = Some(Art { key: key.to_string(), big, player: std::sync::OnceLock::new() });
+        self.art = Some(Art { key: key.to_string(), fallback, big, player: std::sync::OnceLock::new() });
     }
 
-    /// 当前封面的主色（播放器背景/氛围用）。
-    pub(crate) fn art_palette(&self) -> (u16, u16) {
-        if let Some(a) = &self.art {
-            if let Some((k, _, pal)) = &self.cover {
-                if k == &a.key {
-                    return *pal;
-                }
-            }
-            palette_for_style(art_style(&a.key))
-        } else {
-            (rgb(139, 92, 246), rgb(255, 184, 107))
-        }
+    /// The follow-record tile previews its own fallback even when another
+    /// wallpaper is selected. Retain the last wallpaper across a transient
+    /// empty transport, but never use its colours for a different song.
+    pub(crate) fn art_palette(&self) -> (Pixel, Pixel) {
+        self.cover.as_ref()
+            .filter(|(k,_,_)| self.playback.art_key().is_none_or(|key| key == k.as_str()))
+            .map_or(artwork::FOLLOW_PALETTE, |v| v.2)
     }
 
-    /// 当前曲目的封面位图（ART_B x ART_B，RGB565）。
+    /// 当前曲目的封面位图（ART_B × ART_B，XRGB8888）。
     pub(crate) fn art(&self) -> Option<&Art> {
         self.art.as_ref()
     }
@@ -387,18 +433,18 @@ impl Shell {
 
 // ---- free helpers --------------------------------------------------------
 
-fn section_label(c: &mut Canvas, font: &mut Text, t: Theme, s: &str, y: i32) {
+pub(super) fn section_label(c: &mut Canvas, font: &mut Text, t: Theme, s: &str, y: i32) {
     font.draw(c, MARGIN, y, s, 24.0, t.text2, 200);
 }
 
-fn draw_slider_card(
+pub(super) fn draw_slider_card(
     c: &mut Canvas,
     font: &mut Text,
     t: Theme,
     r: Rect,
     ic: Icon,
     v: i32,
-    col: u16,
+    col: Pixel,
 ) {
     c.rrect(r.x, r.y, r.w, r.h, 32, t.surf);
     c.rrect_outline(r.x, r.y, r.w, r.h, 32, t.rim, 10);
@@ -453,7 +499,7 @@ fn draw_chip(c: &mut Canvas, font: &mut Text, t: Theme, r: Rect, ic: Icon, label
     );
 }
 
-fn draw_switch(c: &mut Canvas, t: Theme, r: Rect, on: bool) {
+pub(super) fn draw_switch(c: &mut Canvas, t: Theme, r: Rect, on: bool) {
     let bg = if on {
         t.accent
     } else if t.dark {
@@ -468,7 +514,7 @@ fn draw_switch(c: &mut Canvas, t: Theme, r: Rect, on: bool) {
     } else {
         r.x + r.h / 2
     };
-    c.circle(kx, r.y + r.h / 2, kr, 0xffff);
+    c.circle(kx, r.y + r.h / 2, kr, crate::canvas::WHITE);
 }
 
 /// 标准卡片：圆角面板 + 一圈很淡的描边。
@@ -482,27 +528,17 @@ pub(crate) fn page_header(c: &mut Canvas, font: &mut Text, t: Theme, title: &str
     c.fill(t.bg);
     let top = if t.dark { shade(t.bg, 175) } else { shade(t.bg, 252) };
     c.gradient_v(0, 0, W, 158, top, t.bg);
-    icon(c, Icon::Back, 52, 92, 40, t.text2);
-    font.draw(c, 104, 112, title, 52.0, t.text, 255);
+    font.draw(c, 26, 112, title, 52.0, t.text, 255);
     if let Some(s) = sub {
-        font.draw(c, 104, 142, s, 22.0, t.text3, 240);
+        font.draw(c, 26, 142, s, 22.0, t.text3, 240);
     }
 }
 
-fn folder_name(path: &str) -> String {
-    let s = std::path::Path::new(path)
-        .parent()
-        .and_then(|p| p.file_name())
-        .and_then(|s| s.to_str())
-        .unwrap_or("");
-    s.replace(".-.", " · ").replace('_', " ")
-}
-
-fn fmt_time(sec: u32) -> String {
+pub(super) fn fmt_time(sec: u32) -> String {
     format!("{}:{:02}", sec / 60, sec % 60)
 }
 
-fn fmt_size(n: u64) -> String {
+pub(super) fn fmt_size(n: u64) -> String {
     let mut v = n as f64;
     let mut unit = "B";
     for u in ["KB", "MB", "GB", "TB"] {
@@ -519,7 +555,7 @@ fn fmt_size(n: u64) -> String {
     }
 }
 
-fn glow(c: &mut Canvas, cx: i32, cy: i32, r: i32, col: u16, strength: i32) {
+fn glow(c: &mut Canvas, cx: i32, cy: i32, r: i32, col: Pixel, strength: i32) {
     let r2 = r * r;
     for y in (cy - r).max(0)..(cy + r).min(c.h) {
         for x in (cx - r).max(0)..(cx + r).min(c.w) {
@@ -538,37 +574,6 @@ fn glow(c: &mut Canvas, cx: i32, cy: i32, r: i32, col: u16, strength: i32) {
     }
 }
 
-fn fnv(s: &str) -> u32 {
-    let mut h: u32 = 0x811c9dc5;
-    for b in s.bytes() {
-        h ^= b as u32;
-        h = h.wrapping_mul(0x01000193);
-    }
-    h
-}
-
-/// 32 位终混。FNV 的低位对相近路径分布不均，直接取模会让相邻专辑
-/// 反复拿到同一套配色，所以先做一次雪崩。
-fn mix32(mut h: u32) -> u32 {
-    h ^= h >> 16;
-    h = h.wrapping_mul(0x7feb_352d);
-    h ^= h >> 15;
-    h = h.wrapping_mul(0x846c_a68b);
-    h ^= h >> 16;
-    h
-}
-
-fn art_style_hash(key: &str) -> u32 {
-    mix32(fnv(key))
-}
-
-pub fn art_style(key: &str) -> usize {
-    art_style_for_hash(art_style_hash(key))
-}
-
-pub(crate) use artwork::art_style_for_hash;
-use artwork::{render_style, palette_for_style};
-
 fn decimal_str(mut v: u32, buf: &mut [u8;4]) -> &str {
     let mut i = buf.len();
     loop {
@@ -580,50 +585,12 @@ fn decimal_str(mut v: u32, buf: &mut [u8;4]) -> &str {
     std::str::from_utf8(&buf[i..]).unwrap_or("0")
 }
 
-#[cfg(r3_prepared_art)]
-include!(concat!(env!("OUT_DIR"), "/art_index.rs"));
-
-#[cfg(r3_prepared_art)]
-fn unpack_style(style: usize, size: i32) -> Option<Vec<u16>> {
-    let id = style % artwork::VARIANTS;
-    if art_style_for_hash(id as u32) != style { return None; }
-    let slot = artwork::SIZES.iter().position(|&x| x == size)?;
-    let encoded = PACKED_ART[slot * artwork::VARIANTS + id];
-    // The original dither frequently alternates two colours. Each triple
-    // repeats a pair of palette indices. Only the requested image expands.
-    let (palette, runs) = encoded.split_at_checked(512)?;
-    let mut colors = [0u16; 256];
-    for (v, bytes) in colors.iter_mut().zip(palette.as_chunks::<2>().0) {
-        *v = u16::from_le_bytes(*bytes);
-    }
-    let mut pixels = vec![0; (size*size) as usize];
-    let (mut dst, tail) = pixels.as_chunks_mut::<2>();
-    let (runs, rest) = runs.as_chunks::<3>();
-    if !tail.is_empty() || !rest.is_empty() { return None; }
-    for &[n, a, b] in runs {
-        let (head, next) = dst.split_at_mut_checked(usize::from(n))?;
-        head.fill([colors[usize::from(a)], colors[usize::from(b)]]);
-        dst = next;
-    }
-    if !dst.is_empty() { return None; }
-    Some(pixels)
+pub fn gen_art(paper: i32, w: i32, h: i32) -> Vec<Pixel> {
+    artwork::render_default(paper, w, h)
 }
 
-pub fn gen_art(style: usize, w: i32, h: i32) -> Vec<u16> {
-    #[cfg(r3_prepared_art)]
-    if w == h {
-        static PACKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if *PACKED.get_or_init(|| std::env::var_os("R3_UX_PACKED_ART").is_none_or(|v| v != "0")) {
-            if let Some(pixels) = unpack_style(style, w) { return pixels; }
-        }
-    }
-    static FAST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let fast = *FAST.get_or_init(|| std::env::var_os("R3_UX_FAST_ART").is_none_or(|v| v != "0"));
-    render_style(style, w, h, fast)
-}
-
-fn sin_q_pub(deg: i32) -> i32 {
-    const S: [i32; 91] = [
+pub(super) fn sin_q_pub(deg: i32) -> i32 {
+    pub(super) const S: [i32; 91] = [
         0, 18, 36, 54, 71, 89, 107, 125, 143, 160, 178, 195, 213, 230, 248, 265, 282, 299, 316,
         333, 350, 367, 384, 400, 416, 433, 449, 465, 481, 496, 512, 527, 543, 558, 573, 587, 602,
         616, 630, 644, 658, 672, 685, 698, 711, 724, 737, 749, 761, 773, 784, 796, 807, 818, 828,
@@ -644,53 +611,66 @@ fn sin_q_pub(deg: i32) -> i32 {
     sign * S[d as usize]
 }
 
-fn cos_q_pub(deg: i32) -> i32 {
+pub(super) fn cos_q_pub(deg: i32) -> i32 {
     sin_q_pub(deg + 90)
 }
 
 #[cfg(test)]
 #[test]
-fn prepared_artwork_matches_every_style_and_size() {
-    for style in 0..6 {
-        let style = art_style_for_hash(style);
-        for (w, h) in [(60,60), (132,132), (133,117), (ART_B,ART_B)] {
-            let old = render_style(style, w, h, false);
-            let fast = render_style(style, w, h, true);
-            assert!(old == fast, "style {style}, {w}x{h}");
+fn embedded_cover_shares_pixels_until_replacement_and_counts_each_buffer_once() {
+    let mut shell = Shell::new();
+    let count = (ART_B * ART_B) as usize;
+    let bytes = count * crate::canvas::PIXEL_BYTES;
+    let decoded = crate::cover::Cover {
+        px: Arc::new(vec![rgb(42, 54, 98); count]),
+        pal: (0, 0),
+    };
+    let hit = decoded.clone();
+    shell.set_cover("track".into(), hit.px, hit.pal);
+    shell.ensure_art("track");
+    let art = shell.art().unwrap();
+    assert!(Arc::ptr_eq(&art.big, &decoded.px));
+    assert_eq!(shell.cover_cache_bytes(), (bytes, 0, 0));
+    art.player.set(vec![0; 332 * 332]).unwrap();
+    let scaled = 332 * 332 * crate::canvas::PIXEL_BYTES;
+    assert_eq!(shell.cover_cache_bytes(), (bytes, 0, scaled));
+    assert!(shell.debug_mem_line(0).contains(&format!("cover={bytes} art={scaled} ")));
+
+    // Rescanning the same path must drop the previous scaled copy.
+    shell.set_cover("track".into(), vec![123; count], (1, 2));
+    shell.ensure_art("track");
+    assert_eq!(Arc::strong_count(&decoded.px), 1);
+    assert_eq!(shell.art().unwrap().big[0], 123);
+    assert_eq!(shell.cover_cache_bytes(), (bytes, 0, 0));
+    shell.ensure_art("next");
+    assert_eq!(shell.cover_cache_bytes(), (bytes, bytes, 0));
+}
+
+#[cfg(test)]
+#[test]
+fn default_cover_renders_at_every_size() {
+        for (w, h) in [(60,60), (64,64), (138,138), (208,208), (133,117), (ART_B,ART_B)] {
+            let px = gen_art(0, w, h);
+            assert_eq!(px.len(), (w * h) as usize, "{w}x{h}");
+            assert!(px.iter().any(|&p| p != px[0]), "{w}x{h}");
         }
-    }
 }
 
 #[cfg(test)]
 #[test]
 fn dimming_only_exposed_drawer_rows_preserves_the_rounded_header() {
-    let original: Vec<_> = (0..W*H).map(|n| (n*51) as u16).collect();
+    let original: Vec<_> = (0..W*H).map(|n| (n*51) as Pixel).collect();
     for y in [0,1,2,43,44,333,512,676,677,719] {
         let draw = |height, cap| {
             let mut buf = original.clone();
             let mut c = Canvas::new(&mut buf,W as usize,W,H);
             c.dim_rect(0,0,W,height,97);
             c.set_clip(0,y,W,H-y);
-            c.rrect(0,y,W,cap,44,0xcd76);
-            c.gradient_v(0,y+44,W,H-44,0xcd76,0x0832);
+            c.rrect(0,y,W,cap,44,rgb(206,174,181));
+            c.gradient_v(0,y+44,W,H-44,rgb(206,174,181),rgb(8,4,148));
             buf
         };
         assert!(draw(H, H) == draw((y+44).min(H), H), "dy={y}");
         assert!(draw(H, H) == draw(H, 88), "gradient dy={y}");
     }
-}
-
-
-#[cfg(all(test, r3_prepared_art))]
-#[test]
-fn packed_icons_match_every_rgb565_pixel() {
-    for size in artwork::SIZES {
-        for id in 0..artwork::VARIANTS {
-            let style = art_style_for_hash(id as u32);
-            let actual = unpack_style(style, size).unwrap();
-            assert!(actual == render_style(style, size, size, false), "style {style}, size {size}");
-        }
-    }
-    assert!(unpack_style(1, 336).is_none());
-    assert!(unpack_style(0, 335).is_none());
 }

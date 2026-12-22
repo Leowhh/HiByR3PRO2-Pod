@@ -1,0 +1,23 @@
+/* 播放目录与功能导航 */
+/* The playback directory fits a 320 × 480 viewport. Labels remain at 16–18px. */
+#screen .deskPro{display:flex;gap:12px;padding:0 12px}
+#screen .deskPro>span{flex:1;min-width:0}
+.deskPro>span b,.deskPro>span small{display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.deskPro>span b{font-size:16px;font-weight:580;line-height:22px}
+.deskPro>span small{font-size:13px;line-height:18px;color:var(--pSub);font-weight:430;margin-top:2px;letter-spacing:0}
+#screen .settingsPage .introPro{height:70px;min-height:70px;gap:10px}
+#screen .introPro:not(:last-child):after{left:51px}
+#screen .introPro .chip4{width:28px;height:28px;border-radius:8px}
+#screen .settingsPage .pList{padding-bottom:1px}
+#screen .playPrefsPage .pList{padding:3px 12px 4px}
+#screen .playPrefsPage .pSection{margin:0 0 10px}
+#screen .playPrefsPage .pSection:last-child{margin-bottom:0}
+#screen .playPrefsPage .pGroup{border-radius:18px}
+#screen .playPrefsPage .deskPro{height:58px}
+#screen .playPrefsPage .deskPro:after{left:54px}
+.proMark,.portBadge{display:grid;place-items:center;width:30px;flex:none}
+.proMark{height:30px;border-radius:8.4px;color:white;background:var(--hue)}
+#screen .playPrefsPage .portCard{height:76px;gap:15px;padding:0 13px 0 16px;background:linear-gradient(110deg,#ffffff0b,transparent 75%),var(--group);box-shadow:inset 0 1px #ffffff10;border-radius:inherit}
+.portCard>span b{font-size:18px;line-height:24px}
+.portCard>span small{font-variant-numeric:tabular-nums;color:var(--muted);margin-top:4px}
+.portBadge{width:43px;height:43px;background:#5856d6;color:white;border-radius:12px}

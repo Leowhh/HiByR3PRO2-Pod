@@ -1,19 +1,28 @@
 //! 全屏播放器：盖在主页/音乐库之上的 sheet。弹出、下滑收起、边缘手势等
 //! 宿主负责转场，播放器负责封面手势、传输键、进度、队列、收藏、歌词与歌曲信息。
 //! 与音频服务共享进度。歌词和文件信息由后台任务按当前曲目读取。
+use crate::canvas::Pixel;
 use super::{home::bold, icons::symbol};
-use crate::canvas::{blend565, rgb, Canvas};
+use crate::canvas::{blend_pixel, rgb, Canvas};
 use crate::font::Text;
-use crate::motion::{pixels,follow,finish,ease_out,ease_in_out, spring, ScrollState, Tween};
+use crate::motion::{pixels,follow,finish,ease_out,ease_in_out, spring, Release, ScrollState, Tween};
 use crate::shell::{
-    app::App, fmt_size, fmt_time, writer::LatestWriter, Rect, Repeat, Route, Shell, ART_B, H, W,
+    app::App, fmt_size, fmt_time, Rect, Repeat, Route, Shell, ART_B, H, W,
 };
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use crate::services::details::Details;
+#[cfg(test)]
+use crate::services::{details::{Job,words,parse_lrc,parse_stamp},writer::LatestWriter};
+#[cfg(test)]
+use std::sync::mpsc::{self,TryRecvError};
 
-include!("player_cover.rs");
-include!("player_sheet.rs");
-include!("player_panels.rs");
-include!("player_words.rs");
+mod cover;
+use cover::*;
+mod sheet;
+use sheet::*;
+mod panels;
+use panels::*;
+mod words;
+use words::*;
 const ART_X: i32 = 74;
 const ART_Y: i32 = 100;
 const ART_S: i32 = 332;
@@ -24,15 +33,7 @@ const LYR_LINE: i32 = 78;
 const INFO_ROW: i32 = 67;
 
 const FOOT: i32 = 608;
-type Lines = Vec<(u32, String)>;
-type Reply=(u64,Lines,Option<crate::metadata::Tags>);
-type Job = (String, bool, Sender<Reply>);
-fn metadata((path, lyrics, tx): Job) {
-    let size = std::fs::metadata(&path).map_or(0, |m| m.len());
-    let lines = if lyrics { read_lrc(&path) } else { vec![] };
-    let _ = tx.send((size, lines,crate::metadata::read(&path)));
-}
-fn accent(dark: bool) -> u16 {
+fn accent(dark: bool) -> Pixel {
     if dark {
         rgb(255, 94, 36)
     } else {
@@ -63,14 +64,17 @@ fn format_line(host: &Shell) -> String {
 
 pub struct PlayerApp {
     cache_player_cover: bool,
-    reader: Option<LatestWriter<Job>>,
-    pending: Option<Receiver<Reply>>,
-    requested: Option<(String, bool)>,
+    details: Details,
     favorites: Vec<usize>,
     favorites_key: (u64, u64),
     swipe: i32,
     tools: CoverTools,
-    cover_return: Option<Tween>,
+    cover_return: Option<Release>,
+    cover_owner: Option<(u64, Option<usize>)>,
+    departing: Option<(usize, i32)>,
+    departing_px: Option<std::sync::Arc<Vec<Pixel>>>,
+    side_default: Option<(i32, Vec<Pixel>)>,
+    button: ButtonFeedback,
     /// 拖动进度时显示的比例 0..=1024
     seek: PrecisionSeek,
     scrub_locked:bool,
@@ -84,17 +88,14 @@ pub struct PlayerApp {
     /// 面板内容滚动偏移 + 手势（列表/歌词/信息共用，切换面板时归零）。
     scroll: i32,
     gesture: ScrollState,
-    /// 当前曲目的歌词（起始毫秒, 文本）与它对应的曲目路径。
-    lyr: Vec<(u32, String)>,
     center: Option<Tween>,
     lyr_cur: i32,
+    lyr_light: Option<LyricLight>,
     /// 用户手动滚过歌词的时间点，之后几秒内不再自动居中。
     lyr_manual: u64,
 
-    info_size: u64,
     lyric_key:Option<crate::shell::preferences::Key>,
     panel_tools:PanelTools,
-    info_tags:Option<crate::metadata::Tags>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -111,6 +112,68 @@ enum Hit {
     Playlist,
     Names,
     More,Info,
+}
+
+#[derive(Default)]
+struct ButtonFeedback {
+    hit: Option<Hit>,
+    amount: i32,
+    anim: Option<Tween>,
+}
+impl ButtonFeedback {
+    fn press(&mut self, hit: Hit, now: u64) {
+        if self.hit != Some(hit) { self.amount = 0; }
+        self.hit = Some(hit);
+        self.anim = Some(Tween { from: self.amount, to: 1024, t0: now, dur: 86, curve: ease_out });
+    }
+    fn release(&mut self, now: u64) {
+        if self.hit.is_none() || self.anim.is_some_and(|a| a.to == 0) { return; }
+        // Even a tap entirely inside one refresh has brief visual feedback.
+        self.amount = self.amount.max(512);
+        self.anim = Some(Tween { from: self.amount, to: 0, t0: now, dur: 124, curve: ease_out });
+    }
+    fn tick(&mut self, now: u64) {
+        if let Some(a) = self.anim {
+            self.amount = a.value(now);
+            if a.done(now) {
+                self.anim = None;
+                if a.to == 0 { self.hit = None; }
+            }
+        }
+    }
+    fn shrink(&self, hit: Hit, range: i32) -> i32 {
+        if self.hit == Some(hit) { pixels(self.amount, range) } else { 0 }
+    }
+    fn draw(&self, c: &mut Canvas, hit: Hit, on: bool, x: i32, y: i32, col: Pixel) {
+        let img: &[u8; 36 * 36] = match (hit, on) {
+            (Hit::Favorite, true) => include_bytes!("../../../assets/icons/heartOn.mask"),
+            (Hit::Favorite, false) => include_bytes!("../../../assets/icons/heart.mask"),
+            (_, true) => include_bytes!("../../../assets/icons/pause.mask"),
+            (_, false) => include_bytes!("../../../assets/icons/play.mask"),
+        };
+        let shrink = self.shrink(hit, 4 * 256);
+        if shrink == 0 {
+            c.blend_mask(img, 36, 36, x - 18, y - 18, col, 255);
+            return;
+        }
+        // Bilinear coverage at pixel centers. Keep sub-pixel changes in
+        // the original mask so the outline does not crawl between sizes.
+        let step = 36 * 256 * 256 / (36 * 256 - shrink);
+        let src = |n: i32| (35 * 256 + (2 * n - 35) * step) / 2;
+        for j in 0..36 {
+            let v = src(j);
+            if !(0..35 * 256).contains(&v) { continue; }
+            for i in 0..36 {
+                let u = src(i);
+                if !(0..35 * 256).contains(&u) { continue; }
+                let k = (v / 256 * 36 + u / 256) as usize;
+                let (a, b) = ((u & 255) as u32, (v & 255) as u32);
+                let row = |n: usize| (256-a)*img[n] as u32 + a*img[n+1] as u32;
+                let coverage = ((256-b)*row(k) + b*row(k+36) + 32768) >> 16;
+                if coverage > 0 { c.blend(x + i - 18, y + j - 18, col, coverage); }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -173,15 +236,18 @@ fn panel_view() -> (i32, i32) {
 impl PlayerApp {
     pub fn new() -> PlayerApp {
         PlayerApp {
+            details: Details::default(),
             cache_player_cover: std::env::var_os("R3_UX_PLAYER_ART").is_none_or(|v| v != "0"),
-            reader: None,
-            pending: None,
-            requested: None,
             favorites: vec![],
             favorites_key: (u64::MAX, u64::MAX),
             swipe: 0,
             tools: CoverTools::default(),
             cover_return:None,
+            cover_owner: None,
+            departing: None,
+            departing_px: None,
+            side_default: None,
+            button: Default::default(),
             seek: PrecisionSeek::default(),
             scrub_locked:false,
             pressed: None,
@@ -192,15 +258,13 @@ impl PlayerApp {
             panel_anim: None,
             scroll: 0,
             gesture: ScrollState::new(),
-            lyr: Vec::new(),
             center: None,
             lyr_cur: -1,
+            lyr_light: None,
             lyr_manual: 0,
 
-            info_size: 0,
             lyric_key:None,
             panel_tools:Default::default(),
-            info_tags:None,
         }
     }
 
@@ -214,6 +278,7 @@ impl PlayerApp {
             host.ensure_queue();
         }
         self.center = None;
+        self.lyr_light = None;
         self.scroll = 0;
         self.lyr_manual = 0;
         self.panel_tools=Default::default();
@@ -247,6 +312,7 @@ impl PlayerApp {
     fn close_panel(&mut self, now: u64) {
         self.panel_tools=Default::default();
         self.center = None;
+        self.lyr_light = None;
         self.panel_anim = Some(Tween {
             from: self.panel_p,
             to: 0,
@@ -262,7 +328,7 @@ impl PlayerApp {
         let content = match self.panel {
             Panel::Favorites => self.favorites.len() as i32 * LIST_ROW,
             Panel::Playlist => return (host.queue.len() as i32*QROW-(FOOT-QUEUE_TOP)).max(0),
-            Panel::Lyrics => {let (head,end,line)=self.lyric_geometry(host);return (self.lyr.len() as i32*line-(end-head)).max(0)},
+            Panel::Lyrics => {let (head,end,line)=self.lyric_geometry(host);return (self.details.lyr.len() as i32*line-(end-head)).max(0)},
             Panel::Info => return (INFO_HEADER+self.info_rows(host).len() as i32*INFO_ROW-(FOOT-INFO_TOP)).max(0),
             Panel::None => 0,
         };
@@ -289,6 +355,9 @@ impl PlayerApp {
         if self.lyric_key.as_ref().map(|(p,start)|(p.as_str(),*start))!=t.map(|v|(v.path.as_str(),v.start_ms)){
             self.lyric_key=t.map(crate::shell::preferences::key);
             self.lyr_manual=0;self.center=None;self.scroll=0;
+            self.lyr_cur = -1;
+            self.lyr_light = None;
+            self.gesture.cancel();
             self.panel_tools=Default::default();
         }
         self.request(h, true)
@@ -297,35 +366,13 @@ impl PlayerApp {
         self.request(h, false)
     }
     fn request(&mut self, h: &Shell, lyrics: bool) {
-        let path = h.playback.art_key().unwrap_or_default();
-        if self
-            .requested
-            .as_ref()
-            .is_some_and(|(prev, full)| prev == path && (*full || !lyrics))
-        {
-            return;
-        }
-        // A separate reply channel makes a late result from the previous track unreachable.
-        self.pending = None;
-        self.lyr.clear();
-        self.lyr_cur = -1;
-        self.info_size = 0;
-        self.info_tags=None;
-        self.scroll = 0;
-        self.center = None;
-        self.lyr_manual = 0;
-        self.gesture.cancel();
-        self.requested = Some((path.into(), lyrics));
-        if path.is_empty() {
-            return;
-        }
-        if self.reader.is_none() {
-            self.reader = LatestWriter::with_kind("track-details", "metadata", metadata).ok();
-        }
-        if let Some(w) = &self.reader {
-            let (tx, rx) = mpsc::channel();
-            self.pending = Some(rx);
-            w.submit((path.into(), lyrics, tx));
+        if h.music().request_details(&mut self.details,lyrics) {
+            self.lyr_cur = -1;
+            self.lyr_light = None;
+            self.scroll = 0;
+            self.center = None;
+            self.lyr_manual = 0;
+            self.gesture.cancel();
         }
     }
     fn cue_ms(host: &Shell) -> u32 {
@@ -335,14 +382,25 @@ impl PlayerApp {
             .map_or(0, |t| t.start_ms)
     }
     fn sync_lyrics(&mut self, host: &Shell, now: u64) {
-        if self.lyr.is_empty() || self.plain() {
+        if self.details.lyr.is_empty() || self.plain() {
             return;
         }
         let rate = host.playback.rate.max(1) as u64;
         let ms = host.playback.pos as u64 * 1000 / rate;
         let ms=(ms as i64+Self::cue_ms(host) as i64+self.offset_ms(host)as i64).clamp(0,u32::MAX as i64)as u32;
-        let idx = self.lyr.partition_point(|e| e.0 <= ms) as i32 - 1;
-        self.lyr_cur = idx;
+        let idx = self.details.lyr.partition_point(|e| e.0 <= ms) as i32 - 1;
+        if self.lyr_light.as_ref().is_some_and(|l| l.fade.done(now)) {
+            self.lyr_light = None;
+        }
+        if self.lyr_cur != idx {
+            self.lyr_light = self.details.lyr.get(self.lyr_cur as usize).map(|&(at, _)| LyricLight {
+                from: at,
+                fade: Tween { from: 0, to: 255, t0: now, dur: LINE_MS, curve: ease_in_out },
+                amount: 0,
+            });
+            self.lyr_cur = idx;
+        }
+        if let Some(l) = &mut self.lyr_light { l.amount = l.fade.value(now) as u32; }
         if matches!(self.drag,Drag::Panel|Drag::Dismiss{..})
             || self.gesture.animating()
             || self.lyr_manual != 0 && now.saturating_sub(self.lyr_manual) < 5000
@@ -361,7 +419,7 @@ impl PlayerApp {
                 from: self.scroll,
                 to: target,
                 t0: now,
-                dur: 250,
+                dur: LINE_MS,
                 curve: ease_in_out,
             });
         }
@@ -420,9 +478,9 @@ impl PlayerApp {
                         self.close_panel(now)
                     }
                 }
-                93..=189 => h.prev_track(),
-                190..=289 => h.toggle_play(),
-                290..=382 => h.next_track(),
+                93..=189 => h.music_mut().previous(),
+                190..=289 => h.music_mut().toggle(),
+                290..=382 => h.music_mut().next(),
                 _ => {
                     if self.panel == Panel::Playlist {
                         self.close_panel(now)
@@ -466,23 +524,17 @@ impl App for PlayerApp {
         }
     }
     fn assets_pending(&self) -> bool {
-        self.pending.is_some()
+        self.details.pending()
+    }
+    fn debug_mem_bytes(&self) -> usize {
+        self.side_default.as_ref().map_or(0, |(_, p)| p.capacity() * crate::canvas::PIXEL_BYTES)
+    }
+    fn discard_transient(&mut self) {
+        self.side_default = None;
     }
     fn poll_assets(&mut self) -> bool {
-        let Some(rx) = &self.pending else {
-            return false;
-        };
-        match rx.try_recv() {
-            Err(TryRecvError::Empty) => return false,
-            Ok((bytes, lines,tags)) => {
-                self.info_tags=tags;
-                self.info_size = bytes;
-                self.lyr = lines;
-                self.lyr_cur = -1;
-            }
-            Err(TryRecvError::Disconnected) => {}
-        }
-        self.pending = None;
+        if !self.details.poll() {return false;}
+        self.lyr_cur = -1;
         true
     }
     fn id(&self) -> Route {
@@ -511,6 +563,9 @@ impl App for PlayerApp {
         if self.panel==Panel::None {return false}
         if self.panel==Panel::Favorites && !h.playback.is_loaded() { h.close_player(h.frame_now()); }
         self.panel_tools=Default::default();
+        self.gesture.cancel();
+        self.center = None;
+        self.lyr_light = None;
         self.panel=Panel::None;
         self.panel_p=0;
         self.panel_anim=None;
@@ -530,11 +585,16 @@ impl App for PlayerApp {
         self.drag == Drag::Scrub && self.panel == Panel::None
     }
 
-    fn bare_player(&self) -> bool {
-        !self.sheet.active() && self.panel == Panel::None && self.panel_p == 0 && self.panel_anim.is_none()
-            // Never prime either physical back buffer with an intermediate sleeve.
+    fn can_morph(&self) -> bool {
+        self.panel_tools.options == Options::None && !self.sheet.active() && self.panel == Panel::None
+            && self.panel_p == 0 && self.panel_anim.is_none()
             && self.swipe == 0 && self.cover_return.is_none() && !self.tools.active()
-            && !(self.drag==Drag::Scrub && self.seek.divisor>1)
+            && !(self.drag == Drag::Scrub && self.seek.divisor > 1)
+    }
+
+    fn bare_player(&self) -> bool {
+        // A shrinking heart must not be captured as a permanent background.
+        self.can_morph() && self.button.hit.is_none()
     }
 
     fn draw_transport_rows(&self, host: &Shell, c: &mut Canvas, font: &mut Text) -> bool {
@@ -560,17 +620,29 @@ impl App for PlayerApp {
     ) {
         let t = host.th;
         c.set_clip(0, dy.max(0), W, H - dy.max(0));
-        let bg = Self::background(host);
-        if dy == 0 {
+        let p = host.modal_p;
+        let shared = dy > 0 && (1..1024).contains(&p) && host.shared_track == Some(true) && host.playback.is_loaded();
+        let mut bg = Self::background(host);
+        if shared {
+            let mini = if t.dark { rgb(33,34,37) } else { t.surf };
+            bg = blend_pixel(mini, bg, (p/2).min(255) as u32);
+            c.rect(0, dy, W, H-dy, bg);
+        } else if dy == 0 {
             c.fill(bg)
         } else {
             c.rrect(0, dy, W, H + 36, 32, bg)
         }
+        if shared && p < 815 {
+            self.draw_expanding_track(host, c, font, dy, p, bg);
+            c.clear_clip();
+            return;
+        }
         if self.panel_p < 1024 {
-            symbol(c, "down", 39, dy + 67, t.text);
+            if host.player_can_collapse() { symbol(c, "down", 39, dy + 67, t.text); }
             symbol(c, "more", 441, dy + 67, t.text);
             let ab = host.prefs.get("ab") == 1;
-            let speed = host.prefs.get("speed") == 1;
+            let pure=host.prefs.get("pure")==1;
+            let speed = !pure && host.prefs.get("speed") == 1;
             if ab {
                 let text = match host.prefs.ab {
                     None => "A–B",
@@ -584,7 +656,13 @@ impl App for PlayerApp {
                     [host.prefs.get("rate").clamp(0, 7) as usize];
                 font.draw_center(c, 306, 386, dy + 76, label, 23., host.accent(), 255)
             }
-            let line = if ab || speed {
+            let line = if pure && host.playback.path_flags & crate::media::PURE_ACTIVE != 0 {
+                let pb=&host.playback;
+                let exact=host.device.wireless.is_none() && pb.path_flags & crate::media::PCM_EXACT!=0
+                    && pb.media.as_ref().is_some_and(|m|matches!(m.ext.to_ascii_lowercase().as_str(),"wav"|"flac"|"ape"));
+                let label=if exact {"Bit-perfect"} else {"纯净直通"};
+                if ab {label.into()} else {format!("{label} · {} Hz · {} bit",pb.rate,pb.bits)}
+            } else if ab || speed {
                 host.playback
                     .media
                     .as_ref()
@@ -594,7 +672,11 @@ impl App for PlayerApp {
             };
             let format = font.ellipsize(&line, 23., if ab || speed { 129 } else { 311 });
             font.draw_center(c, 0, W, dy + 74, &format, 23., t.text2, 255);
-            if host.playback.is_loaded() {
+            if shared {
+                let veil = ((1024-p)*255/209) as u32;
+                c.tint_v(dy, 90, bg, veil, veil);
+                self.draw_expanding_track(host, c, font, dy, p, bg);
+            } else if host.playback.is_loaded() {
                 host.ensure_art_for_playback();
                 self.draw_carousel(host,c,font,dy,alpha);
                 let title = font.ellipsize(host.playback.title(), 43., 351);
@@ -603,13 +685,8 @@ impl App for PlayerApp {
                 let sub = font.ellipsize(singer, 27., 360);
                 font.draw(c, 30, dy + 526, &sub, 27., t.text2, 245);
                 let liked = host.liked();
-                symbol(
-                    c,
-                    if liked { "heartOn" } else { "heart" },
-                    432,
-                    dy + 495,
-                    if liked { accent(t.dark) } else { t.text },
-                );
+                self.button.draw(c, Hit::Favorite, liked, 432, dy + 495,
+                    if liked { accent(t.dark) } else { t.text });
                 self.draw_transport(host, c, font, dy, alpha);
             } else {
                 font.draw_center(c, 0, W, dy + 332, "暂无播放", 37., t.text, 255);
@@ -625,8 +702,9 @@ impl App for PlayerApp {
 
     fn touch_down(&mut self, _host: &mut Shell, x: i32, y: i32, now: u64) -> bool {
         if self.panel_tools.options!=Options::None {self.panel_tools.down=Some((x,y));return true}
-        if self.panel==Panel::Playlist && self.panel_anim.is_none() && self.lift_down(_host,x,y,now){return true}
-        if self.sheet.active(){self.sheet.down=Some((x,y,self.sheet.offset));self.sheet.anim=None;return true}
+        if self.panel==Panel::Playlist && self.panel_anim.is_none() && !self.gesture.animating()
+            && self.lift_down(_host,x,y,now){return true}
+        if self.sheet.active(){self.sheet.grab(x,y);return true}
         // 面板打开时它就是模态层：只处理关闭、滚动和点选。
         if self.panel != Panel::None {
             self.center = None;
@@ -634,10 +712,19 @@ impl App for PlayerApp {
                 self.drag=Drag::Dismiss{y0:y,p0:self.panel_p};
                 return true;
             }
+            let play = if self.panel == Panel::Playlist {
+                y >= FOOT && (322..=402).contains(&x)
+            } else {
+                !self.full(_host) && play_rect().contains(x, y)
+            };
+            if play && !self.gesture.animating() {
+                self.button.press(Hit::Play, now);
+            }
             self.gesture.start(self.scroll, y);
             self.drag = Drag::Panel;
             return true;
         }
+        self.check_cover_owner(_host);
         if (ART_Y..ART_Y+ART_S).contains(&y) && self.cover_return.take().is_some() {
             self.drag=Drag::Cover{x0:x,start:self.swipe};
             return true;
@@ -658,7 +745,7 @@ impl App for PlayerApp {
                 Rect {
                     x: 305,
                     y: 40,
-                    w: if _host.prefs.get("speed") == 1 { 77 } else { 0 },
+                    w: if _host.prefs.get("pure")!=1 && _host.prefs.get("speed") == 1 { 77 } else { 0 },
                     h: 65,
                 },
             ),
@@ -667,7 +754,7 @@ impl App for PlayerApp {
                 Rect {
                     x: 0,
                     y: 40,
-                    w: 98,
+                    w: if _host.player_can_collapse() { 98 } else { 0 },
                     h: 65,
                 },
             ),
@@ -717,6 +804,8 @@ impl App for PlayerApp {
         .into_iter()
         .find(|(_, r)| r.contains(x, y));
         if let Some((h, r)) = hit {
+            if h == Hit::Cover { self.cover_owner = Some(Self::cover_id(_host)); }
+            if matches!(h, Hit::Play | Hit::Favorite) { self.button.press(h, now); }
             self.pressed = Some((h, r, now));
             self.drag = Drag::Pending { x0: x, y0: y };
             return true;
@@ -734,7 +823,8 @@ impl App for PlayerApp {
     fn touch_move(&mut self, host: &mut Shell, x: i32, y: i32, now: u64) {
         if self.panel_tools.options!=Options::None{return}
         if self.panel_tools.lift.is_some(){self.lift_update(host,y,now);return}
-        if self.sheet.active(){self.sheet.move_to(y);return}
+        if self.sheet.active(){self.sheet.move_to(x,y);return}
+        if (x - host.tx0).abs() > 36 || (y - host.ty0).abs() > 8 { self.button.release(now); }
         match self.drag {
             Drag::Pending { x0, y0 } => {
                 let dx = x - x0;
@@ -754,13 +844,13 @@ impl App for PlayerApp {
                     self.panel_p=follow(0,-dy,H);
                     self.drag=Drag::Dismiss{y0,p0:0};
                 } else if dy > 8 && dy > dx.abs() {
-                    self.swipe = 0;
+                    self.reset_cover();
+                    self.tools = CoverTools::default();
                     // 下滑：交给宿主，让 sheet 跟手收起
                     self.pressed = None;
                     self.drag = Drag::None;
                     host.begin_player_drag(y0, now);
                 } else if dx.abs() > 36 || dy.abs() > 42 {
-                    self.swipe = 0;
                     self.pressed = None;
                     self.drag = Drag::None;
                 }
@@ -777,7 +867,10 @@ impl App for PlayerApp {
                 }
                 self.seek.update(x,y);
             }
-            Drag::Cover{x0,start} => self.swipe=(start+x-x0).clamp(-PITCH,PITCH),
+            Drag::Cover{x0,start} => {
+                let limit = PITCH.max(start.abs());
+                self.swipe=(start+x-x0).clamp(-limit,limit);
+            }
             Drag::Dismiss{y0,p0} => self.panel_p=follow(p0,y0-y,H),
             Drag::Panel => {
                 if host.ty0<115 && !self.panel_tools.edit && !self.full(host) && y-host.ty0>8 && y-host.ty0>(x-host.tx0).abs() {
@@ -796,6 +889,8 @@ impl App for PlayerApp {
     }
 
     fn touch_up(&mut self, host: &mut Shell, x: i32, y: i32, now: u64) {
+        self.button.release(now);
+        self.check_cover_owner(host);
         if self.panel_tools.options!=Options::None{self.options_up(host,x,y,now);return}
         if self.panel_tools.lift.is_some(){self.drop_queue(host,y,now);return}
         if self.sheet.active(){self.sheet_up(host,x,y,now);return}
@@ -808,14 +903,14 @@ impl App for PlayerApp {
                     } else if r.contains(x, y) && now.saturating_sub(t0) < 600 {
                         match hit {
                             Hit::Back => host.close_player(now),
-                            Hit::Play => host.toggle_play(),
-                            Hit::Prev => host.prev_track(),
-                            Hit::Next => host.next_track(),
+                            Hit::Play => host.music_mut().toggle(),
+                            Hit::Prev => host.music_mut().previous(),
+                            Hit::Next => host.music_mut().next(),
                             Hit::Library => {
                                 host.modal_from = Route::Library;
                                 host.close_player(now);
                             }
-                            Hit::Favorite => host.toggle_like(),
+                            Hit::Favorite => host.music_mut().toggle_current_favorite(),
                             Hit::Ab => {
                                 let n = host.playback.pos / host.playback.rate.max(1);
                                 match host.prefs.ab {
@@ -827,7 +922,7 @@ impl App for PlayerApp {
                                     }
                                     Some((a, None)) if n > a => {
                                         host.prefs.ab = Some((a, Some(n)));
-                                        host.seek_sec(a)
+                                        host.music_mut().seek(a)
                                     }
                                     Some((_, None)) => {
                                         host.prefs.ab = None;
@@ -858,14 +953,14 @@ impl App for PlayerApp {
                 let total = host.playback.total as u64;
                 let rate = host.playback.rate.max(1) as u64;
                 let sec = (self.seek.position(total as u32) as u64 / rate) as u32;
-                host.seek_sec(sec);
+                host.music_mut().seek(sec);
             }
             Drag::Cover{start,..} => {
                 let dx=self.swipe-start;
                 let dir=if dx.signum()==self.swipe.signum() && finish(dx.abs(),host.gvx*dx.signum(),60) {
                     -dx.signum()
                 }else{0};
-                self.settle_cover(host,dir,now);
+                self.settle_cover(host,dir,host.gvx,now);
             }
             Drag::Dismiss{p0:0,..} => {
                 if finish(pixels(self.panel_p,H),-host.gvy,112) {
@@ -889,6 +984,7 @@ impl App for PlayerApp {
             }
             Drag::None => {}
         }
+        if self.cover_return.is_none() { self.reset_cover(); }
         self.drag = Drag::None;
     }
 
@@ -896,10 +992,13 @@ impl App for PlayerApp {
         self.panel_tools.lift=None;
         self.panel_tools.down=None;
         if self.sheet.down.take().is_some(){self.sheet.offset=0}
-        if matches!(self.drag,Drag::Dismiss{p0:0,..}) {self.panel=Panel::None;self.panel_p=0;}
+        if matches!(self.drag,Drag::Dismiss{p0:0,..}) {
+            self.panel=Panel::None; self.panel_p=0;
+            self.center=None; self.lyr_light=None;
+        }
         else if matches!(self.drag,Drag::Dismiss{..}) {self.panel_p=1024;}
-        self.cover_return=None;
-        self.swipe = 0;
+        self.reset_cover();
+        self.button = Default::default();
         self.gesture.cancel();
         self.pressed = None;
         self.drag = Drag::None;
@@ -907,12 +1006,14 @@ impl App for PlayerApp {
     }
 
     fn tick(&mut self, host: &mut Shell, now: u64) {
+        self.button.tick(now);
+        self.check_cover_owner(host);
         self.tools.tick(now);self.sheet.tick(now);
         if let Some(l)=self.panel_tools.lift{self.lift_update(host,l.y,now)}
         if self.panel_tools.slide.is_some_and(|t|t.done(now)){self.panel_tools.slide=None}
-        if let Some(t)=self.cover_return {
+        if let Some(t)=&self.cover_return {
             self.swipe=t.value(now);
-            if t.done(now) { self.cover_return=None; self.swipe=0; }
+            if t.done(now) { self.reset_cover(); }
         }
         self.gesture.tick(&mut self.scroll, now);
         if let Some(t) = self.panel_anim {
@@ -942,6 +1043,8 @@ impl App for PlayerApp {
             || self.sheet.anim.is_some() || self.panel_anim.is_some() || self.cover_return.is_some() || self.tools.fade.is_some()
             || self.gesture.animating()
             || self.center.is_some()
+            || self.lyr_light.is_some()
+            || self.button.anim.is_some()
             || self.wake_after_ms(_now) == Some(0)
     }
 
@@ -949,7 +1052,7 @@ impl App for PlayerApp {
         (self.panel == Panel::Lyrics
             && self.lyr_manual != 0
             && !matches!(self.drag,Drag::Panel|Drag::Dismiss{..})
-            && !self.lyr.is_empty() && !self.plain())
+            && !self.details.lyr.is_empty() && !self.plain())
         .then(|| self.lyr_manual.saturating_add(5000).saturating_sub(now))
     }
 
@@ -959,7 +1062,7 @@ impl App for PlayerApp {
 }
 
 impl PlayerApp {
-    fn background(h: &Shell) -> u16 {
+    fn background(h: &Shell) -> Pixel {
         if h.th.dark {
             rgb(17, 18, 20)
         } else {
@@ -984,16 +1087,10 @@ impl PlayerApp {
         c.circle_aa(
             240,
             y,
-            if self.panel == Panel::None { 40 } else { 34 },
+            (if self.panel == Panel::None { 40 } else { 34 }) - self.button.shrink(Hit::Play, 4),
             t.text,
         );
-        symbol(
-            c,
-            if h.playback.playing { "pause" } else { "play" },
-            240,
-            y,
-            t.bg,
-        );
+        self.button.draw(c, Hit::Play, h.playback.playing, 240, y, t.bg);
         symbol(c, "next", 336, y, t.text);
         symbol(
             c,
@@ -1006,6 +1103,87 @@ impl PlayerApp {
                 t.text
             },
         );
+    }
+
+    /// The mini bar and full player use the same current-track art, including
+    /// the wallpaper fallback. No captured copy of a previous song survives.
+    fn draw_expanding_track(&self, h: &mut Shell, c: &mut Canvas, f: &mut Text, dy: i32, p: i32, bg: Pixel) {
+        use crate::motion::lerp;
+        let t = h.th;
+        let wide = h.prefs.get("layout") == 1;
+        let (end_x,end_y,side,radius) = if wide { (58,92,364,24) } else { (ART_X,ART_Y,ART_S,16) };
+        let x = lerp(18,end_x,p);
+        let y = dy + lerp(14,end_y,p);
+        let size = lerp(62,side,p);
+        h.ensure_art_for_playback();
+        if !Self::draw_current_thumb(h,size,|px,n| {
+            c.blit_scaled_rrect(px,n,n,x,y,size,size,lerp(10,radius,p),255);
+        }) {
+            if let Some(a) = h.art() {
+                c.blit_scaled_rrect(&a.big, ART_B as usize, ART_B as usize, x,y,size,size,lerp(10,radius,p),255);
+            }
+        }
+
+        // Lay out each label just once at its final font size. Scale one
+        // line of pixels, never superimpose two differently sized strings.
+        let tx = if p < 300 { x+size+15 } else { lerp(if wide { 195 } else { 190 },30,(p-300)*1024/724) };
+        let ty = lerp(648,491,p) + 80*p*(1024-p)/(1024*1024);
+        let sy = ty + lerp(28,35,p);
+        let title = f.ellipsize(h.playback.title(), 43., 351);
+        let singer = h.playback.track_index().and_then(|i| h.tracks.get(i))
+            .map_or(h.playback.subtitle(), |tr| if tr.artist.is_empty() { "未知歌手" } else { &tr.artist });
+        let sub = f.ellipsize(singer, 27., 360);
+        let scale = (p-170).max(0)*1024/854;
+        const SW: usize = 364;
+        const SH: usize = 54;
+        h.shared_label.resize(SW*SH,0);
+        for (text, line, weight, px, q) in [
+            (title, ty, true, 43., lerp(572,1024,scale)),
+            (sub, sy, false, 27., lerp(758,1024,scale)),
+        ] {
+            let buf = &mut h.shared_label;
+            let mut layer = Canvas::new(buf, SW, SW as i32, SH as i32);
+            layer.fill(0);
+            if weight { bold(f,&mut layer,0,41,&text,px,crate::canvas::WHITE); }
+            else { f.draw(&mut layer,0,41,&text,px,crate::canvas::WHITE,245); }
+            let ink = if weight { t.text } else { t.text2 };
+            let height = if weight { 52 } else { 53 };
+            let first = if weight { 0 } else { 14 };
+            let width = (((SW as i32-1) * q / 1024).min(W-tx-12)) as usize;
+            let step = 262144/q;
+            for row in first*q/1024..height*q/1024 {
+                let dst_y = line - 41*q/1024 + row;
+                if !(dy..H-18).contains(&dst_y) { continue; }
+                let dst = dst_y as usize*c.stride + tx as usize;
+                let v = (row*step) as usize;
+                let sy = v>>8;
+                let src = sy * SW;
+                for (col, dest) in c.buf[dst..dst+width].iter_mut().enumerate() {
+                    let u = col*step as usize;
+                    let i = src + (u>>8);
+                    let mix = crate::canvas::filter_pixel;
+                    let a = mix(buf[i],buf[i+1],(u&255) as u32);
+                    let b = mix(buf[i+SW],buf[i+SW+1],(u&255) as u32);
+                    let coverage = mix(a,b,(v&255) as u32) & 255;
+                    if coverage != 0 { *dest = blend_pixel(*dest,ink,coverage); }
+                }
+            }
+        }
+        if p < 120 {
+            let ink = blend_pixel(t.text,bg,(p*255/120) as u32);
+            symbol(c,if h.playback.playing { "pause" } else { "play" },372,dy+45,ink);
+            symbol(c,"next",438,dy+45,ink);
+            c.rect(0,dy,h.playback.progress_1024()*W/1024,3,blend_pixel(rgb(255,90,28),bg,(p*255/120) as u32));
+        }
+        if p >= 615 {
+            c.set_clip(0, dy, W, H-dy-20);
+            self.draw_transport(h,c,f,dy,255);
+            let veil = ((1024-p)*255/409) as u32;
+            c.tint_v(dy+540, H-(dy+540), bg, veil, veil);
+            let liked = h.liked();
+            let color = if liked { accent(t.dark) } else { t.text };
+            symbol(c,if liked { "heartOn" } else { "heart" },432,dy+495,blend_pixel(color,bg,veil));
+        }
     }
 
     fn draw_transport(&self, h: &Shell, c: &mut Canvas, f: &mut Text, dy: i32, _alpha: u32) {
@@ -1046,7 +1224,7 @@ impl PlayerApp {
                 if x < line {
                     accent(t.dark)
                 } else {
-                    blend565(t.bg, t.text, 80)
+                    blend_pixel(t.bg, t.text, 80)
                 },
             );
         }
@@ -1156,11 +1334,7 @@ impl PlayerApp {
             };
             let y = start + idx as i32 * LIST_ROW - self.scroll;
             let active = h.playback.track_index() == Some(gi);
-            h.with_app(Route::Library, |a, host| {
-                if let Some(track) = host.tracks.get(gi) {
-                    a.thumbnail(c, &track.path, 22, y + 14, 64, false)
-                }
-            });
+            h.draw_track_thumbnail(c, gi, 22, y + 14, 64);
             let Some(track) = h.tracks.get(gi) else {
                 continue;
             };
@@ -1201,7 +1375,7 @@ impl PlayerApp {
             if h.playback.track_index().is_some(){
                 for (n,label) in ["专辑","歌手","文件夹"].into_iter().enumerate(){
                     let x=15+n as i32*152;
-                    c.rrect(x,start+141,144,64,19,blend565(Self::background(h),t.text,19));
+                    c.rrect(x,start+141,144,64,19,blend_pixel(Self::background(h),t.text,19));
                     f.draw_center(c,x,x+144,start+182,label,25.,h.accent(),255);
                 }
             }else{f.draw_center(c,0,W,start+181,"单文件播放",24.,t.text2,255)}
@@ -1212,7 +1386,7 @@ impl PlayerApp {
                 f.draw(c,25,y+43,label,24.,t.text2,255);
                 let s=f.ellipsize(&value,25.,if label.is_empty(){427}else{303});
                 f.draw_right(c,454,y+43,&s,25.,t.text,255);
-                c.rect(25,y+INFO_ROW-1,430,1,blend565(Self::background(h),t.text,25))
+                c.rect(25,y+INFO_ROW-1,430,1,blend_pixel(Self::background(h),t.text,25))
             }
             y+=INFO_ROW;
         }
@@ -1225,7 +1399,7 @@ impl PlayerApp {
         let rate = host.playback.rate.max(1);
         if let Some(t)=tr{
             rows.push(("专辑",t.album_label().to_owned()));
-            if !t.album_artist.is_empty(){rows.push(("专辑歌手",t.album_artist.clone()))}
+            if !t.album_artist.is_empty(){rows.push(("专辑歌手",t.album_artist.to_string()))}
             if t.number>0{rows.push(("曲序",format!("Disc {} · {:02}",t.disc.max(1),t.number)))}
         }
         rows.push((
@@ -1274,13 +1448,13 @@ impl PlayerApp {
         ));
         rows.push((
             "文件大小",
-            if self.info_size > 0 {
-                fmt_size(self.info_size)
+            if self.details.info_size > 0 {
+                fmt_size(self.details.info_size)
             } else {
                 "—".to_string()
             },
         ));
-        if let Some(t)=&self.info_tags{
+        if let Some(t)=&self.details.info_tags{
             for (label,value) in [("流派",&t.genre),("发行年份",&t.year),("作曲家",&t.composer)]{
                 if !value.is_empty(){rows.push((label,value.clone()))}
             }
@@ -1292,105 +1466,6 @@ impl PlayerApp {
         }
         rows
     }
-}
-
-/// 同名 LRC / TXT，和 CUE 共用 UTF-8、UTF-16 与 GBK 识别。
-fn read_lrc(song: &str) -> Vec<(u32, String)> {
-    let p = std::path::Path::new(song);
-    use std::io::Read;
-    let bytes = ["lrc", "LRC", "txt", "TXT"]
-        .iter()
-        .find_map(|ext| {
-            let f = std::fs::File::open(p.with_extension(ext)).ok()?;
-            if !f.metadata().ok()?.is_file() {
-                return None;
-            }
-            let mut b = vec![];
-            f.take(512 * 1024).read_to_end(&mut b).ok()?;
-            Some(b)
-        })
-        .ok_or(());
-    let Ok(b) = bytes else {
-        return Vec::new();
-    };
-    words(&crate::text_codec::decode(&b).unwrap_or_default())
-}
-
-/// `[mm:ss.xx]歌词` 逐行解析；一行多个时间标签都算。
-fn parse_lrc(text: &str) -> Vec<(u32, String)> {
-    let mut out: Vec<(u32, String)> = Vec::new();
-    for raw in text.lines() {
-        let mut s = raw.trim_start_matches('\u{feff}').trim();
-        let mut stamps: Vec<u32> = Vec::new();
-        let mut ok = true;
-        loop {
-            if !s.starts_with('[') {
-                break;
-            }
-            let Some(end) = s.find(']') else {
-                ok = false;
-                break;
-            };
-            match parse_stamp(&s[1..end]) {
-                Some(ms) => {
-                    if stamps.len() >= 16 {
-                        break;
-                    }
-                    stamps.push(ms);
-                    s = s[end + 1..].trim_start();
-                }
-                None => {
-                    // [ti:] / [ar:] / [offset:] 这类元信息整行跳过。
-                    ok = false;
-                    break;
-                }
-            }
-        }
-        if !ok || stamps.is_empty() {
-            continue;
-        }
-        let body = s.trim();
-        if body.is_empty() {
-            continue;
-        }
-        for ms in stamps {
-            if out.len() >= 3000 {
-                break;
-            }
-            out.push((ms, body.chars().take(160).collect()));
-        }
-    }
-    out.sort_by_key(|e| e.0);
-    out
-}
-
-/// `mm:ss`、`mm:ss.xx`、`mm:ss:xx` 都接受。
-fn parse_stamp(tag: &str) -> Option<u32> {
-    let (m, rest) = tag.split_once(':')?;
-    let m: u32 = m.trim().parse().ok()?;
-    let (sec, frac) = match rest.split_once(['.', ':']) {
-        Some((a, b)) => (a, b),
-        None => (rest, ""),
-    };
-    let sec: u32 = sec.trim().parse().ok()?;
-    let frac = frac.trim();
-    let frac_ms = if frac.is_empty() {
-        0
-    } else {
-        let d: u32 = frac.parse().ok()?;
-        match frac.len() {
-            1 => d * 100,
-            2 => d * 10,
-            _ => d.min(999),
-        }
-    };
-    if sec >= 60 {
-        return None;
-    }
-    m.checked_mul(60)?
-        .checked_add(sec)?
-        .checked_mul(1000)?
-        .checked_add(frac_ms)
 }
 
 #[cfg(test)]
@@ -1433,7 +1508,7 @@ mod tests {
         h.preview_playback(0, 2000, 25000, 1000);
         let mut p = PlayerApp::new();
         p.panel = Panel::Lyrics;
-        p.lyr = (0..20).map(|i| (i * 1000, i.to_string())).collect();
+        p.details.lyr = (0..20).map(|i| (i * 1000, i.to_string())).collect();
         p.lyr_manual = 100;
         p.sync_lyrics(&h, 5099);
         assert_eq!(p.lyr_cur, 7);
@@ -1446,6 +1521,99 @@ mod tests {
     }
 
     #[test]
+    fn lyric_crossfade_shares_the_scroll_clock_and_stops_when_hidden() {
+        let mut h = Shell::new();
+        let mut p = PlayerApp::new();
+        p.panel = Panel::Lyrics;
+        p.details.lyr = (0..18).map(|i| (i * 1000, i.to_string())).collect();
+        h.playback.rate = 1000;
+        h.playback.pos = 5000;
+        p.sync_lyrics(&h, 0);
+        p.sync_lyrics(&h, 300);
+        let origin = p.scroll;
+        h.playback.pos = 6000;
+        p.sync_lyrics(&h, 400);
+        assert_eq!(p.line_light(5000), 255);
+        assert_eq!(p.line_light(6000), 0);
+        p.sync_lyrics(&h, 400 + LINE_MS / 2);
+        assert_eq!(p.scroll, origin + LYR_LINE / 2);
+        assert!((127..=128).contains(&p.line_light(6000)));
+        assert_eq!(p.line_light(5000) + p.line_light(6000), 255);
+        p.touch_down(&mut h, 250, 360, 520);
+        let paused = p.scroll;
+        p.sync_lyrics(&h, 700);
+        assert_eq!(p.scroll, paused);
+        assert_eq!(p.line_light(6000), 255);
+        h.playback.pos = 7000;
+        p.sync_lyrics(&h, 800);
+        assert!(p.animating(800));
+        p.touch_cancel();
+        p.back(&mut h);
+        assert!(!p.animating(801));
+    }
+
+    #[test]
+    fn player_buttons_animate_without_deferring_input_or_caching_a_pressed_frame() {
+        use crate::media::{Command, PlaybackApi, SharedState};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Counter(AtomicUsize);
+        impl PlaybackApi for Counter {
+            fn submit(&self, cmd: Command) {
+                assert!(matches!(cmd, Command::Toggle));
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let mut h = Shell::new();
+        let api = Arc::new(Counter(AtomicUsize::new(0)));
+        h.attach_playback(api.clone(), Arc::new(SharedState::new()));
+        h.tracks = Arc::new(vec![Track::from_path("/song.flac")]);
+        h.preview_playback(0, 50, 100, 1);
+        let mut p = PlayerApp::new();
+        p.touch_down(&mut h, 432, 495, 100);
+        p.tick(&mut h, 150);
+        assert!(!p.bare_player() && p.button.shrink(Hit::Favorite, 4) > 0);
+        let mut buf = [0; 36 * 36];
+        let mut c = Canvas::new(&mut buf, 36, 36, 36);
+        p.button.draw(&mut c, Hit::Favorite, false, 18, 18, rgb(255,255,255));
+        assert!(buf.iter().any(|&v| v != 0));
+        p.touch_up(&mut h, 432, 495, 160);
+        assert!(h.liked() && p.animating(160));
+        p.touch_down(&mut h, 240, 655, 170);
+        p.touch_up(&mut h, 240, 655, 170);
+        assert_eq!(api.0.load(Ordering::Relaxed), 1);
+        assert!(!p.bare_player());
+        p.tick(&mut h, 320);
+        assert_eq!(api.0.load(Ordering::Relaxed), 1);
+        assert!(!p.animating(320) && p.bare_player());
+        p.touch_down(&mut h, 432, 495, 330);
+        p.touch_cancel();
+        assert!(h.liked() && p.bare_player());
+    }
+
+    #[test]
+    fn closing_player_discards_queued_metadata_and_detaches_the_active_read() {
+        let wait = std::time::Duration::from_secs(3);
+        let (started, jobs) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let mut p = PlayerApp::new();
+        p.details.reader = Some(LatestWriter::new("test-meta", move |(path, _, _): Job| {
+            started.send(path).unwrap();
+            let _ = gate.recv_timeout(wait);
+        }).unwrap());
+        let reader = p.details.reader.as_ref().unwrap();
+        let (queued, pending) = mpsc::channel();
+        reader.submit(("/a.flac".into(), true, mpsc::channel().0));
+        assert_eq!(jobs.recv_timeout(wait).unwrap(), "/a.flac");
+        reader.submit(("/b.flac".into(), true, queued));
+
+        // Teardown must finish before we let the first read return.
+        drop(p);
+        assert!(matches!(pending.try_recv(), Err(TryRecvError::Disconnected)));
+        release.send(()).unwrap();
+        assert!(matches!(jobs.recv_timeout(wait), Err(mpsc::RecvTimeoutError::Disconnected)));
+    }
+
+    #[test]
     fn obsolete_lyrics_reply_cannot_change_current_song() {
         let mut h = Shell::new();
         h.tracks = Arc::new(vec![
@@ -1454,7 +1622,7 @@ mod tests {
         ]);
         let mut p = PlayerApp::new();
         let (send, jobs) = mpsc::channel();
-        p.reader =
+        p.details.reader =
             Some(LatestWriter::new("test-meta", move |j: Job| send.send(j).unwrap()).unwrap());
         h.preview_playback(0, 0, 120, 1);
         p.ensure_lyrics(&h);
@@ -1466,8 +1634,8 @@ mod tests {
         assert!(old.send((99, vec![(100, "old".into())],None)).is_err());
         current.send((42, vec![(200, "new".into())],None)).unwrap();
         assert!(p.poll_assets());
-        assert_eq!(p.lyr[0].1, "new");
-        assert_eq!(p.info_size, 42);
+        assert_eq!(p.details.lyr[0].1, "new");
+        assert_eq!(p.details.info_size, 42);
         assert!(!p.assets_pending());
     }
 }

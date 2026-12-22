@@ -255,15 +255,15 @@ impl Shelf {
                 .map(|(i, _)| i)
                 .collect();
             h.play_row(index, now, queue);
-        } else if matches!(t.ext.as_str(), "FLAC" | "MP3" | "WAV" | "APE") {
+        } else if matches!(t.ext.as_ref(), "FLAC" | "MP3" | "WAV" | "APE") {
             h.persist_tick();
             h.play_source(
                 Box::new(FileSource::new(path)),
                 MediaMeta {
                     id: MediaId::Uri(path.into()),
                     title: t.title,
-                    artist: t.artist,
-                    ext: t.ext,
+                    artist: t.artist.to_string(),
+                    ext: t.ext.to_string(),
                     kind: MediaKind::Local,
                     art_key: path.into(),
                 },
@@ -342,7 +342,7 @@ impl App for Shelf {
         let t = h.th;
         let accent = rgb(255, 97, 36);
         c.fill(if t.dark { rgb(17, 18, 20) } else { t.bg });
-        symbol(c, "back", 34, 80, t.text);
+        if self.nested() { symbol(c, "back", 34, 80, t.text); }
         if self.books() {
             f.draw_center(c, 0, 480, 91, "听书", 34., t.text, 255);
             if let Some(row) = self.rows.get(self.current(h)) {
@@ -575,9 +575,7 @@ impl App for Shelf {
             return;
         }
         if y < 119 && x < 95 {
-            if !self.back(h) {
-                h.go_home(now)
-            }
+            self.back(h);
         } else if !self.books() && y < 119 && x > 359 {
             self.refresh(false)
         } else if !self.books() && !self.nested() && (123..235).contains(&y) {

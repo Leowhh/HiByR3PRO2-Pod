@@ -1,6 +1,7 @@
 ﻿[CmdletBinding()]
 param(
   [Parameter(Mandatory = $true)][string]$RunId,
+  [ValidatePattern('^[a-fA-F0-9]{32}$')][string]$ExpectedMd5,
   [string]$Script = "",
   [ValidateSet("baseline", "candidate")][string]$Version = "baseline",
   [int]$Timeout = 60,
@@ -21,16 +22,23 @@ param(
   [string]$ExtraEnv = "",
   [string]$ScriptFile = "",
   [string]$TouchFile = "",
-  [string]$QaRoot = "c:\Users\Administrator\Documents\trae_projects\R3PRO2\r3rust\out\qa-20261211"
+  [string]$QaRoot = (Join-Path $PSScriptRoot "../../out/qa-r95")
 )
 
 $ErrorActionPreference = "Continue"
-$adb = "C:\Program Files (x86)\pcsuite\adb_41\adb.exe"
+if ($RunId -notmatch '^[a-zA-Z0-9][a-zA-Z0-9_.-]*$') { throw "Invalid run ID" }
+if (!$ExpectedMd5 -and $Version -eq "baseline") { $ExpectedMd5 = "32f9d9884494b7c1e437ae3f3267c35a" }
+if (!$ExpectedMd5) { throw "Candidate requires -ExpectedMd5 from build archive" }
+$ExpectedMd5 = $ExpectedMd5.ToLowerInvariant()
+if ($Version -eq "baseline" -and $ExtraEnv -match 'R3_UXPROBE') { throw "Baseline lacks UX export" }
+$adb = if ($env:ADB) { $env:ADB } else { (Get-Command adb -ErrorAction Stop).Source }
 $deviceDir = "/usr/data/r3dev"
 # 两版都命名为 r3player，保证 pidof/内存采样与真实进程名一致；靠目录区分版本。
 $bin = if ($Version -eq "baseline") { "$deviceDir/qa/baseline/r3player" } else { "$deviceDir/r3player" }
 $runDir = Join-Path $QaRoot "runs\$RunId"
-New-Item -ItemType Directory -Force -Path $runDir | Out-Null
+if (Test-Path $runDir) { throw "Run already exists: $RunId" }
+New-Item -ItemType Directory -Force -Path $runDir -ErrorAction Stop | Out-Null
+$runDir = (Resolve-Path $runDir).Path
 
 function AdbShell([string]$cmd) { & $adb shell $cmd 2>&1 }
 
@@ -39,21 +47,23 @@ function WriteLf([string]$path, [string[]]$lines) {
   [IO.File]::WriteAllText($path, (($lines -join "`n") + "`n"), [Text.UTF8Encoding]::new($false))
 }
 function PushLf([string]$src, [string]$dst) {
-  $tmp = Join-Path $env:TEMP ("lf_" + [IO.Path]::GetFileName($src))
-  $text = [IO.File]::ReadAllText($src) -replace "`r`n", "`n"
-  [IO.File]::WriteAllText($tmp, $text, [Text.UTF8Encoding]::new($false))
-  & $adb push $tmp $dst | Out-Null
+  $tmp = [IO.Path]::GetTempFileName()
+  try {
+    $text = [IO.File]::ReadAllText((Resolve-Path $src -ErrorAction Stop).Path) -replace "`r`n", "`n"
+    [IO.File]::WriteAllText($tmp, $text, [Text.UTF8Encoding]::new($false))
+    & $adb push $tmp $dst | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Failed push: $dst" }
+  } finally { Remove-Item -LiteralPath $tmp -Force }
 }
 
 # 夹具脚本（保持 LF）+ 语法自检，未通过直接失败。adb 偶发 "error: closed"，
 # 重试时顺带重启 adb server：连接被上轮的 shell 进程拖死时，光重试没用。
 $syntax = ""
 for ($i = 0; $i -lt 6; $i++) {
-  PushLf "c:\Users\Administrator\Documents\trae_projects\R3PRO2\r3rust\tmp\qa\run.sh" "/tmp/qa-run.sh"
-  PushLf "c:\Users\Administrator\Documents\trae_projects\R3PRO2\r3rust\tmp\qa\sample.sh" "/tmp/qa-sample.sh"
+  PushLf (Join-Path $PSScriptRoot "run.sh") "/tmp/qa-run.sh"
+  PushLf (Join-Path $PSScriptRoot "sample.sh") "/tmp/qa-sample.sh"
   $syntax = (AdbShell "sh -n /tmp/qa-run.sh && sh -n /tmp/qa-sample.sh && echo SYNTAX_OK" | Out-String)
   if ($syntax -match "SYNTAX_OK") { break }
-  Get-Process adb -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
   Start-Sleep -Seconds 2
   & $adb start-server 2>&1 | Out-Null
   Start-Sleep -Seconds 2
@@ -64,6 +74,7 @@ if ($syntax -notmatch "SYNTAX_OK") {
 
 $envLines = @(
   "export R3_BIN=$bin",
+  "export R3_EXPECT_MD5=$ExpectedMd5",
   "export R3_RESTORE_CONFIG=$(if ($NoRestore) { '0' } else { '1' })",
   "export R3_CLEAR_LIBRARY=$(if ($ClearLibrary) { '1' } else { '0' })",
   "export R3_MEM=/tmp/qa-mem-$RunId.csv",
@@ -91,16 +102,24 @@ if ($MusicDir) { $envLines += "export R3_MUSIC_DIR='$MusicDir'" }
 if ($StateSrc) { $envLines += "export R3_STATE_SRC='$StateSrc'" }
 if ($LibrarySrc) {
   & $adb push $LibrarySrc /tmp/qa-library-src.txt | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "QA push failed" }
   $envLines += "export R3_LIBRARY_SRC='/tmp/qa-library-src.txt'"
 }
 if ($ExtraEnv) { $envLines += $ExtraEnv }
 if ($ScriptFile) {
   & $adb push $ScriptFile /tmp/qa-script.txt | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "QA push failed" }
   $envLines += "export R3_SCRIPT_FILE='/tmp/qa-script.txt'"
 }
 if ($TouchFile) {
   if ($Script -or $ScriptFile) { throw "TouchFile 不能与内部 Script/ScriptFile 同轮使用" }
-  & $adb push $TouchFile /tmp/qa-touch.sh | Out-Null
+  if ($ExtraEnv -match 'R3_UXPROBE=1' -and $ExtraEnv -notmatch 'R3_UX_DUMP_AT=') {
+    # Use the post-trace signal, never export a partial ring during interaction.
+    $envLines += "export R3_UX_DUMP_AT=9999999"
+  }
+  PushLf $TouchFile /tmp/qa-touch.sh
+  if ((AdbShell "sh -n /tmp/qa-touch.sh && echo SYNTAX_OK" | Out-String) -notmatch 'SYNTAX_OK') { throw "Bad touch script" }
+  Copy-Item $TouchFile (Join-Path $runDir "touch.sh")
   $envLines += "export R3_TOUCH_FILE='/tmp/qa-touch.sh'"
   $lastMs = [math]::Max($lastMs, $TouchTailMs)
   $settle = [math]::Max($settle, [math]::Ceiling($lastMs / 1000.0) + 8)
@@ -112,7 +131,7 @@ if ($TouchFile) {
 $envLocal = Join-Path $runDir "qa.env"
 WriteLf $envLocal $envLines
 & $adb push $envLocal /tmp/qa.env | Out-Null
-AdbShell "rm -f $deviceDir/qa-player-$RunId.log /tmp/qa-mem-$RunId.csv" | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "QA push failed" }
 
 $started = Get-Date
 $invokeDescriptor = if ($ScriptFile) { "script_file=$ScriptFile; actions=$([regex]::Matches($Script, '@\d+').Count)" } else { $Script }
@@ -128,7 +147,6 @@ $timedOut = $job.State -eq "Running"
 if ($timedOut) {
   Stop-Job $job
   # Stop-Job 不会杀掉 Start-Job 里拉起的 adb.exe，残留会话会让后续 pull 一起卡住。
-  Get-Process adb -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
   Start-Sleep -Milliseconds 500
   & $adb start-server 2>&1 | Out-Null
 }
@@ -141,21 +159,20 @@ Start-Sleep -Milliseconds 500
 & $adb pull "/tmp/qa-mem-$RunId.csv" (Join-Path $runDir "memory.csv") 2>&1 | Out-Null
 # state 小、library 500KB：只拉 state；/tmp 是 tmpfs（27MB），每轮留一份 library
 # 副本会吃掉真机内存并让后面的轮次接近 OOM，已在批跑中实际踩到过。
-AdbShell "cp $deviceDir/state.txt /tmp/qa-state-$RunId.txt 2>/dev/null" | Out-Null
-& $adb pull "/tmp/qa-state-$RunId.txt" (Join-Path $runDir "state.txt") 2>&1 | Out-Null
+& $adb pull "$deviceDir/state.txt" (Join-Path $runDir "state.txt") 2>&1 | Out-Null
 if ($TouchFile) {
+  & $adb pull /tmp/qa-stress20.csv (Join-Path $runDir "stress-memory.csv") 2>&1 | Out-Null
   & $adb pull "$deviceDir/uxframes.csv" (Join-Path $runDir "uxframes.csv") 2>&1 | Out-Null
   & $adb pull "$deviceDir/qa-touch-events.log" (Join-Path $runDir "touch-events.log") 2>&1 | Out-Null
 }
-AdbShell "rm -f /tmp/qa-state-$RunId.txt /tmp/qa-mem-$RunId.csv $(if ($KeepLog) { '' } else { "$deviceDir/qa-player-$RunId.log" }) $(if ($TouchFile) { "$deviceDir/uxframes.csv $deviceDir/qa-touch-events.log" } else { '' })" | Out-Null
-
 # 身份核对：跑的是哪个可执行文件，而不是只看进程名。
 $pidText = (AdbShell "pidof r3player" | Out-String).Trim()
-$exeText = if ($pidText) { (AdbShell "readlink /proc/$pidText/exe" | Out-String).Trim() } else { "NONE" }
+if ($pidText -notmatch '^\d+$') { $pidText = "INVALID" }
+$exeText = if ($pidText -ne "INVALID") { (AdbShell "readlink /proc/$pidText/exe" | Out-String).Trim() } else { "NONE" }
 AdbShell "dmesg | grep -E 'oom|Killed process|anon-rss' | tail -8" | Out-File -Encoding utf8 (Join-Path $runDir "device-tail.txt")
 $identityText = "pid=$pidText`nexe=$exeText"
 if ($exeText -eq "/usr/data/r3dev/r3player" -or $exeText -like "/usr/data/r3dev/qa/*") {
-  $deviceMd5 = (AdbShell "md5sum $exeText" | Out-String).Trim()
+  $deviceMd5 = (AdbShell "md5sum /proc/$pidText/exe" | Out-String).Trim()
   $identityText += "`nmd5=$deviceMd5"
 }
 $identityText | Out-File -Encoding utf8 (Join-Path $runDir "identity.txt")
@@ -165,12 +182,13 @@ if ($Dump) {
   & $adb pull "$deviceDir/frame.raw" (Join-Path $runDir "frame.raw") 2>&1 | Out-Null
   $raw = Join-Path $runDir "frame.raw"
   if (Test-Path $raw) {
-    python "c:\Users\Administrator\Documents\trae_projects\R3PRO2\r3rust\tools\fb2png.py" $raw (Join-Path $runDir "frame.png") 480 720 2>&1 | Out-Null
+    python (Join-Path $PSScriptRoot "../../tools/fb2png.py") $raw (Join-Path $runDir "frame.png") 480 720 2>&1 | Out-Null
   }
 }
 
 $logPath = Join-Path $runDir "player.log"
-[pscustomobject]@{
+$result = [pscustomobject]@{
+  ExpectedMd5 = $ExpectedMd5
   RunId     = $RunId
   Version   = $Version
   Seconds   = [math]::Round($elapsed, 1)
@@ -179,4 +197,28 @@ $logPath = Join-Path $runDir "player.log"
   Exe       = $exeText
   LogBytes  = if (Test-Path $logPath) { (Get-Item $logPath).Length } else { 0 }
   Dir       = $runDir
-} | Format-List
+}
+$result | ConvertTo-Json | Out-File -Encoding utf8 (Join-Path $runDir "run.json")
+$result | Format-List
+$required = @("player.log", "memory.csv", "state.txt")
+if ($TouchFile) {
+  $required += "touch-events.log"
+  if ($ExtraEnv -match "R3_UXPROBE=1") { $required += "uxframes.csv" }
+  if ($ExtraEnv -match "R3_SCENE=stress(\s|$)") { $required += "stress-memory.csv" }
+}
+foreach ($name in $required) {
+  if (!(Test-Path (Join-Path $runDir $name)) -or (Get-Item (Join-Path $runDir $name)).Length -eq 0) {
+    throw "Missing evidence: $runDir/$name"
+  }
+}
+if ($timedOut -or $exeText -ne $bin -or $deviceMd5 -notlike "$ExpectedMd5 *" -or
+    !(Select-String -Quiet -Pattern "QA_RUN_DONE" -Path (Join-Path $runDir "run-console.txt"))) {
+  throw "Invalid run: $runDir"
+}
+
+# Keep failed evidence intact. Never remove artifacts from an unverified process.
+if (!$KeepLog) {
+  $cleanup = "/tmp/qa-mem-$RunId.csv $deviceDir/qa-player-$RunId.log"
+  if ($TouchFile) { $cleanup += " $deviceDir/uxframes.csv $deviceDir/qa-touch-events.log /tmp/qa-stress20.csv" }
+  AdbShell "rm -f $cleanup" | Out-Null
+}

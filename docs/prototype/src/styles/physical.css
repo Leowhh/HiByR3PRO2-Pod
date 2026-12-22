@@ -1,0 +1,33 @@
+/* 实体状态提示 */
+/* Physical-state clues use the native Settings rows and the existing theme. */
+.rRead,.rNote,.fmState{display:flex;align-items:center;gap:10px;text-align:start}
+.rRead{min-height:46px;padding:10px 13px;font-size:15px;line-height:1.35;position:relative}
+.rRead:not(:last-child)::after{content:"";position:absolute;bottom:0;inset-inline:13px 0;height:1px;background:var(--line)}
+.rRead b{font-weight:490;flex-shrink:0}
+.rRead span{margin-left:auto;text-align:end;overflow-wrap:anywhere;color:var(--muted);font-size:14px;font-variant-numeric:tabular-nums}
+.rNote{margin:6px 0 13px;background:var(--group);padding:13px 12px;border-radius:16px;align-items:start;--t:#428ef8}
+.rNote svg{flex:none;margin-top:1px;color:var(--t)}
+.rNote b{font-size:15px;font-weight:600;line-height:1.42;overflow-wrap:anywhere}
+.rNote p{font-size:13px;line-height:1.53;color:var(--muted);margin:4px 0 0;overflow-wrap:anywhere}
+.rNote.caution{--t:#f69930}.rNote.green{--t:#22ba81}
+.fmState{width:100%;min-height:43px;font-size:13px;color:var(--muted);gap:4px;padding:4px 5px 1px}
+.fmState span{flex:1;min-width:0;overflow-wrap:anywhere;line-height:1.4;color:var(--fg)}
+.fmState svg{flex:none}.fmState svg:first-child{margin-right:2px;color:#549cfd}
+.fmState[data-act="usbStatus"] svg:first-child{color:#18ba9b}
+.fmVolumes+.rNote{margin-top:14px}
+.fmVolumes.three{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.three .fmStorage{flex-direction:column;justify-content:center;gap:2px;padding:5px 2px;height:87px;text-align:center}
+.three .fmCard{width:28px;height:31px}
+.three .fmStorage>span{gap:1px}.three .fmStorage>span b{font-size:15px}
+.three .fmStorage>span small{font-size:11px}
+.rPanelDrawing{display:grid;grid-template-columns:1fr auto 1fr;grid-template-rows:1fr 1fr;gap:1px 21px;align-items:end;position:relative;height:130px;border-radius:17px;background:linear-gradient(118deg,#152f4c,#0c1629);color:#f5faff;margin:5px 0 16px;isolation:isolate}
+.rPanelDrawing i{display:block;position:absolute;inset:50% auto auto 25%;width:54px;height:81px;transform:translate(-67%,-42%) skewY(14deg);box-shadow:0 6px 12px #05193261,inset 0 0 0 1px #a9d9ff80;border-radius:5px;background:linear-gradient(145deg,#71d2ffbb,#1c5da4dc)}
+.rPanelDrawing i:first-child{transform:translate(-33%,-58%) skewY(14deg);opacity:.42}
+.rPanelDrawing b,.rPanelDrawing small{grid-column:2/-1;justify-self:start;margin-left:25px;font-size:22px;font-weight:600}
+.rPanelDrawing small{align-self:start;color:#a1bad9;font-size:13px;letter-spacing:1px;font-weight:480}
+#screen .rWake{position:absolute;top:50%;left:50%;translate:-50% -50%;border-radius:26px;padding:12px 18px;color:#d5d6da;font-size:14px;background:#2a2b30}
+
+.rLevel{display:flex;align-items:center;padding:4px 8px 4px 13px;border-bottom:1px solid var(--line);font-size:15px}
+.rLevel b{font-weight:490;margin-right:auto}.rLevel button{width:43px;height:43px;color:var(--accent);font-size:22px}
+.rLevel span{min-width:33px;text-align:center;font-variant-numeric:tabular-nums}
+

@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>LYRA OS · 把时间，留给音乐。</title>
+  <meta name="description" content="认识 LYRA OS，翻看专辑封面、快速找歌、调整音色。查看海贝 R3 Pro Ⅱ 的系统下载、安装指南、注意事项与原厂还原步骤。">
+  <link rel="icon" href="./assets/mark.svg">
+  <link rel="preload" href="./assets/sunset.webp" as="image">
+  <link rel="stylesheet" href="./site.css?v=2">
+  <script defer src="./releases.js?v=2"></script>
+  <script defer src="./bundle/ready.js?v=2"></script>
+  <script defer src="./site.js?v=2"></script>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+  <symbol id="mark" viewBox="0 0 38 36"><path d="M3 15v6M11 8v20M19 3v30M27 10v16M35 15v6" stroke-width="5"/></symbol>
+  <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+  <symbol id="down" viewBox="0 0 24 24"><path d="M5 9l7 7 7-7"/></symbol>
+  <symbol id="get" viewBox="0 0 24 24"><path d="M12 2v13m-5-5 5 5 5-5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4"/></symbol>
+  <symbol id="play" viewBox="0 0 24 24"><path d="M6 4.4a1.6 1.6 0 0 1 2.5-1.3l12 7.6a1.56 1.56 0 0 1 0 2.6l-12 7.6A1.6 1.6 0 0 1 6 19.6Z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="skip" viewBox="0 0 24 24"><path fill="currentColor" d="M4 5.5 16 12 4 18.5Z"/><path d="M19 5.5v13" stroke-width="3"/></symbol>
+  <symbol id="close" viewBox="0 0 24 24"><path d="M5 5l14 14M5 19 19 5"/></symbol>
+  <symbol id="device" viewBox="0 0 24 24"><rect x="4.5" y="2" width="15" height="20" rx="3"/><path d="M10 18.5h4"/></symbol>
+  <symbol id="heart" viewBox="0 0 24 24"><path d="M12 21S2 15 2 8.6C2 3 9 1.6 12 6c3-4.4 10-3 10 2.6C22 15 12 21 12 21Z"/></symbol>
+  <symbol id="queue" viewBox="0 0 24 24"><path d="M3 5h18M3 11h18M3 17h9"/><path fill="currentColor" d="M16 15v6l5-3Z"/></symbol>
+  <symbol id="speaker" viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3z" fill="currentColor"/><path d="M16 8a6 6 0 0 1 0 8m3-11a11 11 0 0 1 0 14"/></symbol>
+</svg>
+<header class="mast">
+  <div class="mast-inner">
+    <a class="brand" href="#overview" aria-label="LYRA OS 首页"><svg><use href="#mark"/></svg>LYRA OS</a>
+    <nav id="nav" aria-label="主导航">
+      <a href="#features">系统介绍</a><a href="#install">安装指南</a><a href="#notes">注意事项</a><a href="#restore">还原原厂</a>
+    </nav>
+    <div class="utilities">
+      <a class="download-link pill" href="#download"><svg><use href="#get"/></svg>系统下载</a>
+      <button id="menu" aria-expanded="false" aria-controls="nav" aria-label="展开导航"><span></span><span></span></button>
+    </div>
+  </div>
+</header>
+<main>
+  <section class="hero" id="overview" aria-label="LYRA OS 音乐系统">
+    <div class="landscape" aria-hidden="true">
+      <img src="./assets/sunset.webp" fetchpriority="high" class="active" alt="">
+      <img src="./assets/ocean.webp" fetchpriority="low" alt="">
+      <img src="./assets/forest.webp" fetchpriority="low" alt="">
+    </div>
+    <div class="hero-grid wrap">
+      <div class="intro">
+        <h1>
+          <svg class="wordmark" viewBox="0 -4 564 108" role="img" aria-label="LYRA OS">
+            <path d="M0 0H13V90H66V100H0Z M57 0H72L102 46L132 0H145L108 56V100H95V56Z"/>
+            <path d="M166 0H203C250 0 251 52 215 58L250 100H234L195 50H201C234 50 233 10 202 10H179V100H166Z"/>
+            <path d="M259 100L305 0H314L360 100H346L309 16L272 100Z M290 73L294 64H334L338 73Z"/>
+            <g fill="none" stroke="currentColor" stroke-width="6.5"><ellipse cx="435" cy="50" rx="45.5" ry="48"/><path d="M557 24C553 -5 500 -6 500 23C500 55 560 40 560 73C560 107 502 106 496 75"/></g>
+          </svg>
+        </h1>
+        <p class="motto">把时间，留给音乐。</p>
+        <p class="sub">为随身播放器打造的轻量音乐系统</p>
+        <div class="actions">
+          <a class="pill primary" href="#features">了解系统 <svg><use href="#down"/></svg></a>
+          <a class="pill outline" href="#download"><svg><use href="#get"/></svg>下载系统</a>
+        </div>
+      </div>
+      <div class="product">
+        <img class="hardware" src="./assets/player.webp" width="1110" height="1417" alt="海贝 R3 Pro Ⅱ 播放器示意图" fetchpriority="high">
+        <div class="display" aria-hidden="true">
+          <div class="status"><span>10:08</span><svg><use href="#speaker"/></svg>35 <b>86</b></div>
+          <div class="track-meta"><svg><use href="#down"/></svg>正在播放<span>•••</span></div>
+          <div class="sleeves">
+            <img src="./assets/moss.webp" alt="">
+            <img src="./assets/afterglow.webp" alt="">
+            <img src="./assets/tidepool.webp" alt="">
+          </div>
+          <div class="track"><div><strong id="song">Afterglow</strong><span>LYRA Sessions</span></div><svg><use href="#heart"/></svg></div>
+          <svg class="wave" viewBox="0 0 280 40" preserveAspectRatio="none">
+            <defs>
+              <path id="bars" d="M2 11v18m5-16v14m5-20v26m5-18v10m5-21v32m5-27v22m5-16v10m5-13v16m5-20v24m5-28v32m5-22v12m5-16v20m5-17v14m5-25v36m5-28v20m5-24v28m5-23v18m5-17v16m5-19v22m5-17v12m5-20v28m5-25v22m5-29v36m5-23v10m5-17v24m5-19v14m5-10v6m5-11v16m5-20v24m5-20v16m5-27v38m5-31v24m5-29v34m5-24v14m5-16v18m5-24v30m5-28v26m5-23v20m5-16v12m5-20v28m5-24v20m5-16v12m5-23v34m5-26v18m5-24v30m5-26v22m5-16v10m5-21v32m5-20v8m5-12v16m5-15v14m5-17v20m5-14v8m5-11v14m5-10v6m5-8v10"/>
+              <clipPath id="played"><rect width="109" height="40"/></clipPath>
+            </defs>
+            <use href="#bars" stroke="#78787c"/><use href="#bars" stroke="var(--tint)" clip-path="url(#played)"/>
+          </svg>
+          <div class="time"><span>1:26</span><span>−2:16</span></div>
+          <div class="transport">
+            <svg viewBox="0 0 24 24"><path d="M4 5v14M10 5v14M16 5l4 14" stroke-width="3.5"/></svg>
+            <svg class="back"><use href="#skip"/></svg>
+            <svg class="main-play"><use href="#play"/></svg>
+            <svg><use href="#skip"/></svg>
+            <svg><use href="#queue"/></svg>
+          </div>
+          <div class="swipe"></div>
+        </div>
+      </div>
+    </div>
+    <div class="hero-base">
+      <div class="scenes" role="group" aria-label="切换封面与风景">
+        <button data-step="-1" aria-label="上一组风景"><svg class="back"><use href="#arrow"/></svg></button>
+        <button data-step="1" aria-label="下一组风景"><svg><use href="#arrow"/></svg></button>
+        <span id="number">01</span><div class="meter"></div><span>03</span>
+        <span class="scene-name" aria-live="polite">暮光湖</span>
+      </div>
+      <a class="explore" href="#features" aria-label="向下探索系统"><svg><use href="#down"/></svg></a>
+      <a class="hero-model" href="#download"><svg><use href="#device"/></svg>HiBy R3 Pro Ⅱ</a>
+    </div>
+  </section>
+
+  <section id="features" class="features">
+    <div class="wrap">
+      <div class="eyebrow"><svg><use href="#mark"/></svg>系统介绍</div>
+      <div class="section-heading">
+        <h2>把唱片架装进口袋。</h2>
+        <p>想不起专辑名，还记得封面？打开 LYRA OS，一张张翻看存储卡里的专辑。挑中一张，从第一首听起，不用联网。</p>
+      </div>
+      <article class="flow">
+        <div class="flow-copy">
+          <h3>滑得更顺，停得干脆。</h3>
+          <p>翻唱片、滑歌单，画面更跟手了。慢慢滑，可以看清每张封面。轻轻一拨，就能连翻好几张。翻长歌单时，看到想听的歌，按一下就能停住。</p>
+        </div>
+        <div class="records" aria-hidden="true">
+          <img src="./assets/moss.webp" width="336" height="336" alt="" loading="lazy">
+          <img src="./assets/tidepool.webp" width="336" height="336" alt="" loading="lazy">
+          <img src="./assets/afterglow.webp" width="336" height="336" alt="" loading="lazy">
+        </div>
+      </article>
+      <div class="gallery">
+        <article>
+          <h3>在主屏，随手切歌</h3>
+          <p>不用打开播放页，在主屏就能暂停、切歌。遇到没有封面的歌，系统会配上一张和壁纸同色调的黑胶唱片。</p>
+          <img loading="lazy" src="./assets/home.webp" width="480" height="720" alt="主屏上的专辑封面、歌名和播放按钮">
+        </article>
+        <article>
+          <h3>一滑就回到刚才那页</h3>
+          <p>调好声音，沿屏幕底边轻轻一滑，就能回到刚才翻看的歌单。向上滑动稍作停留，还能看到最近用过的应用。</p>
+          <img loading="lazy" src="./assets/switcher.webp" width="480" height="720" alt="最近打开的音乐列表">
+        </article>
+        <article>
+          <h3>声音，听你的</h3>
+          <p>让人声靠近一点，或让鼓点更有分量。边听边调，满意了就保存。想听原来的声音，也能暂时关掉音效。</p>
+          <img loading="lazy" src="./assets/tuning.webp" width="480" height="720" alt="调整音色时的曲线">
+        </article>
+      </div>
+      <div class="details-grid">
+        <article>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg>
+          <div><h3>只记得几个字，也能找歌</h3><p>搜歌名、歌手名，输入几个字或拼音首字母就行。习惯自己整理音乐？也可以按文件夹找歌。</p></div>
+        </article>
+        <article>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4v5h5M3.5 9a9 9 0 1 1 1 8M12 7v5l3 2"/></svg>
+          <div><h3>找回昨天听的那首歌</h3><p>忘了歌名，翻翻「最近播放」就能找到。常听的歌、新加的歌，LYRA OS 也会自动整理成歌单。</p></div>
+        </article>
+        <article>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h12M3 11h7M3 17h5M20 16V5l2 2"/><ellipse cx="16.5" cy="17" rx="3.5" ry="3"/></svg>
+          <div><h3>想听的，排到下一首</h3><p>突然想起一首歌？把它排到下一首，让眼下这首好好唱完。想改顺序，拖动歌名就行。</p></div>
+        </article>
+        <article>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5h16M4 19h12M11 12h9"/><path d="M4 9v6l4-3Z" fill="currentColor" stroke-width="1"/></svg>
+          <div><h3>喜欢那一句，再听一遍</h3><p>同步歌词会跟着歌声一行行亮起。点一下喜欢的那句，就能从那里重听。歌词快了或慢了，也能调准。</p></div>
+        </article>
+        <article>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="8" rx="2"/><rect x="3" y="15" width="7" height="6" rx="1.5"/><path d="M17.5 15v6M14.5 18h6"/></svg>
+          <div><h3>把常用的放在手边</h3><p>选一张喜欢的壁纸，把常用的图标拖到拇指够得着的位置。其他图标会自动让开，隔着几页也能挪过来。</p></div>
+        </article>
+        <article>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 14A9 9 0 0 1 10 3a9 9 0 1 0 11 11Z"/><path d="M17 3v6m-3-3h6"/></svg>
+          <div><h3>让音乐陪你入睡</h3><p>睡前设好时间，音乐到点就停。关灯后想换首歌，亮起屏幕就能切歌，不必解锁。</p></div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section id="download" class="download wrap">
+    <div class="eyebrow"><svg><use href="#get"/></svg>系统下载</div>
+    <h2>选择你的播放器。</h2>
+    <div class="release-grid">
+      <div>
+        <div id="models" role="group" aria-label="播放器型号"></div>
+        <p class="caption">目前仅支持这一款播放器。新机型适配后，会在这里列出。</p>
+      </div>
+      <div class="release">
+        <div class="version"><h3>LYRA OS <span id="version"></span></h3><span id="channel"></span></div>
+        <p id="summary"></p>
+        <p class="caution" id="compatibility"></p>
+        <div class="release-actions">
+          <button class="primary pill" data-package="system"><svg><use href="#get"/></svg>下载系统 <span id="size"></span></button>
+          <a class="text-link" href="#install">安装指南 <svg><use href="#arrow"/></svg></a>
+        </div>
+        <div class="verification" data-check="system"></div>
+      </div>
+    </div>
+  </section>
+
+  <div class="manual">
+    <div class="wrap manual-grid">
+      <aside>
+        <div class="eyebrow"><svg><use href="#device"/></svg><span id="selected"></span></div>
+        <h2>使用指南</h2>
+        <nav aria-label="指南目录">
+          <a href="#install">安装指南</a><a href="#notes">注意事项</a><a href="#restore">还原原厂</a>
+        </nav>
+      </aside>
+      <div id="guides"></div>
+    </div>
+  </div>
+  <template id="r3proii-guide">
+    <section id="install">
+      <h3>安装指南</h3>
+      <p class="caution">目前只在原厂版本为 1.6、已装过 LYRA OS 的海贝 R3 Pro Ⅱ 测试机上验证了升级。如果还在用海贝原厂系统，或不确定这台播放器是否适用，请勿安装。</p>
+      <ol>
+        <li><h4>先备份，再开始</h4><p>把歌曲、歌单、设置和原有的系统文件备份到电脑。准备好对应的原厂系统，并先读完<a href="#notes">注意事项</a>，确认自己知道这台机器如何从存储卡升级。</p></li>
+        <li><h4>检查下载的文件</h4><p>在<a href="#download">系统下载</a>里选对型号，下载 LYRA OS。展开「检查下载文件」，选择刚下载的文件。看到「检查通过」后再继续。</p></li>
+        <li><h4>把文件放进存储卡</h4><p>用读卡器连接电脑。把下载的文件改名为 <code>r3proii.upt</code>，直接放在打开存储卡后看到的第一层，不要放进文件夹。确认文件名末尾只有一个 <code>.upt</code>，卡上只留这一个升级文件。</p></li>
+        <li><h4>从存储卡升级</h4><p>安全弹出存储卡，插入已关机的播放器。按这台机器已确认的方式进入海贝的升级界面。设备可能会自动开始安装，请保持供电，等它自行重启。</p></li>
+        <li><h4>开机后试一首歌</h4><p>确认屏幕显示和触摸正常，在「设置 → 关于本机」查看版本。把音量调低，播放一首熟悉的歌。</p></li>
+      </ol>
+    </section>
+    <section id="notes">
+      <h3>注意事项</h3>
+      <ul>
+        <li><h4>先看清完整型号</h4><p>LYRA OS 并非海贝官方系统。海贝 R3、R3 Ⅱ 和 R3 Pro Ⅱ 的系统不能混用。装错版本或中途断电可能会丢失数据，甚至无法开机。</p></li>
+        <li><h4>只连接信任的电脑</h4><p>这个版本允许连接的电脑修改播放器里的文件。请只使用自己信任的电脑、存储卡和升级文件。</p></li>
+        <li><h4>不确定按哪个键，先别插卡</h4><p>海贝的<a href="https://guide.hiby.com/docs/products/audio_player/hiby_r3proii/guide/" target="_blank" rel="noopener">中文说明书 ↗</a>与<a href="https://guide.hiby.com/en/docs/products/audio_player/hiby_r3proii/guide/" target="_blank" rel="noopener">英文说明书 ↗</a>对升级按键的说明有出入。请先向海贝售后确认这台机器的操作方式，不要逐个尝试。</p></li>
+        <li><h4>留足电量，等它完成</h4><p>升级期间不要按键、关机或拔卡。确认重启成功后，把升级文件从存储卡移到电脑，避免下次开机再次升级。</p></li>
+      </ul>
+    </section>
+    <section id="restore">
+      <h3>还原原厂系统</h3>
+      <p class="caution">以下步骤仅适用于原先使用海贝 1.6 系统的 R3 Pro Ⅱ。还原流程只在电脑上模拟过，尚未在这台测试机上实际还原。</p>
+      <ol>
+        <li><h4>确认原来的系统版本</h4><p>如果原来的版本不是 1.6，或你不确定版本，请先查看<a href="https://guide.hiby.com/docs/products/audio_player/hiby_r3proii/firmware/" target="_blank" rel="noopener">海贝固件说明 ↗</a>或联系售后。不要自行安装更早的版本。</p></li>
+        <li><h4>备份并换成原厂文件</h4><p>先把重要资料备份到电脑。下载下方的原厂系统，检查通过后移走卡上其他升级文件。将原厂文件改名为 <code>r3proii.upt</code>，放在存储卡的第一层。</p></li>
+        <li><h4>启动还原</h4><p>先核对<a href="#notes">按键说明</a>，确认能进入原厂升级界面，再关机插卡。仍能打开海贝系统时，选择「系统设置 → 系统升级 → TF 卡升级」。使用 LYRA OS 时，请按已确认的方式进入原厂升级界面。等待安装完成并自动重启。</p></li>
+        <li><h4>检查海贝系统</h4><p>确认已经回到海贝界面，查看版本并试试触摸、播放。还原后可能仍保留个人资料。如果无法进入升级界面或无法开机，请联系海贝售后。</p></li>
+      </ol>
+      <button class="pill stock" data-package="stock"><svg><use href="#get"/></svg>下载原厂系统 <span data-stock-version></span></button>
+      <div class="verification" data-check="stock"></div>
+    </section>
+  </template>
+</main>
+<footer><div class="wrap">
+  <a class="brand" href="#overview"><svg><use href="#mark"/></svg>LYRA OS</a>
+  <p>LYRA OS 为独立开发的音乐系统，与海贝官方无隶属关系。</p>
+  <a class="text-link" href="#overview">回到顶部 <svg><use href="#arrow"/></svg></a>
+</div></footer>
+<dialog id="confirm" aria-labelledby="confirm-title">
+  <button class="close" aria-label="关闭"><svg><use href="#close"/></svg></button>
+  <div class="eyebrow" id="confirm-device"></div>
+  <h3 id="confirm-title"></h3>
+  <p id="warning"></p>
+  <p>请先备份歌曲、歌单和设置。下载后，记得检查文件是否完整。</p>
+  <label><input id="ack" type="checkbox"><span id="accept-text"></span></label>
+  <a class="primary pill" id="save" download aria-disabled="true"><svg><use href="#get"/></svg><span></span></a>
+  <a href="#notes" class="text-link">查看注意事项 <svg><use href="#arrow"/></svg></a>
+</dialog>
+</body>
+</html>

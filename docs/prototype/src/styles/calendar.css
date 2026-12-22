@@ -1,0 +1,63 @@
+/* 日历、电量统计与图表 */
+/* Calendar and discharging use separate scales. 8 days • 24 hours • 4 touch zones. */
+#screen .energyScroll{--blue:#41a5ff;--green:#43cf73;--tick:#a4a6af;--bar:#82858e;--tail:#404149;padding:0 12px 20px;scrollbar-width:none}
+#screen.light .energyScroll{--blue:#0074d9;--green:#18ad52;--tick:#676a72;--bar:#aeb0b6;--tail:#dedfe4}
+.energyTag,.energyDetailTitle{display:flex;align-items:center;justify-content:space-between;margin:0 9px;height:27px;color:var(--pSub)}
+.energyTag h3,.energyDetailTitle h3{font-size:14px;font-weight:540;letter-spacing:-.1px}
+.energyTag span{font-size:12px;letter-spacing:.1px}
+.energySheet{padding:0 13px}
+.daySummary{display:flex;align-items:center;justify-content:space-between;min-height:58px;border-bottom:1px solid var(--line)}
+.daySummary div{display:flex;flex-direction:column;gap:3px}
+.daySummary div b{font-size:15px;font-weight:570}
+.daySummary small{font-size:12px;color:var(--pSub);font-weight:460}
+.daySummary strong{font-size:32px;line-height:1;font-weight:550;letter-spacing:-1.35px;color:var(--blue);font-variant-numeric:tabular-nums}
+.energyGraph{position:relative;margin:12px 34px 0 0;height:86px;isolation:isolate}
+.energyAxis{position:absolute;left:0;right:0;top:0;bottom:22px;pointer-events:none;display:flex;flex-direction:column;justify-content:space-between}
+.energyAxis>i{display:block;position:relative;width:100%;height:1px;background:var(--line)}
+.energyAxis span{position:absolute;left:calc(100% + 4px);transform:translateY(-50%);font-size:10.5px;color:var(--tick);font-weight:480;font-style:normal;font-variant-numeric:tabular-nums}
+.energyBars{position:relative;display:flex;align-items:stretch;justify-content:space-between;height:100%;z-index:1}
+#screen .energyBars button{display:flex;flex:1;position:relative;flex-direction:column;min-width:0;font-weight:500;color:var(--tick);padding:0;gap:0;border:0;border-radius:0}
+#screen .energyBars button:active,#screen .energyBars button.pressed{transform:none}
+.energyBars small{display:block;line-height:22px;font-size:12px;font-weight:490;font-variant-numeric:tabular-nums}
+.energyBars button>span{display:block;flex:1;width:64%;position:relative;isolation:isolate}
+.energyBars i{display:block;background:var(--bar);position:absolute;left:0;right:0;bottom:0;border-radius:4px 4px 0 0}
+.energyBars .allUse{background:var(--tail)}
+.energyBars button[aria-pressed=true]>span i{background:linear-gradient(180deg,var(--blue),#239af9)}
+.energyBars button[aria-pressed=true] small{color:var(--blue);font-weight:660}
+.hourLabel{display:flex;align-items:center;justify-content:space-between;height:34px;border-top:1px solid var(--line);margin-top:3px}
+.hourLabel strong{font-size:13px;font-weight:540;font-variant-numeric:tabular-nums}
+.hourLabel>span,.hourLabel button{display:flex;align-items:center;color:var(--pSub);font-size:12px;gap:3px}
+.hourLabel button{height:38px;min-width:56px;color:var(--blue);justify-content:flex-end;font-size:13px}
+.hourLabel>span svg{color:var(--green);fill:var(--green)}
+.hourlyUse{margin-top:5px;height:76px}
+.hourlyUse .energyBars b{display:flex;width:100%;flex:1;min-height:0}
+.hourlyUse .energyBars b span{position:relative;flex:1}
+.hourlyUse .energyBars b i{left:1px;right:1px;border-radius:2px 2px 0 0}
+.hourlyUse .energyBars small{align-self:flex-start;color:var(--tick);font-size:11.5px}
+.hourlyUse .energyBars .plugTime i{background:var(--green)}
+.hourlyUse .plugTime:before{content:"";position:absolute;top:-6px;bottom:0;left:0;right:0;border-top:3px solid var(--green);background:color-mix(in srgb,var(--green) 18%,transparent)}
+.hourlyUse button[aria-pressed=true] b:before{content:"";position:absolute;inset:-4px 0 21px;background:color-mix(in srgb,var(--blue) 10%,transparent);border-radius:5px 5px 0 0}
+.hourlyUse button[aria-pressed=true] b span:not(.plugTime) i{background:var(--blue)}
+.hourlyUse.filtered button[aria-pressed=false] b{opacity:.44}
+.energyTimes{display:grid;grid-template-columns:1fr 1fr;border-top:1px solid var(--line);margin-top:5px;padding:9px 0 11px;gap:5px}
+.energyTimes>div{display:grid;gap:4px}
+.energyTimes small{color:var(--pSub);font-size:12px}
+.energyTimes b{font-size:16px;font-variant-numeric:tabular-nums;font-weight:540;letter-spacing:-.2px}
+.energyDetailTitle{height:48px;margin:11px 5px 0 9px}
+.energyDetailTitle button{color:var(--blue);min-height:44px;gap:5px;font-size:13px}
+.energyRow{display:flex;gap:11px;align-items:center;min-height:56px;padding:0 11px 0 13px}
+.energyRow+.energyRow{border-top:1px solid var(--line)}
+.energyRow>span{font-size:14px;display:flex;flex:1;flex-direction:column;gap:7px}
+.energyRow>span i{display:block;width:100%;height:4px;border-radius:5px;background:linear-gradient(90deg,var(--blue) var(--share),var(--line) var(--share))}
+.energyRow b{font-size:13px;font-weight:490;font-variant-numeric:tabular-nums}
+.breakdown p,.energyNote{font-size:13px;line-height:1.6;margin:10px 9px;color:var(--pSub)}
+#screen .usageLink .tinyBars{display:flex;gap:2px;height:22px;align-items:flex-end;margin:0 3px 0 0}
+.tinyBars i{width:5px;border-radius:2px 2px .5px .5px;background:var(--pSub);opacity:.72}
+.tinyBars i:last-child{background:#2f9cf8;opacity:1}
+#screen.light .tinyBars i:last-child{background:#1476d0}
+#screen.largeIO .energyTimes b{font-size:17px}
+#screen.largeIO .daySummary div b,#screen.largeIO .energyDetailTitle h3{font-size:16px}
+#screen.largeIO .daySummary small,#screen.largeIO .energyTimes small{font-size:13px}
+#screen.largeIO .energyTag h3,#screen.largeIO .energyRow>span{font-size:15px}
+#screen.largeIO .energyAxis span{font-size:11px}
+

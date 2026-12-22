@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>R3 PRO II · AC-4 真人手感评分表</title>
+<style>
+:root{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft Yahei",sans-serif;color:#162b36;background:#edf1f3;font-size:16px;line-height:1.55}
+*{box-sizing:border-box}body{margin:0}main{margin:auto;max-width:1050px;padding:38px 34px;background:white}
+header{border-top:5px solid #155f61;padding-top:22px}header small{font-size:13px;font-weight:650;letter-spacing:.09em;color:#1d6367}
+h1{font-size:30px;line-height:1.2;margin:10px 0}h2{font-size:19px;margin:26px 0 11px}p{margin:6px 0 14px;font-size:14px;color:#445664}
+label,.label{font-size:14px;font-weight:600;display:block;min-width:0}input,textarea,select,button{font:inherit;color:inherit}
+input,textarea,select{display:block;width:100%;background:#fbfcfd;border:1px solid #9aaeb8;border-radius:5px;padding:8px;margin-top:4px;font-weight:400}
+input:focus,select:focus,button:focus,textarea:focus{outline:3px solid #da8a32;outline-offset:2px}
+.layout{display:grid;grid-template-columns:1fr 1fr;gap:13px}.wide{grid-column:1/-1}
+.motion{padding:14px 0;border-top:1px solid #c7d4d9}.motion h3{font-size:16px;margin:0 0 8px}.motion .layout{grid-template-columns:.9fr 1.1fr 1.1fr}
+.motion input{font-size:14px}.rating{display:grid;grid-template-columns:120px 1fr 1fr 1fr 88px;gap:12px;align-items:center;border-top:1px solid #c7d4d9;font-size:14px;padding:9px 0}
+.rating strong{font-weight:620}.rating span{display:block}.rating b{display:inline-block;margin-right:.4em;color:#136261}.rating select{font-size:16px;margin:0}
+#score{font-weight:650;margin:10px 0 18px;display:block;padding:12px 16px;background:#e8f3f2;border-left:4px solid #155f61}
+button{border:none;background:#155f61;color:white;border-radius:6px;padding:10px 18px;cursor:pointer;font-size:15px;font-weight:600}
+button+button{background:#e2ecee;color:#16494e}footer{margin-top:24px}textarea{resize:vertical}
+@media(max-width:720px){main{padding:20px 16px}.motion .layout,.layout{grid-template-columns:1fr}.rating{grid-template-columns:1fr 84px;gap:5px}.rating select{grid-row:1;grid-column:2}.rating span{grid-column:1/-1}h1{font-size:24px}}
+@media print{@page{size:A4;margin:11mm}:root{background:white}input::placeholder,textarea::placeholder{color:transparent}select{appearance:none}select:invalid{color:transparent}body,main{padding:0;font-size:11px;background:white}header{padding-top:8px}
+h1{font-size:20px}h2{font-size:15px;margin:12px 0 4px}p,.label,label,.motion input,.rating{font-size:11.5px}
+.motion{padding:5px 0}.motion h3{font-size:12px;margin:0 0 2px}.rating{padding:6px 0;grid-template-columns:90px 1fr 1fr 1fr 58px}
+input,textarea,select{padding:6px;background:white;font-size:12px;margin-top:1px}.rating select{font-size:11px}.layout{gap:7px}
+footer,button{display:none}.motion,.rating{break-inside:avoid}textarea{min-height:76px}#score{padding:4px;margin:5px 0}}
+</style>
+<main>
+<header><small>R3 PRO II　/　AC-4　/　真人测试记录</small><h1>播放器手感评分表</h1>
+<p>在同一版本上亲自完成至少三段独立操作，结合轨迹、帧时间和截图或视频评分。填写实际体验，单次自动回放和设备内延迟数据不能代填。表单仅在本机运行。</p></header>
+<form id="review">
+<section class="layout">
+<label>评分人<input name="reviewer" required></label>
+<label>测试时间（含时区）<input name="time" required placeholder="例如 2026-12-15 10:00 UTC+8"></label>
+<label>设备与固件<input name="device" value="HiBy R3 PRO II" required></label>
+<label>实际运行版本与二进制哈希<input name="build" required></label>
+</section>
+<h2>01　操作与证据</h2>
+<p>每段记录曲目或曲库位置，并填写实际文件名。尽量包含按下、转向、抬手和停稳后的画面。</p>
+<div id="clips"></div>
+<h2>02　综合评分</h2>
+<p>结合三段操作，每项选 0–4 分。1 分和 3 分表示相邻描述之间的体验。各项至少 3 分且总分至少 18 分才达到评分线。</p>
+<div id="ratings"></div>
+<output id="score" aria-live="polite">待真人评分</output>
+<label>观察记录<textarea name="notes" rows="3" placeholder="记录误触、滞后、异常跳动或其他可以复现的细节"></textarea></label>
+<footer><button type="submit">导出评分 JSON</button> <button type="button" id="print">打印或存为 PDF</button>
+<p>请把评分文件与原始证据放在同一目录。表单只校验填写情况和分数，证据内容须另行复核。关闭页面前请导出。</p></footer>
+</form>
+</main>
+<script>
+const form=document.querySelector('#review');
+const clips=[
+  '慢拖与反向移动 · 在歌曲列表缓慢拖动，反向移动后停住再松手',
+  '快甩与回弹 · 在专辑网格快甩，触碰停止，再试列表边界',
+  '点击、取消与边缘返回 · 按住后移出，再进入详情，分别试纵向滚动和边缘返回'
+];
+const rubric=[
+  ['跟手性','明显脱节或跳变','轻微延迟，位移完整','快速移动也紧贴手指'],
+  ['惯性与减速','突然停止或失控飞远','可用，速度或距离不自然','距离可预测，减速和回弹自然'],
+  ['按压反馈','没有反馈或抬起才出现','反馈偏晚或取消不正确','按下即响应，移出即取消'],
+  ['手势仲裁','经常冲突或误触','偶有犹豫或误触','方向锁明确，返回与滚动不冲突'],
+  ['转场一致性','旧动画跳动或页面错位','基本连续，偶有突变','转场、回弹和播放切换连续']
+];
+document.querySelector('#clips').innerHTML=clips.map((clip,i)=>
+  '<section class="motion"><h3>'+(i+1)+'　'+clip+'</h3><div class="layout">'+
+  ['曲目或位置','轨迹和帧时间文件','截图或视频文件'].map((label,j)=>
+  '<label>'+label+'<input required name="c'+i+'_'+j+'"></label>').join('')+'</div></section>').join('');
+document.querySelector('#ratings').innerHTML=rubric.map(([name,...descs],i)=>
+  '<div class="rating"><strong>'+name+'</strong>'+descs.map((text,j)=>'<span><b>'+j*2+' 分</b>'+text+'</span>').join('')+
+  '<select required aria-label="'+name+'分数" name="r'+i+'"><option value="">待评</option>'+
+  [0,1,2,3,4].map(v=>'<option value="'+v+'">'+v+' 分</option>').join('')+'</select></div>').join('');
+function evaluate(){
+  const values=Array.from(form.querySelectorAll('select'),s=>s.value);
+  const complete=values.every(v=>v!=='');
+  const total=complete?values.reduce((a,b)=>a+Number(b),0):null;
+  const reached=complete&&total>=18&&values.every(v=>Number(v)>=3);
+  document.querySelector('#score').textContent=complete?
+    total+' / 20　'+(reached?'达到评分线，待复核证据':'未达到评分线'):'待真人评分　已评 '+values.filter(Boolean).length+' / 5 项';
+  return {total,reached};
+}
+form.addEventListener('change',evaluate);
+document.querySelector('#print').onclick=()=>window.print();
+form.onsubmit=e=>{
+  e.preventDefault();
+  for(const input of form.querySelectorAll('input[required]')){
+    if(!input.value.trim()){input.focus();alert('请填写有效的测试信息和证据文件名。');return;}
+  }
+  const values=Object.fromEntries(new FormData(form));
+  const output={schema:'r3-ac4/v1',reviewer:values.reviewer,time:values.time,device:values.device,build:values.build,
+    clips:clips.map((action,i)=>({action,track:values['c'+i+'_0'],trace:values['c'+i+'_1'],images:values['c'+i+'_2']})),
+    scores:Object.fromEntries(rubric.map(([name],i)=>[name,Number(values['r'+i])])),
+    ...evaluate(),evidenceStatus:'待复核',notes:values.notes};
+  const url=URL.createObjectURL(new Blob([JSON.stringify(output,null,2)],{type:'application/json'}));
+  const a=document.createElement('a');a.href=url;a.download='R3-AC4-'+Date.now()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+};
+evaluate();
+</script>
+</html>

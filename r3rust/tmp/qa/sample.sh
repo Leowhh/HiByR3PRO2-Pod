@@ -12,7 +12,7 @@ while [ -d "/proc/$pid" ]; do
   if [ "$interval" = "0.25" ] && command -v usleep >/dev/null 2>&1; then
     usleep 250000
   else
-    sleep "$interval"
+    case "$interval" in *.*) sleep 1 ;; *) sleep "$interval" ;; esac
   fi
 done
 echo "gone,$(cut -d' ' -f1 /proc/uptime),,,,," >> "$out"
